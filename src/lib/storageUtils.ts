@@ -1,0 +1,187 @@
+export function messageOf(error: unknown): string {
+  if (error && typeof error === 'object' && 'message' in error && typeof (error as any).message === 'string') {
+    return (error as any).message;
+  }
+  return 'Something went wrong. Please try again.';
+}
+
+export async function withTimeout<T>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), milliseconds);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function initials(name = ''): string {
+  return (
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase())
+      .join('') || 'P'
+  );
+}
+
+export function activeAttemptKey(userId: string) {
+  return 'papertrail:active-attempt:' + userId;
+}
+
+export function attemptDraftKey(attemptId: string) {
+  return 'papertrail:attempt-draft:' + attemptId;
+}
+
+export function localCardsKey(userId: string) {
+  return 'papertrail:study-cards:' + userId;
+}
+
+export function localChatKey(userId: string) {
+  return 'papertrail:ai-chat:' + userId;
+}
+
+export function displayPreferencesKey(userId: string) {
+  return 'papertrail:display:' + userId;
+}
+
+export function activeTabKey(userId: string) {
+  return 'papertrail:active-tab:' + userId;
+}
+
+export function readLocalJson<T = any>(key: string): T | null {
+  try {
+    return JSON.parse(window.localStorage.getItem(key) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalJson(key: string, value: unknown): boolean {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removeLocalValue(key: string) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {}
+}
+
+export interface DisplayPrefs {
+  textSize: string;
+  lineSpacing: string;
+  contrast: string;
+  typeface: string;
+  palette: string;
+}
+
+export const DISPLAY_DEFAULTS: DisplayPrefs = {
+  textSize: 'regular',
+  lineSpacing: 'comfortable',
+  contrast: 'standard',
+  typeface: 'sans',
+  palette: 'roseberry-mint',
+};
+
+const LEGACY_PALETTE_MAP: Record<string, string> = {
+  'sea-glass': 'roseberry-mint',
+  sunrise: 'linen-navy',
+  lilac: 'iris-obsidian',
+  night: 'iris-obsidian',
+};
+
+const VALID_PALETTES = new Set(['roseberry-mint', 'citron-mint', 'linen-navy', 'iris-obsidian']);
+
+export function normalizePalette(value?: string): string {
+  if (!value) return 'roseberry-mint';
+  if (VALID_PALETTES.has(value)) return value;
+  return LEGACY_PALETTE_MAP[value] || 'roseberry-mint';
+}
+
+export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs) {
+  const normalizedPalette = normalizePalette(preferences.palette);
+  const cleanPrefs = { ...preferences, palette: normalizedPalette };
+  writeLocalJson(displayPreferencesKey(userId), cleanPrefs);
+  const root = document.documentElement;
+  root.dataset.appTextSize = cleanPrefs.textSize || 'regular';
+  root.dataset.appSpacing = cleanPrefs.lineSpacing || 'comfortable';
+  root.dataset.appContrast = cleanPrefs.contrast || 'standard';
+  root.dataset.appTypeface = cleanPrefs.typeface || 'sans';
+  root.dataset.appPalette = normalizedPalette;
+}
+
+export async function compressImageToDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Select a PNG, JPG, GIF, or WebP image.');
+  }
+  if (file.size > 6 * 1024 * 1024) {
+    throw new Error('Choose an image smaller than 6 MB.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode this image file.'));
+      el.src = objectUrl;
+    });
+    const maxWidth = 1200;
+    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas image processing is unavailable.');
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const quality = file.type === 'image/png' ? undefined : 0.85;
+    const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    return canvas.toDataURL(outType, quality);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function extractStudyFileText(file: File | null | undefined): Promise<string> {
+  if (!file) throw new Error('Choose a file first.');
+  const filename = file.name.toLowerCase();
+  let text = '';
+  if (/\.(txt|md|csv)$/.test(filename)) {
+    text = await file.text();
+  } else if (filename.endsWith('.docx')) {
+    const mammoth = await import('mammoth/mammoth.browser');
+    const extracted = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    text = extracted.value;
+  } else if (filename.endsWith('.pdf')) {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const worker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs?url');
+    pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+    const document = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    if (document.numPages > 60) {
+      throw new Error('This file has more than 60 pages. Split it into a smaller set of notes first.');
+    }
+    const pages: string[] = [];
+    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+      const page = await document.getPage(pageNumber);
+      const content = await page.getTextContent();
+      pages.push(content.items.map((item: any) => item.str || '').join(' '));
+    }
+    text = pages.join('\n\n');
+  } else {
+    throw new Error('Use a text, Markdown, CSV, PDF, or DOCX file.');
+  }
+  const cleaned = text.replace(/\u0000/g, '').replace(/\s+/g, ' ').trim();
+  if (cleaned.length < 80) {
+    throw new Error('There is not enough selectable text in this file. Scanned images need OCR before they can be used.');
+  }
+  return cleaned.slice(0, 18000);
+}

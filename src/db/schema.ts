@@ -1,0 +1,195 @@
+import { relations } from 'drizzle-orm';
+import {
+  boolean,
+  doublePrecision,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  email: text('email').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  username: text('username').unique(),
+  role: text('role').notNull().default('student'),
+  palette: text('palette').notNull().default('roseberry'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const subjects = pgTable('subjects', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  name: text('name').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const criteria = pgTable('criteria', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id')
+    .references(() => subjects.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  maxLevel: doublePrecision('max_level').notNull().default(8),
+  descriptor: text('descriptor').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const assessments = pgTable('assessments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
+  subjectLabel: text('subject_label').notNull().default(''),
+  title: text('title').notNull(),
+  topic: text('topic').notNull().default(''),
+  grade: text('grade').notNull().default(''),
+  instructions: text('instructions').notNull().default(''),
+  durationMinutes: integer('duration_minutes').notNull().default(60),
+  status: text('status').notNull().default('draft'),
+  code: text('code').notNull().unique(),
+  practiceOnly: boolean('practice_only').notNull().default(false),
+  multipleAttempts: boolean('multiple_attempts').notNull().default(true),
+  attemptLimit: integer('attempt_limit').notNull().default(0),
+  resumeAllowed: boolean('resume_allowed').notNull().default(true),
+  autoSubmit: boolean('auto_submit').notNull().default(true),
+  resultsPublished: boolean('results_published').notNull().default(false),
+  revealResponses: boolean('reveal_responses').notNull().default(false),
+  revealMarks: boolean('reveal_marks').notNull().default(true),
+  revealFeedback: boolean('reveal_feedback').notNull().default(true),
+  deliveryMode: text('delivery_mode').notNull().default('browser'),
+  lockdownUrl: text('lockdown_url'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const questions = pgTable('questions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id')
+    .references(() => assessments.id, { onDelete: 'cascade' })
+    .notNull(),
+  position: integer('position').notNull().default(0),
+  label: text('label').notNull().default(''),
+  prompt: text('prompt').notNull(),
+  source: text('source').notNull().default(''),
+  imageDataUrl: text('image_data_url').notNull().default(''),
+  questionType: text('question_type').notNull().default('long'),
+  options: jsonb('options').$type<string[]>().notNull().default([]),
+  marks: doublePrecision('marks').notNull().default(1),
+  criteriaJson: jsonb('criteria_json').$type<Array<{ criterion_id: string; max_marks: number }>>().notNull().default([]),
+  answerKey: text('answer_key').notNull().default(''),
+  explanation: text('explanation').notNull().default(''),
+});
+
+export const attempts = pgTable('attempts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id')
+    .references(() => assessments.id, { onDelete: 'cascade' })
+    .notNull(),
+  studentUid: text('student_uid').notNull(),
+  studentName: text('student_name').notNull().default(''),
+  startedAt: timestamp('started_at').defaultNow().notNull(),
+  endsAt: timestamp('ends_at').notNull(),
+  submittedAt: timestamp('submitted_at'),
+  status: text('status').notNull().default('in_progress'),
+  extraTimeMinutes: integer('extra_time_minutes').notNull().default(0),
+  questionIds: jsonb('question_ids').$type<string[] | null>(),
+  resultVisibilityOverride: text('result_visibility_override').notNull().default('inherit'),
+  publishedAt: timestamp('published_at'),
+});
+
+export const responses = pgTable(
+  'responses',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    attemptId: uuid('attempt_id')
+      .references(() => attempts.id, { onDelete: 'cascade' })
+      .notNull(),
+    questionId: uuid('question_id')
+      .references(() => questions.id, { onDelete: 'cascade' })
+      .notNull(),
+    studentUid: text('student_uid').notNull(),
+    answerJson: jsonb('answer_json').$type<unknown>(),
+    flagged: boolean('flagged').notNull().default(false),
+    marksAwarded: doublePrecision('marks_awarded'),
+    criterionMarks: jsonb('criterion_marks').$type<Record<string, number>>().notNull().default({}),
+    feedback: text('feedback').notNull().default(''),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('responses_attempt_question_idx').on(table.attemptId, table.questionId)],
+);
+
+export const studyCards = pgTable('study_cards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  subject: text('subject').notNull().default(''),
+  front: text('front').notNull(),
+  back: text('back').notNull(),
+  intervalDays: integer('interval_days').notNull().default(0),
+  reviewCount: integer('review_count').notNull().default(0),
+  nextReviewAt: timestamp('next_review_at').defaultNow().notNull(),
+  lastReviewedAt: timestamp('last_reviewed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const chatMessages = pgTable('chat_messages', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  role: text('role').notNull(),
+  mode: text('mode').notNull().default('general'),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const subjectsRelations = relations(subjects, ({ many }) => ({
+  criteria: many(criteria),
+  assessments: many(assessments),
+}));
+
+export const criteriaRelations = relations(criteria, ({ one }) => ({
+  subject: one(subjects, {
+    fields: [criteria.subjectId],
+    references: [subjects.id],
+  }),
+}));
+
+export const assessmentsRelations = relations(assessments, ({ one, many }) => ({
+  subject: one(subjects, {
+    fields: [assessments.subjectId],
+    references: [subjects.id],
+  }),
+  questions: many(questions),
+  attempts: many(attempts),
+}));
+
+export const questionsRelations = relations(questions, ({ one, many }) => ({
+  assessment: one(assessments, {
+    fields: [questions.assessmentId],
+    references: [assessments.id],
+  }),
+  responses: many(responses),
+}));
+
+export const attemptsRelations = relations(attempts, ({ one, many }) => ({
+  assessment: one(assessments, {
+    fields: [attempts.assessmentId],
+    references: [assessments.id],
+  }),
+  responses: many(responses),
+}));
+
+export const responsesRelations = relations(responses, ({ one }) => ({
+  attempt: one(attempts, {
+    fields: [responses.attemptId],
+    references: [attempts.id],
+  }),
+  question: one(questions, {
+    fields: [responses.questionId],
+    references: [questions.id],
+  }),
+}));

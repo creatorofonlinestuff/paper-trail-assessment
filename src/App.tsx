@@ -1,0 +1,291 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { AlertTriangle, ArrowRight, BookOpen, X } from 'lucide-react';
+import { auth } from './lib/firebase';
+import {
+  SessionMode,
+  createWorkspaceClient,
+  signOutActiveSession,
+} from './lib/cloudClient';
+import { demoMode, sb } from './lib/supabaseClient';
+import {
+  DISPLAY_DEFAULTS,
+  displayPreferencesKey,
+  normalizePalette,
+  readLocalJson,
+  saveDisplayPreferences,
+} from './lib/storageUtils';
+import { AIChatbot } from './components/AIChatbot';
+import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
+import { TeacherPortal } from './components/TeacherPortal';
+import { StudentPortal } from './components/StudentPortal';
+import { Button } from './components/UI';
+
+export default function App() {
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<any>(null);
+  const [sbReady, setSbReady] = useState(false);
+  const [sbSession, setSbSession] = useState<any>(null);
+
+  const [profile, setProfile] = useState<any>(null);
+  const [teacherExists, setTeacherExists] = useState<boolean | null>(null);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
+  const [practiceMode, setPracticeMode] = useState(false);
+  const [practiceAssessment, setPracticeAssessment] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [profileIssue, setProfileIssue] = useState('');
+  const [profileRetry, setProfileRetry] = useState(0);
+
+  const [chatbotOpen, setChatbotOpen] = useState(false);
+  const [chatbotDraft, setChatbotDraft] = useState<{ nonce: number; questions: any[] } | null>(null);
+  const [palette, setPalette] = useState<string>(DISPLAY_DEFAULTS.palette);
+  const [quotaBanner, setQuotaBanner] = useState(false);
+
+  useEffect(() => {
+    const onQuota = () => setQuotaBanner(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  useEffect(() => {
+    const unsubFirebase = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user || null);
+      setFirebaseReady(true);
+    });
+    sb.auth.getSession().then(({ data }: any) => {
+      setSbSession(data?.session || null);
+      setSbReady(true);
+    });
+    const { data: listener } = sb.auth.onAuthStateChange((event: string, nextSession: any) => {
+      if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
+      setSbSession(nextSession || null);
+      setSbReady(true);
+    });
+    return () => {
+      unsubFirebase();
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  const activeSession: { mode: SessionMode; userId: string } | null = useMemo(() => {
+    if (firebaseUser?.uid) {
+      return { mode: 'cloud', userId: firebaseUser.uid };
+    }
+    if (sbSession?.user?.id) {
+      return { mode: demoMode ? 'demo' : 'supabase', userId: sbSession.user.id };
+    }
+    return null;
+  }, [firebaseUser?.uid, sbSession?.user?.id]);
+
+  const workspace = useMemo(
+    () => (activeSession ? createWorkspaceClient(activeSession.mode, activeSession.userId) : null),
+    [activeSession],
+  );
+
+  useEffect(() => {
+    if (!firebaseReady || !sbReady) return;
+    let alive = true;
+    if (!workspace || !activeSession) {
+      setProfile(null);
+      setProfileIssue('');
+      setTeacherExists(null);
+      setPracticeMode(false);
+      setPracticeAssessment(null);
+      setLoading(false);
+      return () => {
+        alive = false;
+      };
+    }
+
+    setLoading(true);
+    setProfileIssue('');
+
+    workspace
+      .getMe()
+      .then((res) => {
+        if (!alive) return;
+        setProfile(res.profile);
+        setTeacherExists(res.teacherExists);
+        setProfileIssue('');
+        setLoading(false);
+      })
+      .catch((error: any) => {
+        if (!alive) return;
+        setProfile(null);
+        setProfileIssue(error?.message || 'We could not load your workspace account.');
+        setLoading(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [firebaseReady, sbReady, workspace, activeSession, profileRetry]);
+
+  useEffect(() => {
+    if (!profile?.id) {
+      document.documentElement.setAttribute('data-app-palette', DISPLAY_DEFAULTS.palette);
+      return;
+    }
+    const local = readLocalJson<any>(displayPreferencesKey(profile.id)) || {};
+    const resolvedPalette = normalizePalette(local.palette || profile.palette);
+    const merged = {
+      ...DISPLAY_DEFAULTS,
+      ...local,
+      palette: resolvedPalette,
+    };
+    saveDisplayPreferences(profile.id, merged);
+    setPalette(resolvedPalette);
+  }, [profile?.id, profile?.palette]);
+
+  const handleChangePalette = (nextId: string) => {
+    const normalized = normalizePalette(nextId);
+    setPalette(normalized);
+    if (profile?.id) {
+      const local = readLocalJson<any>(displayPreferencesKey(profile.id)) || {};
+      saveDisplayPreferences(profile.id, {
+        ...DISPLAY_DEFAULTS,
+        ...local,
+        palette: normalized,
+      });
+      workspace?.updateProfile({ palette: normalized }).catch(() => {});
+    } else {
+      document.documentElement.setAttribute('data-app-palette', normalized);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!activeSession) return;
+    await signOutActiveSession(activeSession.mode);
+  };
+
+  if (loading || !firebaseReady || !sbReady) {
+    return (
+      <div className="loading">
+        <span className="spinner" />
+        Opening your workspace…
+      </div>
+    );
+  }
+
+  if (passwordRecovery) {
+    return (
+      <PasswordRecovery
+        onComplete={async () => {
+          setPasswordRecovery(false);
+          await sb.auth.signOut();
+        }}
+      />
+    );
+  }
+
+  if (!activeSession || !workspace) return <AuthPage demoMode={demoMode} />;
+
+  if (!profile) {
+    return (
+      <main className="profile-recovery-screen">
+        <div className="brand">
+          <div className="brand-icon">
+            <BookOpen size={20} />
+          </div>
+          <span>papertrail</span>
+        </div>
+        <section className="profile-recovery-card">
+          <div className="eyebrow">ACCOUNT SETUP</div>
+          <h1>We couldn’t open your workspace.</h1>
+          <p>{profileIssue || 'Your account details did not load.'}</p>
+          <div className="profile-recovery-actions">
+            <Button onClick={() => setProfileRetry((value) => value + 1)}>
+              <ArrowRight size={15} /> Retry
+            </Button>
+            <Button variant="secondary" onClick={handleSignOut}>
+              Sign out
+            </Button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (profile.role === 'student' && teacherExists === false) {
+    return (
+      <TeacherClaimScreen
+        profile={profile}
+        workspace={workspace}
+        demoMode={activeSession.mode === 'demo'}
+        onClaim={() => setProfile({ ...profile, role: 'teacher' })}
+      />
+    );
+  }
+
+  const effectiveRole: 'teacher' | 'student' =
+    profile.role === 'teacher' && !practiceMode ? 'teacher' : 'student';
+
+  return (
+    <>
+      {quotaBanner && (
+        <div className="gmp-quota-banner" role="alert">
+          <div className="gmp-quota-copy">
+            <AlertTriangle size={16} />
+            <span>
+              Interactive Google Maps display reached its demo quota limit or failed to authorize. Gemini geographic
+              grounding remains available below.
+            </span>
+          </div>
+          <button type="button" className="icon-button" aria-label="Dismiss map quota notice" onClick={() => setQuotaBanner(false)}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      {effectiveRole === 'teacher' ? (
+        <TeacherPortal
+          profile={profile}
+          workspace={workspace}
+          demoMode={activeSession.mode === 'demo'}
+          onSignOut={handleSignOut}
+          onPractice={(assessment) => {
+            setPracticeAssessment(assessment || null);
+            setPracticeMode(true);
+          }}
+          onOpenChatbot={() => setChatbotOpen(true)}
+          chatbotDraft={chatbotDraft}
+          palette={palette}
+          onChangePalette={handleChangePalette}
+        />
+      ) : (
+        <StudentPortal
+          profile={profile}
+          workspace={workspace}
+          demoMode={activeSession.mode === 'demo'}
+          teacherMode={profile.role === 'teacher'}
+          initialAssessment={profile.role === 'teacher' ? practiceAssessment : null}
+          onReturnTeacher={() => {
+            setPracticeAssessment(null);
+            setPracticeMode(false);
+          }}
+          onSignOut={handleSignOut}
+          onOpenChatbot={() => setChatbotOpen(true)}
+          palette={palette}
+          onChangePalette={handleChangePalette}
+          onQuotaExceeded={() => setQuotaBanner(true)}
+        />
+      )}
+
+      <AIChatbot
+        open={chatbotOpen}
+        onClose={() => setChatbotOpen(false)}
+        workspace={workspace}
+        role={effectiveRole}
+        workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
+        onInsertDraftQuestions={
+          profile.role === 'teacher'
+            ? (draftQuestions) => {
+                setPracticeMode(false);
+                setChatbotDraft({ nonce: Date.now(), questions: draftQuestions });
+              }
+            : undefined
+        }
+      />
+    </>
+  );
+}

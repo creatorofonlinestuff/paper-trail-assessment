@@ -18,7 +18,14 @@ export function AccountSettings({
   workspace,
   onPaletteChange,
 }: {
-  profile: { id: string; display_name: string; username?: string | null; palette?: string };
+  profile: {
+    id: string;
+    display_name: string;
+    username?: string | null;
+    palette?: string;
+    student_code?: string | null;
+    studentCode?: string | null;
+  };
   workspace: WorkspaceClient;
   onPaletteChange?: (palette: string) => void;
 }) {
@@ -65,6 +72,21 @@ export function AccountSettings({
             <strong>{profile.display_name}</strong>
             <span>{username ? '@' + username : 'No username set yet'}</span>
           </div>
+          {(profile.student_code || (profile as any).studentCode) && (
+            <div className="student-code-badge-pill" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--soft)', border: '1px solid var(--line-strong)', padding: '6px 10px', borderRadius: '8px', fontSize: '12px', fontFamily: 'var(--mono-font)', fontWeight: 700 }}>
+              <span>Code: {profile.student_code || (profile as any).studentCode}</span>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => {
+                  navigator.clipboard.writeText(profile.student_code || (profile as any).studentCode);
+                }}
+                title="Copy student code"
+              >
+                <Check size={13} />
+              </button>
+            </div>
+          )}
         </div>
         {notice && <Notice tone={notice.includes('saved') ? 'success' : 'error'}>{notice}</Notice>}
         <form className="stack-form" onSubmit={save}>

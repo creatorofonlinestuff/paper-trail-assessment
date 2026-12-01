@@ -2,24 +2,32 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
+  Award,
   BookMarked,
+  Bot,
   Brain,
   CheckCircle2,
+  Download,
   ExternalLink,
+  Globe,
   Headphones,
+  Image,
   MapPin,
   MessageCircle,
   Mic,
   Plus,
   RotateCcw,
   Search,
+  Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
+  User,
 } from 'lucide-react';
 import { WorkspaceClient } from '../lib/cloudClient';
-import { invokeLearningAI } from '../lib/geminiClient';
-import { cleanSearchSnippet } from '../lib/paperUtils';
+import { generateStudyDiagram, invokeLearningAI, searchStatsAndArguments, WebSourceLink } from '../lib/geminiClient';
+import { cleanSearchSnippet, computeAdaptiveDebateState } from '../lib/paperUtils';
 import { extractStudyFileText, localCardsKey, messageOf, readLocalJson, writeLocalJson } from '../lib/storageUtils';
 import { FieldworkMap } from './FieldworkMap';
 import { LiveVoiceCoach } from './LiveVoiceCoach';
@@ -34,11 +42,14 @@ export function StudyLibrary({
   workspace: WorkspaceClient;
   onQuotaExceeded?: () => void;
 }) {
-  const [section, setSection] = useState<'sources' | 'cards' | 'debate' | 'map' | 'voice'>('sources');
-  const sections: Array<['sources' | 'cards' | 'debate' | 'map' | 'voice', string, React.ComponentType<{ size?: number }>]> = [
+  const [section, setSection] = useState<'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice'>('sources');
+  const sections: Array<
+    ['sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice', string, React.ComponentType<{ size?: number }>]
+  > = [
     ['sources', 'Find evidence', Search],
     ['cards', 'Flashcards', BookMarked],
     ['debate', 'Debate lab', MessageCircle],
+    ['diagrams', 'Concept visuals', Image],
     ['map', 'Fieldwork map', MapPin],
     ['voice', 'Voice coach', Mic],
   ];
@@ -49,7 +60,10 @@ export function StudyLibrary({
         <div>
           <div className="eyebrow">YOUR OWN STUDY DESK</div>
           <h1>Study lab</h1>
-          <p>Find sources, practise flashcards, stress-test arguments, explore fieldwork maps, or talk with an oral tutor.</p>
+          <p>
+            Find sources, practise flashcards, stress-test arguments, synthesize labeled SVG diagrams, explore fieldwork
+            maps, or talk with an oral tutor.
+          </p>
         </div>
         <div className="study-lab-mark">
           <Brain size={22} />
@@ -80,6 +94,9 @@ export function StudyLibrary({
       <div hidden={section !== 'debate'}>
         <DebateLab workspace={workspace} />
       </div>
+      <div hidden={section !== 'diagrams'}>
+        <DiagramStudio />
+      </div>
       <div hidden={section !== 'map'}>
         <FieldworkMap onQuotaExceeded={onQuotaExceeded} />
       </div>
@@ -95,6 +112,8 @@ function AcademicSources({ workspace }: { workspace: WorkspaceClient }) {
   const [articles, setArticles] = useState<any[]>([]);
   const [papers, setPapers] = useState<any[]>([]);
   const [synthesis, setSynthesis] = useState<any>(null);
+  const [liveStats, setLiveStats] = useState<{ text: string; sources: WebSourceLink[] } | null>(null);
+  const [statsBusy, setStatsBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -163,6 +182,24 @@ function AcademicSources({ workspace }: { workspace: WorkspaceClient }) {
     }
   };
 
+  const fetchLiveStats = async () => {
+    const term = query.trim();
+    if (term.length < 2) {
+      setNotice('Enter a topic first to search live statistics.');
+      return;
+    }
+    setStatsBusy(true);
+    setNotice('');
+    try {
+      const data = await searchStatsAndArguments({ topic: term, mode: 'real_stats' });
+      setLiveStats({ text: data.text, sources: data.sources || [] });
+    } catch (error) {
+      setNotice(messageOf(error) || 'Could not retrieve live statistics right now.');
+    } finally {
+      setStatsBusy(false);
+    }
+  };
+
   const synthesize = async () => {
     setAiBusy(true);
     setNotice('');
@@ -195,7 +232,7 @@ function AcademicSources({ workspace }: { workspace: WorkspaceClient }) {
           </div>
           <div>
             <h2>Start with a question</h2>
-            <p>Search open research metadata and encyclopedia overviews side by side.</p>
+            <p>Search open research metadata, encyclopedia overviews, and live Google Search statistics.</p>
           </div>
         </div>
         <form className="resource-search-form" onSubmit={search}>
@@ -213,8 +250,34 @@ function AcademicSources({ workspace }: { workspace: WorkspaceClient }) {
             <Search size={15} />
             {busy ? 'Finding sources…' : 'Find sources'}
           </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={statsBusy || query.trim().length < 2}
+            onClick={fetchLiveStats}
+          >
+            <Globe size={15} />
+            {statsBusy ? 'Searching web…' : 'Live stats (Google Search)'}
+          </Button>
         </form>
         {notice && <Notice tone={notice.startsWith('No matches') ? 'info' : 'error'}>{notice}</Notice>}
+        {liveStats && (
+          <div className="standout-card">
+            <div className="eyebrow">GOOGLE SEARCH LIVE STATISTICS &amp; EVIDENCE</div>
+            <div className="standout-body">{liveStats.text}</div>
+            {liveStats.sources.length > 0 && (
+              <div className="web-sources-list">
+                <small>Verified Sources</small>
+                {liveStats.sources.map((src, idx) => (
+                  <a key={idx} href={src.uri} target="_blank" rel="noreferrer">
+                    <ExternalLink size={12} />
+                    <span>{src.title}</span>
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {(papers.length > 0 || articles.length > 0) && (
           <div className="ai-key-actions" style={{ marginTop: 14 }}>
             <Button type="button" variant="secondary" disabled={aiBusy} onClick={synthesize}>
@@ -733,14 +796,105 @@ function FlashcardLab({ profile, workspace }: { profile: { id: string }; workspa
 }
 
 function DebateLab({ workspace }: { workspace: WorkspaceClient }) {
+  const [activeTab, setActiveTab] = useState<'bot' | 'case'>('bot');
+
+  // Interactive Bot State
+  const [botMotion, setBotMotion] = useState('Nuclear energy is essential to achieve global net-zero emissions');
+  const [botSide, setBotSide] = useState<'for' | 'against'>('for');
+  const [botTurns, setBotTurns] = useState<
+    Array<{
+      speaker: 'student' | 'bot';
+      text: string;
+      scores?: { claim: number; evidence: number; rebuttal: number };
+      critique?: string;
+      challengeQuestion?: string;
+      rigor?: string;
+    }>
+  >([]);
+  const [botInput, setBotInput] = useState('');
+  const [botBusy, setBotBusy] = useState(false);
+  const [botNotice, setBotNotice] = useState('');
+  const [roundScores, setRoundScores] = useState<Array<{ claim: number; evidence: number; rebuttal: number }>>([]);
+
+  // Case Builder State
   const [motion, setMotion] = useState('');
   const [side, setSide] = useState('for');
   const [argument, setArgument] = useState('');
   const [sourceQuery, setSourceQuery] = useState('');
   const [sources, setSources] = useState<any[]>([]);
+  const [standoutBrief, setStandoutBrief] = useState<{ text: string; sources: WebSourceLink[] } | null>(null);
+  const [standoutBusy, setStandoutBusy] = useState(false);
   const [feedback, setFeedback] = useState<any>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const adaptiveState = computeAdaptiveDebateState(roundScores);
+
+  const resetDebate = () => {
+    setBotTurns([]);
+    setRoundScores([]);
+    setBotInput('');
+    setBotNotice('');
+  };
+
+  const sendRebuttal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const studentText = botInput.trim();
+    if (studentText.length < 20) {
+      setBotNotice('Please provide at least a couple of sentences explaining your argument and evidence.');
+      return;
+    }
+    setBotBusy(true);
+    setBotNotice('');
+
+    const newStudentTurn = {
+      speaker: 'student' as const,
+      text: studentText,
+    };
+
+    const updatedTurns = [...botTurns, newStudentTurn];
+    setBotTurns(updatedTurns);
+    setBotInput('');
+
+    try {
+      const historyPayload = botTurns.map((t) => ({
+        speaker: t.speaker,
+        text: t.text,
+      }));
+
+      const res = await invokeLearningAI(workspace.rawSb, {
+        task: 'adaptive_debate_turn',
+        motion: botMotion.trim(),
+        side: botSide,
+        argument: studentText,
+        history: historyPayload,
+      });
+
+      const turnData = res?.turn || res;
+      const scores = turnData.scores || { claim: 6, evidence: 6, rebuttal: 6 };
+      const nextScores = [...roundScores, scores];
+      setRoundScores(nextScores);
+
+      const studentWithScore = {
+        ...newStudentTurn,
+        scores,
+        critique: turnData.critique,
+      };
+
+      const botTurn = {
+        speaker: 'bot' as const,
+        text: turnData.counterargument || 'I acknowledge your point, but consider the alternative perspective.',
+        challengeQuestion: turnData.challenge_question,
+        rigor: turnData.target_rigor,
+      };
+
+      setBotTurns([...botTurns, studentWithScore, botTurn]);
+    } catch (err) {
+      setBotNotice(messageOf(err) || 'The debater bot is temporarily unavailable.');
+    } finally {
+      setBotBusy(false);
+    }
+  };
 
   const findEvidence = async () => {
     const term = sourceQuery.trim() || motion.trim();
@@ -765,6 +919,24 @@ function DebateLab({ workspace }: { workspace: WorkspaceClient }) {
       setNotice(messageOf(error) || 'Could not find research records.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const fetchStandoutArguments = async () => {
+    const topic = motion.trim() || sourceQuery.trim();
+    if (topic.length < 3) {
+      setNotice('Enter a motion or topic first to generate standout arguments & live statistics.');
+      return;
+    }
+    setStandoutBusy(true);
+    setNotice('');
+    try {
+      const data = await searchStatsAndArguments({ topic, side, mode: 'standout_arguments' });
+      setStandoutBrief({ text: data.text, sources: data.sources || [] });
+    } catch (error) {
+      setNotice(messageOf(error) || 'Could not fetch standout arguments right now.');
+    } finally {
+      setStandoutBusy(false);
     }
   };
 
@@ -809,135 +981,473 @@ function DebateLab({ workspace }: { workspace: WorkspaceClient }) {
         </div>
         <div>
           <div className="eyebrow">THINK CLEARLY, NOT LOUDLY</div>
-          <h2>Build the argument. Stress-test it.</h2>
+          <h2>Adaptive AI Debater &amp; Argument Lab</h2>
           <p>
-            Practise one side, find research to check your evidence, then get Gemini feedback on logic and the opposing
-            case.
+            Spar in real-time with an adaptive Chief Examiner bot that challenges your evidence, exposes logical fallacies,
+            and calibrates difficulty to your performance.
           </p>
         </div>
       </section>
-      <div className="debate-grid">
-        <section className="section-card debate-draft-card">
-          <div className="section-heading">
-            <div>
-              <h2>Your opening case</h2>
-              <p>Write what you would say. The coach asks questions; it does not write a full speech for you.</p>
-            </div>
-            <MessageCircle size={20} />
-          </div>
-          <form onSubmit={coach}>
-            <Field label="Motion">
-              <input
-                value={motion}
-                onChange={(event) => setMotion(event.target.value)}
-                placeholder="This house would…"
-                maxLength={180}
-              />
-            </Field>
-            <Field label="Your side">
-              <select value={side} onChange={(event) => setSide(event.target.value)}>
-                <option value="for">For the motion</option>
-                <option value="against">Against the motion</option>
-              </select>
-            </Field>
-            <div className="evidence-search-line">
-              <label className="sr-only" htmlFor="debate-evidence">
-                Evidence topic
-              </label>
-              <input
-                id="debate-evidence"
-                value={sourceQuery}
-                onChange={(event) => setSourceQuery(event.target.value)}
-                placeholder="Topic to find evidence for"
-              />
-              <Button type="button" variant="secondary" onClick={findEvidence} disabled={busy}>
-                <Search size={14} />
-                Find evidence
-              </Button>
-            </div>
-            {sources.length > 0 && (
-              <div className="debate-sources">
-                {sources.map((source) => (
-                  <a key={source.id} href={source.doi || source.id} target="_blank" rel="noreferrer">
-                    <span>{source.display_name}</span>
-                    <small>{source.publication_year || 'Year not listed'} · OpenAlex record</small>
-                  </a>
-                ))}
-              </div>
-            )}
-            <Field
-              label="Your argument"
-              hint="Include a claim, why it matters, evidence if you have it, and what the other side might say."
-            >
-              <textarea
-                rows={7}
-                value={argument}
-                onChange={(event) => setArgument(event.target.value)}
-                placeholder="My main claim is… This matters because… A source that supports it is… The strongest response from the other side might be…"
-                maxLength={5000}
-              />
-            </Field>
-            <Button type="submit" disabled={busy}>
-              <Sparkles size={15} />
-              {busy ? 'Thinking…' : 'Stress-test with Gemini'}
-            </Button>
-          </form>
-        </section>
 
-        <section className="section-card debate-feedback-card">
-          <div className="eyebrow">COACHING, NOT A SCORE</div>
-          {feedback ? (
-            <>
-              <h2>{feedback.summary || 'Your next round'}</h2>
-              <div className="debate-feedback-grid">
-                {[
-                  ['Claim', feedback.claim],
-                  ['Evidence', feedback.evidence],
-                  ['Opposing case', feedback.counterargument],
-                  ['Reply', feedback.rebuttal],
-                  ['Next move', feedback.next_step],
-                ]
-                  .filter((item) => item[1])
-                  .map(([title, text]) => (
-                    <article key={title}>
-                      <strong>{title}</strong>
-                      <p>{text}</p>
-                    </article>
-                  ))}
+      <div className="study-lab-tabs" style={{ marginBottom: '16px' }}>
+        <button
+          type="button"
+          className={activeTab === 'bot' ? 'selected' : ''}
+          onClick={() => setActiveTab('bot')}
+        >
+          <Bot size={16} /> Live Adaptive Debater Bot
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'case' ? 'selected' : ''}
+          onClick={() => setActiveTab('case')}
+        >
+          <MessageCircle size={16} /> Case Builder &amp; Live Stats
+        </button>
+      </div>
+
+      {activeTab === 'bot' ? (
+        <div className="adaptive-debater-layout" style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1fr) 2fr', gap: '20px' }}>
+          <section className="section-card debater-setup-card">
+            <div className="section-heading">
+              <div>
+                <h2>Motion &amp; Stance</h2>
+                <p>Pick a topic and your position to begin sparring.</p>
               </div>
-              {feedback.questions?.length > 0 && (
-                <div className="debate-question-list">
-                  <strong>Questions to prepare for</strong>
-                  <ol>
-                    {feedback.questions.map((question: string, index: number) => (
-                      <li key={index}>{question}</li>
-                    ))}
-                  </ol>
+            </div>
+            <div className="stack-form">
+              <Field label="Motion">
+                <input
+                  value={botMotion}
+                  onChange={(e) => setBotMotion(e.target.value)}
+                  placeholder="This house would…"
+                  disabled={botTurns.length > 0}
+                  maxLength={180}
+                />
+              </Field>
+              <Field label="Your side">
+                <select
+                  value={botSide}
+                  onChange={(e) => setBotSide(e.target.value as any)}
+                  disabled={botTurns.length > 0}
+                >
+                  <option value="for">For the motion (Affirmative)</option>
+                  <option value="against">Against the motion (Opposition)</option>
+                </select>
+              </Field>
+              {botTurns.length === 0 && (
+                <div className="quick-motion-chips" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <small style={{ fontWeight: 600, color: 'var(--ink-muted)' }}>Quick Motions</small>
+                  {[
+                    'Nuclear energy is essential to achieve global net-zero emissions',
+                    'Universal Basic Income should replace targeted welfare schemes',
+                    'Algorithmic AI decision-making should be banned in judicial sentencing',
+                    'Economic growth and climate conservation are fundamentally incompatible',
+                  ].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className="text-button"
+                      style={{ textAlign: 'left', fontSize: '12px', padding: '4px 6px', background: 'var(--soft)', borderRadius: '6px' }}
+                      onClick={() => setBotMotion(m)}
+                    >
+                      {m}
+                    </button>
+                  ))}
                 </div>
               )}
-            </>
-          ) : (
-            <div className="debate-feedback-empty">
-              <Brain size={28} />
-              <strong>Leave with one sharper idea.</strong>
-              <span>
-                The coach checks the claim, evidence, opposing argument, and your reply. Your argument stays a draft
-                until you choose to use it.
-              </span>
+
+              <div className="rigor-meter-card" style={{ marginTop: '16px', padding: '12px', background: 'var(--soft)', borderRadius: '10px', border: '1px solid var(--line-strong)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Adaptive Rigor Level</span>
+                  <span className={`status-pill ${adaptiveState.rigor === 'rigorous' ? 'status-closed' : adaptiveState.rigor === 'accessible' ? 'status-draft' : 'status-open'}`} style={{ fontSize: '11px' }}>
+                    {adaptiveState.rigor.toUpperCase()}
+                  </span>
+                </div>
+                <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--ink)' }}>{adaptiveState.label}</div>
+                {roundScores.length > 0 && (
+                  <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--ink-muted)' }}>
+                    Running average: <strong>{adaptiveState.avgScore} / 10</strong> across {roundScores.length} round{roundScores.length === 1 ? '' : 's'}
+                  </div>
+                )}
+              </div>
+
+              {botTurns.length > 0 && (
+                <Button type="button" variant="quiet" onClick={resetDebate} style={{ marginTop: '12px' }}>
+                  <RotateCcw size={14} /> Reset Debate
+                </Button>
+              )}
             </div>
-          )}
-          {notice && <Notice>{notice}</Notice>}
-          <div className="debate-data-note">
-            <strong>Why these checks?</strong>
-            <span>
-              Argument quality is grounded in published research on claims, evidence relevance, stance, and rebuttals.
-            </span>
-            <a href="https://research.ibm.com/labs/israel/project-debater-datasets" target="_blank" rel="noreferrer">
-              IBM Project Debater dataset overview <ArrowUpRight size={13} />
-            </a>
+          </section>
+
+          <section className="section-card debater-arena-card" style={{ display: 'flex', flexDirection: 'column', minHeight: '520px' }}>
+            <div className="section-heading" style={{ borderBottom: '1px solid var(--line)', paddingBottom: '12px', marginBottom: '14px' }}>
+              <div>
+                <div className="eyebrow">LIVE SPARRING ARENA</div>
+                <h3 style={{ margin: 0 }}>{botMotion}</h3>
+                <small style={{ color: 'var(--ink-muted)' }}>
+                  You are arguing <strong>{botSide === 'for' ? 'in favour' : 'against'}</strong>. Sparring partner argues <strong>{botSide === 'for' ? 'against' : 'in favour'}</strong>.
+                </small>
+              </div>
+            </div>
+
+            <div className="debate-thread" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '16px', maxHeight: '420px', paddingRight: '4px' }}>
+              {botTurns.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--ink-muted)' }}>
+                  <Bot size={36} style={{ margin: '0 auto 12px auto', opacity: 0.6 }} />
+                  <strong style={{ display: 'block', fontSize: '15px', color: 'var(--ink)' }}>The floor is yours</strong>
+                  <p style={{ maxWidth: '400px', margin: '6px auto 0 auto', fontSize: '13px' }}>
+                    Deliver your opening argument below. State your thesis claim, cite concrete evidence, and anticipate counter-arguments.
+                  </p>
+                </div>
+              ) : (
+                botTurns.map((turn, idx) => (
+                  <div
+                    key={idx}
+                    className={`debate-bubble ${turn.speaker === 'student' ? 'student-turn' : 'bot-turn'}`}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      alignSelf: turn.speaker === 'student' ? 'flex-end' : 'flex-start',
+                      maxWidth: '85%',
+                      background: turn.speaker === 'student' ? 'var(--soft)' : 'var(--card-bg)',
+                      border: '1px solid var(--line-strong)',
+                      padding: '12px 14px',
+                      borderRadius: '12px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700 }}>
+                      {turn.speaker === 'student' ? (
+                        <>
+                          <User size={14} /> You ({botSide.toUpperCase()})
+                        </>
+                      ) : (
+                        <>
+                          <Bot size={14} /> Chief Examiner Sparring Bot
+                        </>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '13px', lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>{turn.text}</div>
+
+                    {turn.scores && (
+                      <div className="turn-scorecard" style={{ marginTop: '6px', padding: '8px', background: 'var(--card-bg)', border: '1px solid var(--line)', borderRadius: '8px', fontSize: '12px' }}>
+                        <div style={{ display: 'flex', gap: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                          <span>Claim: {turn.scores.claim}/10</span>
+                          <span>Evidence: {turn.scores.evidence}/10</span>
+                          <span>Rebuttal: {turn.scores.rebuttal}/10</span>
+                        </div>
+                        {turn.critique && (
+                          <div style={{ color: 'var(--ink-muted)', fontStyle: 'italic', fontSize: '11px' }}>
+                            {turn.critique}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {turn.challengeQuestion && (
+                      <div className="turn-challenge" style={{ marginTop: '6px', padding: '8px 10px', background: 'var(--soft)', borderLeft: '3px solid var(--primary)', borderRadius: '4px', fontSize: '12px' }}>
+                        <strong>Challenge to answer:</strong> {turn.challengeQuestion}
+                      </div>
+                    )}
+
+                    {turn.speaker === 'bot' && (
+                      <div style={{ alignSelf: 'flex-start', marginTop: '4px' }}>
+                        <SpeechButton text={`${turn.text}. Challenge: ${turn.challengeQuestion || ''}`} />
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+              {botBusy && (
+                <div style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 14px', background: 'var(--card-bg)', border: '1px solid var(--line)', borderRadius: '12px', fontSize: '13px' }}>
+                  <span className="spinner" /> Chief Examiner Bot is analyzing your logic &amp; crafting counter-argument…
+                </div>
+              )}
+            </div>
+
+            {botNotice && <Notice tone="error">{botNotice}</Notice>}
+
+            <form onSubmit={sendRebuttal} style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
+              <div style={{ flex: 1 }}>
+                <textarea
+                  rows={3}
+                  value={botInput}
+                  onChange={(e) => setBotInput(e.target.value)}
+                  placeholder={
+                    botTurns.length === 0
+                      ? 'State your opening argument (claim, empirical evidence, and reasoning)…'
+                      : 'Address the counter-argument and challenge question with evidence…'
+                  }
+                  disabled={botBusy}
+                  style={{ width: '100%', resize: 'vertical' }}
+                />
+              </div>
+              <Button type="submit" disabled={botBusy || botInput.trim().length < 20}>
+                <Send size={15} /> Send
+              </Button>
+            </form>
+          </section>
+        </div>
+      ) : (
+        <div className="debate-grid">
+          <section className="section-card debate-draft-card">
+            <div className="section-heading">
+              <div>
+                <h2>Your opening case</h2>
+                <p>Write what you would say or pull standout topic angles &amp; real statistics from Google Search.</p>
+              </div>
+              <MessageCircle size={20} />
+            </div>
+            <form onSubmit={coach}>
+              <Field label="Motion">
+                <input
+                  value={motion}
+                  onChange={(event) => setMotion(event.target.value)}
+                  placeholder="This house would…"
+                  maxLength={180}
+                />
+              </Field>
+              <Field label="Your side">
+                <select value={side} onChange={(event) => setSide(event.target.value)}>
+                  <option value="for">For the motion</option>
+                  <option value="against">Against the motion</option>
+                </select>
+              </Field>
+              <div className="evidence-search-line">
+                <label className="sr-only" htmlFor="debate-evidence">
+                  Evidence topic
+                </label>
+                <input
+                  id="debate-evidence"
+                  value={sourceQuery}
+                  onChange={(event) => setSourceQuery(event.target.value)}
+                  placeholder="Topic to find evidence or standout stats for"
+                />
+                <Button type="button" variant="secondary" onClick={findEvidence} disabled={busy}>
+                  <Search size={14} />
+                  OpenAlex
+                </Button>
+                <Button type="button" variant="secondary" onClick={fetchStandoutArguments} disabled={standoutBusy}>
+                  <Sparkles size={14} />
+                  {standoutBusy ? 'Generating…' : 'Standout args + stats'}
+                </Button>
+              </div>
+              {sources.length > 0 && (
+                <div className="debate-sources">
+                  {sources.map((source) => (
+                    <a key={source.id} href={source.doi || source.id} target="_blank" rel="noreferrer">
+                      <span>{source.display_name}</span>
+                      <small>{source.publication_year || 'Year not listed'} · OpenAlex record</small>
+                    </a>
+                  ))}
+                </div>
+              )}
+              <Field
+                label="Your argument"
+                hint="Include a claim, why it matters, evidence if you have it, and what the other side might say."
+              >
+                <textarea
+                  rows={7}
+                  value={argument}
+                  onChange={(event) => setArgument(event.target.value)}
+                  placeholder="My main claim is… This matters because… A source that supports it is… The strongest response from the other side might be…"
+                  maxLength={5000}
+                />
+              </Field>
+              <Button type="submit" disabled={busy}>
+                <Sparkles size={15} />
+                {busy ? 'Thinking…' : 'Stress-test with Gemini'}
+              </Button>
+            </form>
+          </section>
+
+          <section className="section-card debate-feedback-card">
+            <div className="eyebrow">COACHING, NOT A SCORE</div>
+            {standoutBrief && (
+              <div className="standout-card">
+                <div className="eyebrow">STANDOUT ANGLES &amp; REAL GOOGLE SEARCH STATS</div>
+                <div className="standout-body">{standoutBrief.text}</div>
+                {standoutBrief.sources.length > 0 && (
+                  <div className="web-sources-list">
+                    <small>Cited Web Sources</small>
+                    {standoutBrief.sources.map((src, idx) => (
+                      <a key={idx} href={src.uri} target="_blank" rel="noreferrer">
+                        <ExternalLink size={12} />
+                        <span>{src.title}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {feedback ? (
+              <>
+                <h2>{feedback.summary || 'Your next round'}</h2>
+                <div className="debate-feedback-grid">
+                  {[
+                    ['Claim', feedback.claim],
+                    ['Evidence', feedback.evidence],
+                    ['Opposing case', feedback.counterargument],
+                    ['Reply', feedback.rebuttal],
+                    ['Next move', feedback.next_step],
+                  ]
+                    .filter((item) => item[1])
+                    .map(([title, text]) => (
+                      <article key={title}>
+                        <strong>{title}</strong>
+                        <p>{text}</p>
+                      </article>
+                    ))}
+                </div>
+                {feedback.questions?.length > 0 && (
+                  <div className="debate-question-list">
+                    <strong>Questions to prepare for</strong>
+                    <ol>
+                      {feedback.questions.map((question: string, index: number) => (
+                        <li key={index}>{question}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="debate-feedback-empty">
+                <Brain size={28} />
+                <strong>Leave with one sharper idea.</strong>
+                <span>
+                  The coach checks the claim, evidence, opposing argument, and your reply. Your argument stays a draft
+                  until you choose to use it.
+                </span>
+              </div>
+            )}
+            {notice && <Notice>{notice}</Notice>}
+            <div className="debate-data-note">
+              <strong>Why these checks?</strong>
+              <span>
+                Argument quality is grounded in published research on claims, evidence relevance, stance, and rebuttals.
+              </span>
+              <a href="https://research.ibm.com/labs/israel/project-debater-datasets" target="_blank" rel="noreferrer">
+                IBM Project Debater dataset overview <ArrowUpRight size={13} />
+              </a>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DiagramStudio() {
+  const [prompt, setPrompt] = useState('');
+  const [subject, setSubject] = useState('');
+  const [style, setStyle] = useState('Concept Flowchart');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [result, setResult] = useState<{ dataUrl: string; title: string; caption: string } | null>(null);
+
+  const createDiagram = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (prompt.trim().length < 5) {
+      setNotice('Describe what the concept diagram should illustrate.');
+      return;
+    }
+    setBusy(true);
+    setNotice('');
+    try {
+      const generated = await generateStudyDiagram({
+        prompt: prompt.trim(),
+        subject: subject.trim(),
+        style,
+      });
+      setResult(generated);
+    } catch (error) {
+      setNotice(messageOf(error) || 'Could not generate diagram right now.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="diagram-studio-grid">
+      <section className="section-card diagram-studio-card">
+        <div className="resource-search-intro">
+          <div className="paper-mark">
+            <Image size={18} />
           </div>
-        </section>
-      </div>
+          <div>
+            <h2>Concept Visuals &amp; SVG Diagram Studio</h2>
+            <p>
+              Generate crisp labeled diagrams, scientific models, and process flowcharts with free-tier Gemini SVG
+              synthesis.
+            </p>
+          </div>
+        </div>
+        <form className="diagram-studio-form" onSubmit={createDiagram}>
+          <div className="form-grid">
+            <Field label="Subject (optional)">
+              <input
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="e.g. Biology, Economics, Physics"
+                maxLength={80}
+              />
+            </Field>
+            <Field label="Diagram style">
+              <select value={style} onChange={(e) => setStyle(e.target.value)}>
+                <option value="Concept Flowchart">Concept Flowchart</option>
+                <option value="Cycle / Process Diagram">Cycle / Process Diagram</option>
+                <option value="Compare & Contrast Matrix">Compare &amp; Contrast Matrix</option>
+                <option value="Labeled Scientific Sketch">Labeled Scientific Sketch</option>
+              </select>
+            </Field>
+          </div>
+          <Field label="What should the diagram explain?">
+            <textarea
+              rows={3}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder="e.g. Positive vs negative externalities of carbon pricing with deadweight loss triangle and equilibrium shift"
+              maxLength={800}
+            />
+          </Field>
+          <div className="ai-key-actions" style={{ marginTop: 0 }}>
+            <Button type="submit" disabled={busy || prompt.trim().length < 5}>
+              <Sparkles size={15} /> {busy ? 'Synthesizing SVG…' : 'Generate Concept Diagram'}
+            </Button>
+          </div>
+          {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+        </form>
+      </section>
+
+      <section className="section-card diagram-studio-preview">
+        {result ? (
+          <div className="diagram-result-box">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">SYNTHESIZED VECTOR DIAGRAM</div>
+                <h3>{result.title}</h3>
+                {result.caption && <p>{result.caption}</p>}
+              </div>
+              <a
+                className="button secondary"
+                href={result.dataUrl}
+                download={(result.title || 'concept-diagram').replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.svg'}
+              >
+                <Download size={14} /> Download .svg
+              </a>
+            </div>
+            <div className="diagram-svg-frame">
+              <img src={result.dataUrl} alt={result.title || 'Generated concept diagram'} referrerPolicy="no-referrer" />
+            </div>
+          </div>
+        ) : (
+          <Empty
+            title="Your visual model appears here"
+            text="Describe any topic or system above and click Generate Concept Diagram to synthesize a crisp vector visual."
+          />
+        )}
+      </section>
     </div>
   );
 }

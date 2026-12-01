@@ -19,12 +19,9 @@ alter table public.assessments add column if not exists delivery_mode text not n
 alter table public.assessments add column if not exists lockdown_url text;
 alter table public.assessments alter column multiple_attempts set default true;
 alter table public.assessments alter column attempt_limit set default 0;
-do $$ begin
-  if not exists (select 1 from pg_constraint where conname='assessments_delivery_mode_check' and conrelid='public.assessments'::regclass) then
-    alter table public.assessments add constraint assessments_delivery_mode_check
-      check (delivery_mode in ('browser','focus','external'));
-  end if;
-end $$;
+alter table public.assessments drop constraint if exists assessments_delivery_mode_check;
+alter table public.assessments add constraint assessments_delivery_mode_check
+  check (delivery_mode in ('browser','focus','external','seb'));
 alter table public.assessments drop constraint if exists assessments_attempt_limit_check;
 alter table public.assessments add constraint assessments_attempt_limit_check check (attempt_limit between 0 and 50);
 
@@ -59,6 +56,7 @@ alter table public.study_cards enable row level security;
 drop policy if exists practice_answer_keys_read_owner_or_after_practice on public.practice_answer_keys;
 drop policy if exists practice_answer_keys_owner_write on public.practice_answer_keys;
 drop policy if exists study_cards_owner_all on public.study_cards;
+-- Zero-Trust RLS: students NEVER see answer keys for non-practice exams or while an attempt is in progress.
 create policy practice_answer_keys_read_owner_or_after_practice on public.practice_answer_keys for select to authenticated using (
   (public.owns_assessment(assessment_id) and owner_id=auth.uid()) or exists (
     select 1 from public.attempts t join public.assessments a on a.id=t.assessment_id

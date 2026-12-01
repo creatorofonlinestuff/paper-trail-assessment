@@ -3,9 +3,13 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { AlertTriangle, ArrowRight, BookOpen, X } from 'lucide-react';
 import { auth } from './lib/firebase';
 import {
+  InMemoryCloudSession,
   SessionMode,
+  consumeSebHandoff,
   createWorkspaceClient,
+  getInMemoryAuthSession,
   signOutActiveSession,
+  subscribeInMemoryAuth,
 } from './lib/cloudClient';
 import { demoMode, sb } from './lib/supabaseClient';
 import {
@@ -15,6 +19,7 @@ import {
   readLocalJson,
   saveDisplayPreferences,
 } from './lib/storageUtils';
+import { parseUrlAssessmentCode } from './lib/paperUtils';
 import { AIChatbot } from './components/AIChatbot';
 import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
 import { TeacherPortal } from './components/TeacherPortal';
@@ -24,6 +29,7 @@ import { Button } from './components/UI';
 export default function App() {
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<any>(null);
+  const [memorySession, setMemorySession] = useState<InMemoryCloudSession | null>(() => getInMemoryAuthSession());
   const [sbReady, setSbReady] = useState(false);
   const [sbSession, setSbSession] = useState<any>(null);
 
@@ -40,6 +46,10 @@ export default function App() {
   const [chatbotDraft, setChatbotDraft] = useState<{ nonce: number; questions: any[] } | null>(null);
   const [palette, setPalette] = useState<string>(DISPLAY_DEFAULTS.palette);
   const [quotaBanner, setQuotaBanner] = useState(false);
+  const urlJoinCode = useMemo(
+    () => (typeof window !== 'undefined' ? parseUrlAssessmentCode(window.location.search) : ''),
+    [],
+  );
 
   useEffect(() => {
     const onQuota = () => setQuotaBanner(true);
@@ -48,9 +58,28 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const sebToken = params?.get('seb_token') || '';
+    if (sebToken) {
+      consumeSebHandoff(sebToken, urlJoinCode)
+        .then(() => {
+          try {
+            const cleaned = new URL(window.location.href);
+            cleaned.searchParams.delete('seb_token');
+            window.history.replaceState({}, '', cleaned.toString());
+          } catch {}
+        })
+        .catch(() => {});
+    }
+  }, [urlJoinCode]);
+
+  useEffect(() => {
     const unsubFirebase = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user || null);
       setFirebaseReady(true);
+    });
+    const unsubMemory = subscribeInMemoryAuth((session) => {
+      setMemorySession(session);
     });
     sb.auth.getSession().then(({ data }: any) => {
       setSbSession(data?.session || null);
@@ -63,6 +92,7 @@ export default function App() {
     });
     return () => {
       unsubFirebase();
+      unsubMemory();
       listener.subscription.unsubscribe();
     };
   }, []);
@@ -71,11 +101,14 @@ export default function App() {
     if (firebaseUser?.uid) {
       return { mode: 'cloud', userId: firebaseUser.uid };
     }
+    if (memorySession?.userId) {
+      return { mode: memorySession.mode, userId: memorySession.userId };
+    }
     if (sbSession?.user?.id) {
       return { mode: demoMode ? 'demo' : 'supabase', userId: sbSession.user.id };
     }
     return null;
-  }, [firebaseUser?.uid, sbSession?.user?.id]);
+  }, [firebaseUser?.uid, memorySession?.mode, memorySession?.userId, sbSession?.user?.id]);
 
   const workspace = useMemo(
     () => (activeSession ? createWorkspaceClient(activeSession.mode, activeSession.userId) : null),
@@ -178,7 +211,7 @@ export default function App() {
     );
   }
 
-  if (!activeSession || !workspace) return <AuthPage demoMode={demoMode} />;
+  if (!activeSession || !workspace) return <AuthPage demoMode={demoMode} initialCode={urlJoinCode} />;
 
   if (!profile) {
     return (
@@ -258,7 +291,15 @@ export default function App() {
           workspace={workspace}
           demoMode={activeSession.mode === 'demo'}
           teacherMode={profile.role === 'teacher'}
-          initialAssessment={profile.role === 'teacher' ? practiceAssessment : null}
+          initialAssessment={
+            profile.role === 'teacher'
+              ? practiceAssessment
+              : memorySession?.guestCode
+                ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
+                : urlJoinCode
+                  ? { code: urlJoinCode }
+                  : null
+          }
           onReturnTeacher={() => {
             setPracticeAssessment(null);
             setPracticeMode(false);

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Radio, Send, Volume2 } from 'lucide-react';
+import { Coffee, Mic, MicOff, Radio, Send, Volume2 } from 'lucide-react';
 import { Button, Field, Notice } from './UI';
 
 interface VoiceTurn {
@@ -7,11 +7,21 @@ interface VoiceTurn {
   text: string;
 }
 
+type VoiceMode = 'oral_tutor' | 'coffee_debate';
+
 const ORAL_TOPICS = [
   'Freshwater Scarcity & Urban Sustainability',
   'Global Trade, Aid & Inequality',
   'Source Evaluation (OPVL) & Bias',
   'Command Terms: Explain vs Evaluate',
+];
+
+const CAFE_TOPICS = [
+  'Is AI eroding or elevating original human authorship? (IB Lang & Lit)',
+  'Carbon Border Adjustments vs Climate Equity for Developing Economies',
+  'Does Quantitative Easing Widen Intergenerational Wealth Inequality?',
+  'Postcolonial Perspectives on Global English & Cultural Imperialism',
+  'Free-form Open Study Discussion — bring your thesis or essay hook',
 ];
 
 function pcmToBase64(float32: Float32Array): string {
@@ -44,6 +54,7 @@ function base64ToFloat32(b64: string): Float32Array {
 }
 
 export function LiveVoiceCoach() {
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>('oral_tutor');
   const [topic, setTopic] = useState(ORAL_TOPICS[0]);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
   const [notice, setNotice] = useState('');
@@ -165,7 +176,9 @@ export function LiveVoiceCoach() {
       nextStartTimeRef.current = outputCtx.currentTime;
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/live?topic=${encodeURIComponent(topic)}`);
+      const ws = new WebSocket(
+        `${proto}//${window.location.host}/ws/live?topic=${encodeURIComponent(topic)}&mode=${encodeURIComponent(voiceMode)}`,
+      );
       wsRef.current = ws;
 
       ws.onmessage = (event) => {
@@ -226,30 +239,66 @@ export function LiveVoiceCoach() {
     setTextFollowUp('');
   };
 
+  const topicOptions = voiceMode === 'coffee_debate' ? CAFE_TOPICS : ORAL_TOPICS;
+
+  const switchMode = (nextMode: VoiceMode) => {
+    if (status !== 'idle') return;
+    setVoiceMode(nextMode);
+    setTopic(nextMode === 'coffee_debate' ? CAFE_TOPICS[0] : ORAL_TOPICS[0]);
+  };
+
   return (
     <div className="voice-workspace">
-      <section className="section-card voice-coach-card">
+      <section className={'section-card voice-coach-card ' + (voiceMode === 'coffee_debate' ? 'coffee-mode' : '')}>
         <div className="resource-search-intro">
           <div className="paper-mark">
-            <Volume2 size={18} />
+            {voiceMode === 'coffee_debate' ? <Coffee size={18} /> : <Volume2 size={18} />}
           </div>
           <div>
-            <h2>Live oral assessment coach</h2>
+            <h2>
+              {voiceMode === 'coffee_debate'
+                ? 'Coffee-Shop Deep Study & Debate Partner'
+                : 'Live oral assessment coach'}
+            </h2>
             <p>
-              Practise articulating TEA explanations out loud with Gemini Live Voice. Your tutor asks one crisp
-              follow-up question at a time.
+              {voiceMode === 'coffee_debate'
+                ? 'Unwind into a thoughtful Socratic café table discussion—stress-test thesis nuances, counterarguments, and literary or macroeconomic interpretations aloud.'
+                : 'Practise articulating TEA explanations out loud with Gemini Live Voice. Your tutor asks one crisp follow-up question at a time.'}
             </p>
           </div>
         </div>
 
+        <div className="voice-mode-switcher" role="tablist" aria-label="Voice session mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={voiceMode === 'oral_tutor'}
+            disabled={status !== 'idle'}
+            className={voiceMode === 'oral_tutor' ? 'selected' : ''}
+            onClick={() => switchMode('oral_tutor')}
+          >
+            <Volume2 size={15} /> Oral Assessment Tutor
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={voiceMode === 'coffee_debate'}
+            disabled={status !== 'idle'}
+            className={voiceMode === 'coffee_debate' ? 'selected' : ''}
+            onClick={() => switchMode('coffee_debate')}
+          >
+            <Coffee size={15} /> Coffee-Shop Debate &amp; Deep Study
+          </button>
+        </div>
+
         <div className="voice-controls-row">
-          <Field label="Practice topic">
+          <Field label={voiceMode === 'coffee_debate' ? 'Café discussion prompt' : 'Practice topic'}>
             <select
               value={topic}
               disabled={status !== 'idle'}
               onChange={(e) => setTopic(e.target.value)}
             >
-              {ORAL_TOPICS.map((item) => (
+              {topicOptions.map((item) => (
                 <option key={item} value={item}>
                   {item}
                 </option>
@@ -259,7 +308,7 @@ export function LiveVoiceCoach() {
           <div className="voice-action-wrap">
             {status === 'idle' ? (
               <Button type="button" onClick={startSession}>
-                <Mic size={15} /> Start oral practice
+                <Mic size={15} /> {voiceMode === 'coffee_debate' ? 'Join café table' : 'Start oral practice'}
               </Button>
             ) : (
               <Button type="button" variant="secondary" onClick={stopSession}>
@@ -273,12 +322,18 @@ export function LiveVoiceCoach() {
           <span className={`voice-status-label ${status}`}>
             <Radio size={14} />
             {status === 'live'
-              ? 'Microphone live — speak naturally'
+              ? voiceMode === 'coffee_debate'
+                ? 'Café session live — share your argument'
+                : 'Microphone live — speak naturally'
               : status === 'connecting'
                 ? 'Connecting to Gemini Live Voice…'
                 : 'Ready to begin'}
           </span>
-          <small>Voice: Zephyr · 16kHz PCM mic / 24kHz audio</small>
+          <small>
+            {voiceMode === 'coffee_debate'
+              ? 'Voice: Puck · Café Socratic · 16kHz PCM'
+              : 'Voice: Zephyr · 16kHz PCM mic / 24kHz audio'}
+          </small>
         </div>
 
         {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
@@ -286,12 +341,16 @@ export function LiveVoiceCoach() {
         <div className="voice-transcript-box">
           {turns.length === 0 ? (
             <div className="voice-transcript-empty">
-              Start an oral session and explain your argument aloud, or send a typed prompt once connected.
+              {voiceMode === 'coffee_debate'
+                ? 'Pull up a chair at the café table—pitch a bold thesis aloud or send a prompt once connected.'
+                : 'Start an oral session and explain your argument aloud, or send a typed prompt once connected.'}
             </div>
           ) : (
             turns.map((turn, idx) => (
               <div key={idx} className={`voice-turn ${turn.role}`}>
-                <strong>{turn.role === 'student' ? 'You' : 'Oral Tutor'}</strong>
+                <strong>
+                  {turn.role === 'student' ? 'You' : voiceMode === 'coffee_debate' ? 'Coffee Partner' : 'Oral Tutor'}
+                </strong>
                 <p>{turn.text}</p>
               </div>
             ))

@@ -3,20 +3,52 @@ import { auth, googleAuthProvider } from './firebase';
 import { sb as demoOrLegacySb, configured as supabaseConfigured } from './supabaseClient';
 import {
   buildAssessmentSavePayload,
+  isGradableQuestion,
   makeCode,
   normalizeQuestionRowsForUpsert,
+  sanitizeQuestionForStudent,
 } from './paperUtils';
 import { isMissingSchemaError, mutateWithColumnFallback } from './supabaseResilience';
 import { localChatKey, readLocalJson, writeLocalJson } from './storageUtils';
 
-export type SessionMode = 'cloud' | 'demo' | 'supabase';
+export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
 
 export interface WorkspaceSession {
   mode: SessionMode;
   userId: string;
   email: string;
   displayName: string;
+  guestCode?: string;
   firebaseUser?: User | null;
+}
+
+export interface InMemoryCloudSession {
+  mode: 'credentials' | 'guest';
+  token: string;
+  userId: string;
+  profile: any;
+  teacherExists: boolean;
+  guestCode?: string;
+  guestPreview?: any;
+}
+
+let activeInMemorySession: InMemoryCloudSession | null = null;
+const memoryListeners = new Set<(session: InMemoryCloudSession | null) => void>();
+
+export function getInMemoryAuthSession(): InMemoryCloudSession | null {
+  return activeInMemorySession;
+}
+
+export function setInMemoryAuthSession(session: InMemoryCloudSession | null) {
+  activeInMemorySession = session;
+  memoryListeners.forEach((fn) => fn(session));
+}
+
+export function subscribeInMemoryAuth(fn: (session: InMemoryCloudSession | null) => void): () => void {
+  memoryListeners.add(fn);
+  return () => {
+    memoryListeners.delete(fn);
+  };
 }
 
 export interface ChatMessageRecord {
@@ -27,9 +59,66 @@ export interface ChatMessageRecord {
   createdAt?: string;
 }
 
-async function getCloudHeaders(): Promise<Record<string, string>> {
+export interface ExamMessageRecord {
+  id: string;
+  assessment_id: string;
+  attempt_id: string;
+  sender_id: string;
+  sender_name: string;
+  sender_role: 'student' | 'teacher';
+  content: string;
+  created_at: string;
+}
+
+export interface SavedGradingPrompt {
+  id: string;
+  title: string;
+  prompt_text: string;
+  created_at: string;
+}
+
+export interface ProctorEventRecord {
+  id: string;
+  assessment_id: string;
+  attempt_id: string;
+  student_id: string;
+  event_type: string;
+  duration_seconds: number;
+  detail: string;
+  created_at: string;
+}
+
+export interface AiTrainingExampleRecord {
+  id: string;
+  subject: string;
+  programme: string;
+  command_term: string;
+  question_prompt: string;
+  markscheme: string;
+  student_sample: string;
+  awarded_score: string;
+  examiner_notes: string;
+  created_at: string;
+}
+
+export interface IntegrityAuditResult {
+  risk_level: 'Low' | 'Elevated' | 'High';
+  summary: string;
+  anomalies: string[];
+  oral_verification_questions: string[];
+}
+
+async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, string>> {
+  if (mode === 'credentials' || mode === 'guest' || (!auth.currentUser && activeInMemorySession?.token)) {
+    const token = activeInMemorySession?.token;
+    if (!token) throw new Error('Your session expired. Please sign in again.');
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+  }
   const current = auth.currentUser;
-  if (!current) throw new Error('Sign in with Google to use the cloud workspace.');
+  if (!current) throw new Error('Sign in to use the cloud workspace.');
   const token = await current.getIdToken();
   return {
     'Content-Type': 'application/json',
@@ -37,19 +126,28 @@ async function getCloudHeaders(): Promise<Record<string, string>> {
   };
 }
 
-async function cloudFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = await getCloudHeaders();
-  const res = await fetch(path, {
-    ...init,
-    headers: {
-      ...headers,
-      ...(init.headers || {}),
-    },
-  });
+async function cloudFetch<T = any>(path: string, init: RequestInit = {}, mode?: SessionMode): Promise<T> {
+  const headers = await getCloudHeaders(mode);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: {
+        ...headers,
+        ...(init.headers || {}),
+      },
+    });
+  } catch (networkErr: any) {
+    throw new Error(networkErr?.message || 'Unable to reach Papertrail server. Check your connection and try again.');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err: any = new Error(data?.error || 'Request failed.');
+    const err: any = new Error(
+      data?.error || (res.status === 403 ? 'Access denied or Safe Exam Browser verification failed.' : `Server error (HTTP ${res.status}).`),
+    );
     err.status = res.status;
+    err.code = data?.code;
+    err.sebConfigUrl = data?.sebConfigUrl;
     throw err;
   }
   return data;
@@ -60,16 +158,124 @@ export async function signInWithGoogleCloud(): Promise<User> {
   return result.user;
 }
 
+export async function registerCloudAccount(input: {
+  display_name: string;
+  username: string;
+  email: string;
+  password: string;
+}): Promise<InMemoryCloudSession> {
+  const res = await fetch('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Could not create account.');
+  const session: InMemoryCloudSession = {
+    mode: 'credentials',
+    token: data.token,
+    userId: data.profile.id,
+    profile: data.profile,
+    teacherExists: Boolean(data.teacherExists),
+  };
+  setInMemoryAuthSession(session);
+  return session;
+}
+
+export async function loginCloudAccount(input: { identifier: string; password: string }): Promise<InMemoryCloudSession> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Sign in failed.');
+  const session: InMemoryCloudSession = {
+    mode: 'credentials',
+    token: data.token,
+    userId: data.profile.id,
+    profile: data.profile,
+    teacherExists: Boolean(data.teacherExists),
+  };
+  setInMemoryAuthSession(session);
+  return session;
+}
+
+export async function joinAsGuestWithCode(input: { display_name: string; code: string }): Promise<InMemoryCloudSession> {
+  const res = await fetch('/api/auth/guest-join', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Could not join with that code.');
+  const session: InMemoryCloudSession = {
+    mode: 'guest',
+    token: data.token,
+    userId: data.profile.id,
+    profile: data.profile,
+    teacherExists: Boolean(data.teacherExists),
+    guestCode: data.code,
+    guestPreview: data.preview,
+  };
+  setInMemoryAuthSession(session);
+  return session;
+}
+
+export async function joinWithMixedCode(mixedCode: string, displayName = ''): Promise<InMemoryCloudSession> {
+  const res = await fetch('/api/auth/mixed-code-join', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mixed_code: mixedCode, display_name: displayName }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Could not join with that mixed code.');
+  const session: InMemoryCloudSession = {
+    mode: 'guest',
+    token: data.token,
+    userId: data.profile.id,
+    profile: data.profile,
+    teacherExists: Boolean(data.teacherExists),
+    guestCode: data.code,
+    guestPreview: data.preview,
+  };
+  setInMemoryAuthSession(session);
+  return session;
+}
+
+export async function consumeSebHandoff(token: string, code = ''): Promise<InMemoryCloudSession> {
+  const res = await fetch('/api/auth/seb-handoff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, code }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Could not restore session inside Safe Exam Browser.');
+  const session: InMemoryCloudSession = {
+    mode: data.kind === 'guest' ? 'guest' : 'credentials',
+    token: data.token,
+    userId: data.profile.id,
+    profile: data.profile,
+    teacherExists: Boolean(data.teacherExists),
+    guestCode: data.code || undefined,
+    guestPreview: data.preview || undefined,
+  };
+  setInMemoryAuthSession(session);
+  return session;
+}
+
 export async function signOutActiveSession(mode: SessionMode): Promise<void> {
   if (mode === 'cloud') {
     await firebaseSignOut(auth);
+  } else if (mode === 'credentials' || mode === 'guest') {
+    setInMemoryAuthSession(null);
   } else {
     await demoOrLegacySb.auth.signOut();
   }
 }
 
 export function createWorkspaceClient(mode: SessionMode, userId: string) {
-  const isCloud = mode === 'cloud';
+  const isCloud = mode === 'cloud' || mode === 'credentials' || mode === 'guest';
 
   return {
     mode,
@@ -231,7 +437,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         demoOrLegacySb.from('criteria').select('*').order('name'),
         demoOrLegacySb.from('assessments').select('*').order('created_at', { ascending: false }),
         demoOrLegacySb.from('assessment_codes').select('*'),
-        demoOrLegacySb.from('questions').select('assessment_id,marks'),
+        demoOrLegacySb.from('questions').select('assessment_id,marks,question_type'),
         demoOrLegacySb.from('attempts').select('id,assessment_id,status,student_id,started_at,submitted_at'),
       ]);
       const error = results.find((r: any) => r.error)?.error;
@@ -248,7 +454,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           ...item,
           subject_name: subjectRows.find((s: any) => s.id === item.subject_id)?.name || item.subject_label || 'No subject',
           code: codeRows.find((c: any) => c.assessment_id === item.id)?.code || '',
-          question_count: questionRows.filter((q: any) => q.assessment_id === item.id).length,
+          question_count: questionRows.filter((q: any) => q.assessment_id === item.id && isGradableQuestion(q)).length,
           total_marks: questionRows
             .filter((q: any) => q.assessment_id === item.id)
             .reduce((sum: number, q: any) => sum + Number(q.marks || 0), 0),
@@ -263,7 +469,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         const res = await cloudFetch<{ assessments: any[] }>('/api/cloud/assessments?practice_only=true');
         return res.assessments;
       }
-      const [paperResult, codeResult, questionResult] = await Promise.all([
+      const [paperResult, codeResult, questionResult, attemptResult] = await Promise.all([
         demoOrLegacySb
           .from('assessments')
           .select('*')
@@ -271,20 +477,49 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           .eq('practice_only', true)
           .order('updated_at', { ascending: false }),
         demoOrLegacySb.from('assessment_codes').select('assessment_id,code'),
-        demoOrLegacySb.from('questions').select('assessment_id,marks'),
+        demoOrLegacySb.from('questions').select('assessment_id,marks,question_type'),
+        demoOrLegacySb.from('attempts').select('assessment_id,status'),
       ]);
       const error = paperResult.error || codeResult.error || questionResult.error;
       if (error) throw error;
       const codes = codeResult.data || [];
       const questions = questionResult.data || [];
+      const attempts = attemptResult.data || [];
       return (paperResult.data || []).map((paper: any) => ({
         ...paper,
         code: codes.find((item: any) => item.assessment_id === paper.id)?.code || '',
-        question_count: questions.filter((item: any) => item.assessment_id === paper.id).length,
+        question_count: questions.filter((item: any) => item.assessment_id === paper.id && isGradableQuestion(item)).length,
         total_marks: questions
           .filter((item: any) => item.assessment_id === paper.id)
           .reduce((sum: number, item: any) => sum + Number(item.marks || 0), 0),
+        submission_count: attempts.filter((item: any) => item.assessment_id === paper.id && item.status === 'submitted').length,
       }));
+    },
+
+    async getSebStatus() {
+      if (!isCloud) return { configured: false };
+      try {
+        return await cloudFetch<{ configured: boolean }>('/api/cloud/seb-status');
+      } catch {
+        return { configured: false };
+      }
+    },
+
+    async getAssessmentsForBulkExport(ids: string[]) {
+      const cleanIds = [...new Set(ids.map(String).filter(Boolean))];
+      if (!cleanIds.length) return [];
+      if (isCloud) {
+        const res = await cloudFetch<{ items: Array<{ paper: any; questions: any[] }> }>(
+          '/api/cloud/assessments/bulk-export',
+          {
+            method: 'POST',
+            body: JSON.stringify({ ids: cleanIds }),
+          },
+        );
+        return res.items || [];
+      }
+      const items = await Promise.all(cleanIds.map((id) => this.getAssessmentForEdit(id)));
+      return items.filter(Boolean);
     },
 
     async getAssessmentForEdit(id: string) {
@@ -345,7 +580,15 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         practiceOnly: params.practiceOnly,
         form: params.form,
       });
-      const optionalColumns = ['delivery_mode', 'lockdown_url', 'practice_only', 'subject_label'];
+      const optionalColumns = [
+        'delivery_mode',
+        'lockdown_url',
+        'practice_only',
+        'subject_label',
+        'seb_browser_exam_key',
+        'seb_config_key_hash',
+        'seb_require_hash',
+      ];
       let id = params.id || null;
       let stripped: string[] = [];
 
@@ -467,7 +710,16 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       };
     },
 
-    async patchAssessment(id: string, patch: { status?: string; results_published?: boolean }) {
+    async patchAssessment(
+      id: string,
+      patch: {
+        status?: string;
+        results_published?: boolean;
+        allow_peer_viewing?: boolean;
+        allow_peer_grading?: boolean;
+        peer_anonymize?: boolean;
+      },
+    ) {
       if (isCloud) {
         return cloudFetch<{ paper: any }>(`/api/cloud/assessments/${id}`, {
           method: 'PATCH',
@@ -488,17 +740,17 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           criteria: any[];
           attempts: any[];
           responses: any[];
+          peer_reviews?: any[];
+          proctoring_events?: ProctorEventRecord[];
         }>(`/api/cloud/assessments/${assessmentId}/matrix`);
       }
-
-      await demoOrLegacySb.rpc('finalize_expired_attempts', { p_assessment_id: assessmentId });
 
       const [{ data: assessment }, { data: qRows }, attemptRes] = await Promise.all([
         demoOrLegacySb.from('assessments').select('*').eq('id', assessmentId).single(),
         demoOrLegacySb.from('questions').select('*').eq('assessment_id', assessmentId).order('position'),
         demoOrLegacySb
           .from('attempts')
-          .select('id,assessment_id,student_id,started_at,submitted_at,ends_at,status,extra_time_minutes,question_ids,result_visibility_override,student:profiles(display_name)')
+          .select('id,assessment_id,student_id,joined_at,started_at,submitted_at,ends_at,status,extra_time_minutes,question_ids,result_visibility_override,focus_loss_count,focus_away_seconds,proctor_locked,student:profiles(display_name)')
           .eq('assessment_id', assessmentId)
           .order('started_at', { ascending: false }),
       ]);
@@ -549,12 +801,17 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         }
       }
 
+      const demoEvents = ids
+        .flatMap((id: string) => readLocalJson<ProctorEventRecord[]>(`papertrail:demo-proctor:${id}`) || [])
+        .sort((a: ProctorEventRecord, b: ProctorEventRecord) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
       return {
         assessment,
         questions: hydratedQuestions,
         criteria: critRows,
         attempts,
         responses: mergedResponses,
+        proctoring_events: demoEvents,
       };
     },
 
@@ -569,6 +826,21 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       const { data, error } = await demoOrLegacySb.rpc('add_attempt_time', { p_attempt_id: attemptId, p_minutes: minutes });
       if (error) throw error;
       return typeof data === 'string' ? { ends_at: data } : data;
+    },
+
+    async forceFinalizeAttempt(attemptId: string) {
+      if (isCloud) {
+        const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/finalize`, {
+          method: 'POST',
+        });
+        return res.attempt;
+      }
+      const { error } = await demoOrLegacySb
+        .from('attempts')
+        .update({ status: 'submitted', submitted_at: new Date().toISOString() })
+        .eq('id', attemptId);
+      if (error) throw error;
+      return { id: attemptId, status: 'submitted' };
     },
 
     async setAttemptPublish(attemptId: string, publish: boolean) {
@@ -613,6 +885,75 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       const { error } = await demoOrLegacySb.from('question_grades').upsert(rows, { onConflict: 'attempt_id,question_id' });
       if (error) throw error;
       return { saved: rows.length };
+    },
+
+    /* ---------- Peer Assessment Creator Check & Classmate Peer Grading ---------- */
+    async listPeerReviewAssessments() {
+      if (isCloud) {
+        const res = await cloudFetch<{ assessments: any[] }>('/api/cloud/peer-reviews');
+        return res.assessments || [];
+      }
+      const [paperResult, attemptResult, qResult] = await Promise.all([
+        demoOrLegacySb.from('assessments').select('*'),
+        demoOrLegacySb.from('attempts').select('id,assessment_id,student_id,status'),
+        demoOrLegacySb.from('questions').select('assessment_id,marks,question_type'),
+      ]);
+      const papers = (paperResult.data || []).filter(
+        (p: any) => p.owner_id === userId || p.allow_peer_grading || p.allow_peer_viewing,
+      );
+      const allAttempts = attemptResult.data || [];
+      const allQs = qResult.data || [];
+      return papers.map((p: any) => ({
+        ...p,
+        is_creator: p.owner_id === userId,
+        question_count: allQs.filter((q: any) => q.assessment_id === p.id && isGradableQuestion(q)).length,
+        total_marks: allQs
+          .filter((q: any) => q.assessment_id === p.id)
+          .reduce((s: number, q: any) => s + Number(q.marks || 0), 0),
+        submission_count: allAttempts.filter(
+          (a: any) => a.assessment_id === p.id && a.status === 'submitted' && (p.owner_id === userId || a.student_id !== userId),
+        ).length,
+      }));
+    },
+
+    async getPeerReviewMatrix(assessmentId: string) {
+      if (isCloud) {
+        return cloudFetch<{
+          assessment: any;
+          questions: any[];
+          criteria: any[];
+          attempts: any[];
+          responses: any[];
+          peer_reviews: any[];
+        }>(`/api/cloud/peer-reviews/${assessmentId}/matrix`);
+      }
+      const matrix = await this.getAssessmentMatrix(assessmentId);
+      const isCreator = matrix.assessment?.owner_id === userId;
+      return {
+        ...matrix,
+        assessment: { ...matrix.assessment, is_creator: isCreator },
+        attempts: (matrix.attempts || []).filter((a: any) => a.status === 'submitted' && (isCreator || a.student_id !== userId)),
+        peer_reviews: [],
+      };
+    },
+
+    async savePeerReviewGrades(
+      assessmentId: string,
+      attemptId: string,
+      grades: Array<{
+        question_id: string;
+        marks_awarded: number;
+        criterion_marks: Record<string, number>;
+        feedback: string;
+      }>,
+    ) {
+      if (isCloud) {
+        return cloudFetch(`/api/cloud/peer-reviews/${assessmentId}/attempts/${attemptId}/grades`, {
+          method: 'PUT',
+          body: JSON.stringify({ grades }),
+        });
+      }
+      return this.saveGrades(attemptId, grades);
     },
 
     async getGraderBundle(attempt: any) {
@@ -681,11 +1022,25 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return data;
     },
 
-    async startAttempt(code: string) {
+    async joinAttempt(code: string) {
+      if (isCloud) {
+        const res = await cloudFetch<{ attempt: any }>('/api/cloud/attempts/join', {
+          method: 'POST',
+          body: JSON.stringify({ code: code.trim().toUpperCase() }),
+        });
+        return res.attempt;
+      }
+      const { data, error } = await demoOrLegacySb.rpc('join_attempt', { p_code: code.trim().toUpperCase() });
+      if (error) throw error;
+      return data;
+    },
+
+    async startAttempt(code: string, ownerPreview = false) {
       if (isCloud) {
         const res = await cloudFetch<{ attempt: any }>('/api/cloud/attempts/start', {
           method: 'POST',
-          body: JSON.stringify({ code: code.trim().toUpperCase() }),
+          headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined,
+          body: JSON.stringify({ code: code.trim().toUpperCase(), owner_preview: ownerPreview }),
         });
         return res.attempt;
       }
@@ -717,13 +1072,32 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       }
       let query = demoOrLegacySb
         .from('attempts')
-        .select('id,status,submitted_at,ends_at,started_at,assessment_id,result_visibility_override,assessment:assessments(title,topic,grade,results_published,resume_allowed,delivery_mode)')
+        .select('id,status,submitted_at,ends_at,started_at,joined_at,assessment_id,result_visibility_override,assessment:assessments(code,title,topic,grade,status,duration_minutes,exam_stakes,weight_percent,scheduled_start_at,ib_programme,results_published,resume_allowed,delivery_mode)')
         .eq('student_id', userId)
         .order('started_at', { ascending: false });
-      if (limitCount) query = query.limit(limitCount);
       const { data, error } = await query;
       if (error) throw error;
-      return data || [];
+      const filtered = data || [];
+      return limitCount ? filtered.slice(0, limitCount) : filtered;
+    },
+
+    async createSebLaunchUrl(code: string): Promise<string> {
+      const cleanCode = code.trim().toUpperCase();
+      if (!isCloud) {
+        return `/api/seb/config/${encodeURIComponent(cleanCode)}`;
+      }
+      try {
+        const res = await cloudFetch<{ sebToken: string }>('/api/seb/session-token', {
+          method: 'POST',
+          body: JSON.stringify({ code: cleanCode }),
+        });
+        if (res?.sebToken) {
+          return `/api/seb/config/${encodeURIComponent(cleanCode)}?seb_token=${encodeURIComponent(res.sebToken)}`;
+        }
+      } catch {
+        // Fallback to standard SEB download without token if mint fails
+      }
+      return `/api/seb/config/${encodeURIComponent(cleanCode)}`;
     },
 
     async getAttemptStatus(attemptId: string) {
@@ -740,27 +1114,50 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return data;
     },
 
-    async getExamBundle(attemptId: string, attemptFallback?: any) {
+    async getExamBundle(attemptId: string, attemptFallback?: any, ownerPreview = false) {
       if (isCloud) {
-        return cloudFetch<{ attempt: any; assessment: any; questions: any[]; responses: any[] }>(
-          `/api/cloud/attempts/${attemptId}/bundle`,
+        const useSebRoute =
+          !ownerPreview &&
+          (attemptFallback?.assessment?.delivery_mode === 'seb' || attemptFallback?.delivery_mode === 'seb');
+        const endpoint = useSebRoute
+          ? `/api/exam/${attemptId}/bundle`
+          : `/api/cloud/attempts/${attemptId}/bundle${ownerPreview ? '?owner_preview=1' : ''}`;
+        const bundle = await cloudFetch<{ attempt: any; assessment: any; questions: any[]; responses: any[] }>(
+          endpoint,
+          { headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined },
         );
+        return {
+          ...bundle,
+          questions: (bundle.questions || []).map((q: any) => sanitizeQuestionForStudent(q)),
+        };
       }
       const [{ data: paper, error }, { data: qs }, { data: rs }, { data: serverAttempt }] = await Promise.all([
         demoOrLegacySb
           .from('assessments')
-          .select('id,title,instructions,duration_minutes,auto_submit,delivery_mode,lockdown_url')
+          .select(
+            'id,title,instructions,duration_minutes,auto_submit,delivery_mode,lockdown_url,exam_stakes,global_context,ib_programme,focus_lock_enabled,max_focus_warnings,block_clipboard',
+          )
           .eq('id', attemptFallback.assessment_id)
           .single(),
-        demoOrLegacySb.from('questions').select('*').eq('assessment_id', attemptFallback.assessment_id).order('position'),
+        demoOrLegacySb
+          .from('questions')
+          .select('id,assessment_id,position,label,prompt,source,image_data_url,question_type,options,marks')
+          .eq('assessment_id', attemptFallback.assessment_id)
+          .order('position'),
         demoOrLegacySb.from('responses').select('*').eq('attempt_id', attemptId),
-        demoOrLegacySb.from('attempts').select('ends_at,status,extra_time_minutes,question_ids').eq('id', attemptId).maybeSingle(),
+        demoOrLegacySb
+          .from('attempts')
+          .select('ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_away_seconds,proctor_locked')
+          .eq('id', attemptId)
+          .maybeSingle(),
       ]);
       if (error) throw error;
       const attemptQuestionIds = attemptFallback?.question_ids ?? serverAttempt?.question_ids;
-      const attemptQuestions = Array.isArray(attemptQuestionIds)
-        ? (qs || []).filter((q: any) => attemptQuestionIds.includes(q.id))
-        : qs || [];
+      const attemptQuestions = (
+        Array.isArray(attemptQuestionIds)
+          ? (qs || []).filter((q: any) => attemptQuestionIds.includes(q.id))
+          : qs || []
+      ).map((q: any) => sanitizeQuestionForStudent(q));
       return {
         attempt: serverAttempt || attemptFallback,
         assessment: paper,
@@ -769,11 +1166,21 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       };
     },
 
-    async saveExamResponses(attemptId: string, items: Array<{ question_id: string; answer: unknown; flagged: boolean }>) {
+    async saveExamResponses(
+      attemptId: string,
+      items: Array<{ question_id: string; answer: unknown; flagged: boolean }>,
+      sebMode = false,
+      ownerPreview = false,
+    ) {
       if (isCloud) {
-        return cloudFetch(`/api/cloud/attempts/${attemptId}/responses`, {
+        const endpoint =
+          sebMode && !ownerPreview
+            ? `/api/exam/${attemptId}/responses`
+            : `/api/cloud/attempts/${attemptId}/responses${ownerPreview ? '?owner_preview=1' : ''}`;
+        return cloudFetch(endpoint, {
           method: 'PUT',
-          body: JSON.stringify({ items }),
+          headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined,
+          body: JSON.stringify({ items, owner_preview: ownerPreview }),
         });
       }
       const rows = items.map((item) => ({
@@ -788,9 +1195,16 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return { saved: rows.length };
     },
 
-    async submitAttempt(attemptId: string) {
+    async submitAttempt(attemptId: string, sebMode = false, ownerPreview = false) {
       if (isCloud) {
-        return cloudFetch(`/api/cloud/attempts/${attemptId}/submit`, { method: 'POST' });
+        const endpoint =
+          sebMode && !ownerPreview
+            ? `/api/exam/${attemptId}/submit`
+            : `/api/cloud/attempts/${attemptId}/submit${ownerPreview ? '?owner_preview=1' : ''}`;
+        return cloudFetch(endpoint, {
+          method: 'POST',
+          headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined,
+        });
       }
       const { error } = await demoOrLegacySb.rpc('submit_attempt', { p_attempt_id: attemptId });
       if (error) throw error;
@@ -906,6 +1320,233 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         return;
       }
       writeLocalJson(localChatKey(userId), []);
+    },
+
+    /* ---------- Student <-> Teacher Live Exam Chat ---------- */
+    async listAttemptMessages(attemptId: string, sebMode = false): Promise<ExamMessageRecord[]> {
+      if (isCloud) {
+        const endpoint = sebMode ? `/api/exam/${attemptId}/messages` : `/api/cloud/attempts/${attemptId}/messages`;
+        const res = await cloudFetch<{ messages: ExamMessageRecord[] }>(endpoint);
+        return res.messages || [];
+      }
+      return readLocalJson<ExamMessageRecord[]>(`papertrail:exam-msg:${attemptId}`) || [];
+    },
+
+    async sendAttemptMessage(
+      attemptId: string,
+      content: string,
+      sebMode = false,
+      senderRole: 'student' | 'teacher' = 'student',
+      senderName = 'User',
+    ): Promise<ExamMessageRecord> {
+      if (isCloud) {
+        const endpoint = sebMode ? `/api/exam/${attemptId}/messages` : `/api/cloud/attempts/${attemptId}/messages`;
+        const res = await cloudFetch<{ message: ExamMessageRecord }>(endpoint, {
+          method: 'POST',
+          body: JSON.stringify({ content }),
+        });
+        return res.message;
+      }
+      const key = `papertrail:exam-msg:${attemptId}`;
+      const existing = readLocalJson<ExamMessageRecord[]>(key) || [];
+      const created: ExamMessageRecord = {
+        id: crypto.randomUUID(),
+        assessment_id: '',
+        attempt_id: attemptId,
+        sender_id: userId,
+        sender_name: senderName,
+        sender_role: senderRole,
+        content: content.trim(),
+        created_at: new Date().toISOString(),
+      };
+      writeLocalJson(key, [...existing, created]);
+      return created;
+    },
+
+    async listAssessmentMessages(assessmentId: string): Promise<ExamMessageRecord[]> {
+      if (isCloud) {
+        const res = await cloudFetch<{ messages: ExamMessageRecord[] }>(`/api/cloud/assessments/${assessmentId}/messages`);
+        return res.messages || [];
+      }
+      return [];
+    },
+
+    /* ---------- Saved Grading Prompts ---------- */
+    async listGradingPrompts(): Promise<SavedGradingPrompt[]> {
+      if (isCloud) {
+        const res = await cloudFetch<{ prompts: SavedGradingPrompt[] }>('/api/cloud/grading-prompts');
+        return res.prompts || [];
+      }
+      return readLocalJson<SavedGradingPrompt[]>(`papertrail:grading-prompts:${userId}`) || [];
+    },
+
+    async saveGradingPrompt(title: string, promptText: string): Promise<SavedGradingPrompt> {
+      if (isCloud) {
+        const res = await cloudFetch<{ prompt: SavedGradingPrompt }>('/api/cloud/grading-prompts', {
+          method: 'POST',
+          body: JSON.stringify({ title, prompt_text: promptText }),
+        });
+        return res.prompt;
+      }
+      const key = `papertrail:grading-prompts:${userId}`;
+      const existing = readLocalJson<SavedGradingPrompt[]>(key) || [];
+      const created: SavedGradingPrompt = {
+        id: crypto.randomUUID(),
+        title: title.trim(),
+        prompt_text: promptText.trim(),
+        created_at: new Date().toISOString(),
+      };
+      writeLocalJson(key, [created, ...existing]);
+      return created;
+    },
+
+    async deleteGradingPrompt(id: string): Promise<void> {
+      if (isCloud) {
+        await cloudFetch(`/api/cloud/grading-prompts/${id}`, { method: 'DELETE' });
+        return;
+      }
+      const key = `papertrail:grading-prompts:${userId}`;
+      const existing = readLocalJson<SavedGradingPrompt[]>(key) || [];
+      writeLocalJson(
+        key,
+        existing.filter((p) => p.id !== id),
+      );
+    },
+
+    /* ---------- SEB Inspector, Live Proctoring & AI Training Exemplars ---------- */
+    async inspectSebFile(fileBase64: string, password?: string) {
+      if (isCloud) {
+        return cloudFetch<{
+          ok: boolean;
+          isEncrypted: boolean;
+          needsPassword: boolean;
+          startUrl: string;
+          configKeyHash: string;
+          allowVirtualMachine: boolean | null;
+          allowQuit: boolean | null;
+          summary: string;
+          error?: string;
+        }>('/api/seb/inspect', {
+          method: 'POST',
+          body: JSON.stringify({ fileBase64, password: password || '' }),
+        });
+      }
+      throw new Error('Server .seb inspection requires Cloud mode.');
+    },
+
+    async logProctorEvent(
+      attemptId: string,
+      event: { event_type: string; duration_seconds?: number; detail?: string },
+    ): Promise<{ attempt: any; locked: boolean }> {
+      if (isCloud) {
+        return cloudFetch(`/api/cloud/attempts/${attemptId}/proctor-event`, {
+          method: 'POST',
+          body: JSON.stringify(event),
+        });
+      }
+      const key = `papertrail:demo-proctor:${attemptId}`;
+      const existing = readLocalJson<ProctorEventRecord[]>(key) || [];
+      const created: ProctorEventRecord = {
+        id: crypto.randomUUID(),
+        assessment_id: '',
+        attempt_id: attemptId,
+        student_id: userId,
+        event_type: event.event_type,
+        duration_seconds: Number(event.duration_seconds || 0),
+        detail: event.detail || '',
+        created_at: new Date().toISOString(),
+      };
+      writeLocalJson(key, [created, ...existing].slice(0, 100));
+      const { data: att } = await demoOrLegacySb.from('attempts').select('*').eq('id', attemptId).maybeSingle();
+      const isFocus = event.event_type === 'focus_lost' || event.event_type === 'fullscreen_exit' || event.event_type === 'seb_exit_rejoin';
+      const nextCount = Number(att?.focus_loss_count || 0) + (isFocus ? 1 : 0);
+      const nextAway = Number(att?.focus_away_seconds || 0) + Number(event.duration_seconds || 0);
+      const locked = Boolean(att?.proctor_locked) || nextCount >= 3;
+      if (att) {
+        await demoOrLegacySb
+          .from('attempts')
+          .update({ focus_loss_count: nextCount, focus_away_seconds: nextAway, proctor_locked: locked })
+          .eq('id', attemptId);
+      }
+      return { attempt: { ...(att || {}), focus_loss_count: nextCount, focus_away_seconds: nextAway, proctor_locked: locked }, locked };
+    },
+
+    async unlockAttempt(attemptId: string) {
+      if (isCloud) {
+        const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/unlock`, {
+          method: 'POST',
+        });
+        return res.attempt;
+      }
+      await demoOrLegacySb.from('attempts').update({ proctor_locked: false }).eq('id', attemptId);
+      return { id: attemptId, proctor_locked: false };
+    },
+
+    async runIntegrityAudit(attemptId: string): Promise<IntegrityAuditResult> {
+      if (isCloud) {
+        const res = await cloudFetch<{ audit: IntegrityAuditResult }>('/api/ai/integrity-audit', {
+          method: 'POST',
+          body: JSON.stringify({ attempt_id: attemptId }),
+        });
+        return res.audit;
+      }
+      throw new Error('AI integrity audit requires Cloud mode.');
+    },
+
+    async listAiTrainingExamples(): Promise<AiTrainingExampleRecord[]> {
+      if (isCloud) {
+        const res = await cloudFetch<{ examples: AiTrainingExampleRecord[] }>('/api/cloud/ai-training');
+        return res.examples || [];
+      }
+      return readLocalJson<AiTrainingExampleRecord[]>(`papertrail:ai-training:${userId}`) || [];
+    },
+
+    async createAiTrainingExample(input: {
+      subject?: string;
+      programme?: string;
+      command_term?: string;
+      question_prompt: string;
+      markscheme?: string;
+      student_sample: string;
+      awarded_score: string;
+      examiner_notes?: string;
+    }): Promise<AiTrainingExampleRecord> {
+      if (isCloud) {
+        const res = await cloudFetch<{ example: AiTrainingExampleRecord }>('/api/cloud/ai-training', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        });
+        return res.example;
+      }
+      const key = `papertrail:ai-training:${userId}`;
+      const existing = readLocalJson<AiTrainingExampleRecord[]>(key) || [];
+      const created: AiTrainingExampleRecord = {
+        id: crypto.randomUUID(),
+        subject: input.subject || '',
+        programme: input.programme || 'MYP 4–5',
+        command_term: input.command_term || '',
+        question_prompt: input.question_prompt,
+        markscheme: input.markscheme || '',
+        student_sample: input.student_sample,
+        awarded_score: input.awarded_score,
+        examiner_notes: input.examiner_notes || '',
+        created_at: new Date().toISOString(),
+      };
+      writeLocalJson(key, [created, ...existing]);
+      return created;
+    },
+
+    async deleteAiTrainingExample(id: string): Promise<void> {
+      if (isCloud) {
+        await cloudFetch(`/api/cloud/ai-training/${id}`, { method: 'DELETE' });
+        return;
+      }
+      const key = `papertrail:ai-training:${userId}`;
+      const existing = readLocalJson<AiTrainingExampleRecord[]>(key) || [];
+      writeLocalJson(
+        key,
+        existing.filter((item) => item.id !== id),
+      );
     },
   };
 }

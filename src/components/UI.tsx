@@ -11,15 +11,19 @@ import {
   HardDrive,
   Lock,
   LogOut,
+  Mic,
   Printer,
   Sparkles,
+  Square,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
-import { USER_PALETTES } from '../lib/paperUtils';
-import { initials } from '../lib/storageUtils';
+import { isGradableQuestion, USER_PALETTES } from '../lib/paperUtils';
+import { initials, messageOf } from '../lib/storageUtils';
+import { MathText } from './MathText';
 
 export function Notice({
   children,
@@ -168,6 +172,20 @@ export function StatusLabel({ status }: { status: string }) {
       </span>
     );
   }
+  if (status === 'joined') {
+    return (
+      <span className="status-label joined">
+        <Clock3 size={13} /> Joined
+      </span>
+    );
+  }
+  if (status === 'time_up') {
+    return (
+      <span className="status-label time_up">
+        <Lock size={13} /> Time up (frozen)
+      </span>
+    );
+  }
   if (status === 'in_progress') {
     return (
       <span className="status-label in_progress">
@@ -249,6 +267,124 @@ export function SpeechButton({ text, label = 'Read aloud' }: { text?: string; la
     <Button type="button" variant="secondary" className="speech-button" aria-pressed={speaking} onClick={toggle}>
       {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />} {speaking ? 'Stop reading' : label}
     </Button>
+  );
+}
+
+export function MicTranscribeButton({
+  onTranscript,
+  disabled = false,
+  label = 'Dictate',
+}: {
+  onTranscript: (text: string) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [errorMsg, setErrorMsg] = useState('');
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const chunksRef = React.useRef<BlobPart[]>([]);
+  const streamRef = React.useRef<MediaStream | null>(null);
+  const timerRef = React.useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      try {
+        if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop();
+      } catch {}
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const stopRecording = () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {}
+    setRecording(false);
+  };
+
+  const startRecording = async () => {
+    setErrorMsg('');
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setErrorMsg('Microphone recording is unavailable in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      chunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 400) {
+          setErrorMsg('Recording was too short. Speak clearly and try again.');
+          return;
+        }
+        setTranscribing(true);
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const res = String(reader.result || '');
+              const idx = res.indexOf(',');
+              resolve(idx >= 0 ? res.slice(idx + 1) : res);
+            };
+            reader.onerror = () => reject(new Error('Could not read recorded audio.'));
+            reader.readAsDataURL(blob);
+          });
+          const data = await transcribeAudio({
+            audioBase64: base64,
+            mimeType: blob.type || 'audio/webm',
+          });
+          if (data.text?.trim()) onTranscript(data.text.trim());
+        } catch (err) {
+          setErrorMsg(messageOf(err));
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(300);
+      setSeconds(0);
+      setRecording(true);
+      timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+    } catch (err) {
+      setErrorMsg(messageOf(err) || 'Could not access your microphone.');
+    }
+  };
+
+  return (
+    <div className="mic-transcribe-wrap">
+      <Button
+        type="button"
+        variant={recording ? 'primary' : 'secondary'}
+        className={'mic-transcribe-btn ' + (recording ? 'recording' : '')}
+        disabled={disabled || transcribing}
+        onClick={recording ? stopRecording : startRecording}
+      >
+        {recording ? <Square size={14} /> : <Mic size={14} />}
+        {transcribing
+          ? 'Transcribing…'
+          : recording
+            ? `Stop (${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')})`
+            : label}
+      </Button>
+      {errorMsg && <small className="mic-transcribe-error">{errorMsg}</small>}
+    </div>
   );
 }
 
@@ -359,23 +495,36 @@ export function PreviewModal({
   questions: Array<any>;
   onClose: () => void;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    document.body.classList.add('printing-modal');
+    return () => {
+      document.body.classList.remove('printing-modal');
+    };
+  }, [open]);
+
   if (!open) return null;
   const subject = subjects.find((item) => item.id === form.subject_id)?.name || form.subject_label || '';
-  const totalMarks = questions.reduce((sum, item) => sum + Number(item.marks || 0), 0);
+  const gradableQuestions = questions.filter((item) => isGradableQuestion(item));
+  const totalMarks = gradableQuestions.reduce((sum, item) => sum + Number(item.marks || 0), 0);
   const meta = [
     subject,
     form.topic,
     form.grade,
+    form.weight_percent != null && Number(form.weight_percent) !== 100 ? `Weight ${form.weight_percent}%` : '',
     (form.duration_minutes || 60) + ' minutes',
+    gradableQuestions.length + ' questions',
     totalMarks + ' total marks',
   ]
     .filter(Boolean)
     .join(' · ');
 
+  let gradableSeq = 0;
+
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+    <div className="modal-backdrop print-modal-backdrop" role="presentation" onClick={onClose}>
       <div
-        className="modal-dialog preview-dialog"
+        className="modal-dialog preview-dialog print-modal-dialog"
         role="dialog"
         aria-modal="true"
         aria-label="Assessment paper preview"
@@ -392,30 +541,96 @@ export function PreviewModal({
             </Button>
           </div>
         </div>
-        <div className="preview-sheet">
+        <div className="preview-sheet student-print-mode">
           <h1>{form.title || 'Assessment preview'}</h1>
           <div className="preview-sheet-meta">{meta}</div>
           {form.instructions && <div className="preview-sheet-instructions">{form.instructions}</div>}
-          {questions.map((question, index) => (
-            <section className="preview-sheet-q" key={question.id || index}>
-              <div className="preview-sheet-qh">
-                <span>
-                  {question.label || index + 1}. {question.prompt}
-                </span>
-                <span style={{ whiteSpace: 'nowrap' }}>({question.marks} marks)</span>
-              </div>
-              {question.source && <div className="preview-sheet-source">{question.source}</div>}
-              {question.image_data_url && (
-                <div className="question-media-preview">
-                  <img src={question.image_data_url} alt={`Diagram for question ${question.label || index + 1}`} />
+          {questions.map((question, index) => {
+            if (question.question_type === 'section') {
+              return (
+                <section className="preview-sheet-section" key={question.id || index}>
+                  {question.label && <div className="preview-sheet-section-label">{question.label}</div>}
+                  <h2>
+                    <MathText text={question.prompt || 'Section'} />
+                  </h2>
+                  {question.source && (
+                    <div className="preview-sheet-section-desc">
+                      <MathText text={question.source} />
+                    </div>
+                  )}
+                </section>
+              );
+            }
+            if (question.question_type === 'content') {
+              return (
+                <section className="preview-sheet-content-block" key={question.id || index}>
+                  {question.label && (
+                    <div className="preview-sheet-content-title">
+                      <MathText text={question.label} />
+                    </div>
+                  )}
+                  {question.prompt && (
+                    <div className="preview-sheet-content-body">
+                      <MathText text={question.prompt} />
+                    </div>
+                  )}
+                  {question.source && (
+                    <div className="preview-sheet-content-body">
+                      <MathText text={question.source} />
+                    </div>
+                  )}
+                  {question.image_data_url && (
+                    <div className="question-media-preview">
+                      <img src={question.image_data_url} alt={question.label || 'Stimulus graphic'} />
+                    </div>
+                  )}
+                  {question.video_data_url && (
+                    <div className="preview-sheet-source">Attached video stimulus included in digital exam.</div>
+                  )}
+                </section>
+              );
+            }
+            gradableSeq += 1;
+            const displayLabel = question.label || String(gradableSeq);
+            return (
+              <section className="preview-sheet-q" key={question.id || index}>
+                <div className="preview-sheet-qh">
+                  <span>
+                    {displayLabel}. <MathText text={question.prompt} />
+                  </span>
+                  <span style={{ whiteSpace: 'nowrap' }}>({question.marks} marks)</span>
                 </div>
-              )}
-              <div
-                className="preview-sheet-lines"
-                style={{ height: Math.max(1, Number(question.marks) || 1) * 18 + 'px' }}
-              />
-            </section>
-          ))}
+                {question.source && (
+                  <div className="preview-sheet-source">
+                    <MathText text={question.source} />
+                  </div>
+                )}
+                {question.geogebra_config && (
+                  <div className="preview-sheet-source">GeoGebra expression: {question.geogebra_config}</div>
+                )}
+                {question.image_data_url && (
+                  <div className="question-media-preview">
+                    <img src={question.image_data_url} alt={`Diagram for question ${displayLabel}`} />
+                  </div>
+                )}
+                {Array.isArray(question.options) && question.options.length > 0 && (
+                  <ul className="print-option-list">
+                    {question.options.map((opt: string, optIdx: number) => (
+                      <li key={optIdx}>
+                        <span>{String.fromCharCode(65 + optIdx)}.</span> <MathText text={opt} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!['multiple_choice', 'multiple_select', 'true_false'].includes(question.question_type) && (
+                  <div
+                    className="preview-sheet-lines"
+                    style={{ height: Math.max(1, Number(question.marks) || 1) * 18 + 'px' }}
+                  />
+                )}
+              </section>
+            );
+          })}
         </div>
       </div>
     </div>

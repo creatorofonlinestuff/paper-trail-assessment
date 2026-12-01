@@ -1,17 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ExternalLink,
   FilePlus2,
+  Globe,
   Send,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { ChatMessageRecord, WorkspaceClient } from '../lib/cloudClient';
-import { sendChatMessage } from '../lib/geminiClient';
+import { sendChatMessage, WebSourceLink } from '../lib/geminiClient';
 import { messageOf } from '../lib/storageUtils';
 import { Button, Notice } from './UI';
 
-type ChatMode = 'paper_maker' | 'study_tips' | 'grading_coach' | 'general';
+type ChatMode =
+  | 'paper_maker'
+  | 'chief_examiner_langlit'
+  | 'toughest_paper_author'
+  | 'study_tips'
+  | 'grading_coach'
+  | 'standout_arguments'
+  | 'search_stats'
+  | 'general';
 
 const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; starters: string[] }> = [
   {
@@ -21,6 +31,42 @@ const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; star
     starters: [
       'Draft 4 MYP 4 I&S questions on freshwater scarcity with marks and answer guides.',
       'Turn the command term "Evaluate" into a 6-mark source-based question.',
+    ],
+  },
+  {
+    id: 'chief_examiner_langlit',
+    label: 'Lang & Lit Chief',
+    promptHint: 'Paste an unseen passage or IB English A response for zero-lenience A/B/C/D auditing…',
+    starters: [
+      'Audit my IB Lang & Lit thesis for Criterion A conceptual depth and Criterion B authorial choices.',
+      'Why does naming metaphors without analysing syntactic effect cap Criterion B at Band 3–4?',
+    ],
+  },
+  {
+    id: 'toughest_paper_author',
+    label: 'Hard Paper Pro',
+    promptHint: 'Design challenging multi-part IB, Cambridge, or CBSE exam items grounded in real syllabus data…',
+    starters: [
+      'Build a tough 20-mark unseen IB DP Lang & Lit Paper 1 prompt with strict Criterion A–D markscheme.',
+      'Create a rigorous Cambridge A-Level / CBSE HOTS multi-step question with M1/A1 mark breakdown.',
+    ],
+  },
+  {
+    id: 'standout_arguments',
+    label: 'Standout Args',
+    promptHint: 'Ask for original top-band angles, counter-nuances & cited examples…',
+    starters: [
+      'Give me 3 standout, non-obvious essay arguments on urbanization with real statistics.',
+      'How can I take a nuanced top-band stance on carbon taxes vs subsidies?',
+    ],
+  },
+  {
+    id: 'search_stats',
+    label: 'Real Stats',
+    promptHint: 'Ask for live Google Search statistics & factual figures to cite…',
+    starters: [
+      'Find recent World Bank or UN statistics on global freshwater stress (2022–2025).',
+      'What are current verified statistics on renewable energy share in the EU and Asia?',
     ],
   },
   {
@@ -35,24 +81,25 @@ const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; star
   {
     id: 'grading_coach',
     label: 'Grading Coach',
-    promptHint: 'Ask for rubric unpacking or Hattie & Timperley feedback help…',
+    promptHint: 'Ask for rubric unpacking or natural, specific student feedback…',
     starters: [
-      'Give me concise Criterion A feedback wording for a partial explanation.',
-      'How do I calibrate marks when evidence is accurate but reasoning is thin?',
+      'Help me phrase warm, specific Criterion A feedback for a student who named evidence but skipped explanation.',
+      'How do I calibrate marks when facts are accurate but evaluation is one-sided?',
     ],
   },
   {
     id: 'general',
     label: 'General',
-    promptHint: 'Ask anything about preparing or practicing TEA assessments…',
+    promptHint: 'Ask anything about preparing, revising, or teaching TEA assessments…',
     starters: [
-      'Suggest a revision checklist before submitting a timed essay.',
+      'Suggest a 10-minute revision checklist before submitting a timed essay.',
     ],
   },
 ];
 
 interface DisplayMessage extends ChatMessageRecord {
   draftedQuestions?: any[] | null;
+  sources?: WebSourceLink[];
 }
 
 export function AIChatbot({
@@ -70,8 +117,9 @@ export function AIChatbot({
   workspaceContext?: string;
   onInsertDraftQuestions?: (questions: any[]) => void;
 }) {
-  const [mode, setMode] = useState<ChatMode>(role === 'teacher' ? 'paper_maker' : 'study_tips');
+  const [mode, setMode] = useState<ChatMode>(role === 'teacher' ? 'paper_maker' : 'standout_arguments');
   const [model, setModel] = useState<'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'>('gemini-4-hydrogen');
+  const [useSearch, setUseSearch] = useState(true);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -114,13 +162,21 @@ export function AIChatbot({
     setMessages(nextHistory);
     setInput('');
 
+    const enableSearch =
+      useSearch ||
+      mode === 'search_stats' ||
+      mode === 'standout_arguments' ||
+      mode === 'toughest_paper_author';
+    const effectiveModel = enableSearch ? 'gemini-4-hydrogen' : model;
+
     try {
       const res = await sendChatMessage({
         message: clean,
         mode,
-        model,
+        model: effectiveModel,
         role,
         context: workspaceContext,
+        useSearch: enableSearch,
         history: messages.slice(-16).map((m) => ({ role: m.role, content: m.content })),
       });
       const assistantTurn: DisplayMessage = {
@@ -128,6 +184,7 @@ export function AIChatbot({
         mode,
         content: res.reply,
         draftedQuestions: res.draftedQuestions || extractDraftsFromText(res.reply),
+        sources: Array.isArray(res.sources) ? res.sources : [],
       };
       setMessages([...nextHistory, assistantTurn]);
       workspace
@@ -169,12 +226,18 @@ export function AIChatbot({
             </div>
             <div>
               <strong>Papertrail AI</strong>
-              <span>Paper making, tips &amp; grading</span>
+              <span>Standout arguments, live stats &amp; grading</span>
             </div>
           </div>
           <div className="chatbot-head-actions">
             {messages.length > 0 && (
-              <button type="button" className="icon-button" title="Clear conversation" aria-label="Clear conversation" onClick={clearAll}>
+              <button
+                type="button"
+                className="icon-button"
+                title="Clear conversation"
+                aria-label="Clear conversation"
+                onClick={clearAll}
+              >
                 <Trash2 size={15} />
               </button>
             )}
@@ -206,10 +269,25 @@ export function AIChatbot({
               value={model}
               onChange={(e) => setModel(e.target.value as 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite')}
             >
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen · Deep reasoning</option>
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen · Deep reasoning &amp; Search</option>
               <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite · Fast tips</option>
             </select>
           </div>
+          <label className="chatbot-search-toggle">
+            <input
+              type="checkbox"
+              checked={
+                useSearch ||
+                mode === 'search_stats' ||
+                mode === 'standout_arguments' ||
+                mode === 'toughest_paper_author'
+              }
+              disabled={mode === 'search_stats'}
+              onChange={(e) => setUseSearch(e.target.checked)}
+            />
+            <Globe size={13} />
+            <span>Ground with live Google Search statistics &amp; sources</span>
+          </label>
         </div>
 
         <div className="chatbot-messages" ref={listRef}>
@@ -220,7 +298,10 @@ export function AIChatbot({
           ) : messages.length === 0 ? (
             <div className="chatbot-empty">
               <strong>Start in {activeMeta.label} mode</strong>
-              <p>Ask for TEA paper questions, command-term coaching, or criterion feedback wording.</p>
+              <p>
+                Explore original standout arguments, verified Google Search statistics, exam drafting, or natural teacher
+                feedback.
+              </p>
               <div className="chatbot-starters">
                 {activeMeta.starters.map((starter) => (
                   <button key={starter} type="button" onClick={() => send(starter)}>
@@ -234,6 +315,17 @@ export function AIChatbot({
               <article key={msg.id || idx} className={`chatbot-msg ${msg.role}`}>
                 <div className="chatbot-msg-meta">{msg.role === 'user' ? 'You' : 'Papertrail AI'}</div>
                 <div className="chatbot-msg-body">{stripJsonBlock(msg.content)}</div>
+                {msg.role === 'assistant' && msg.sources && msg.sources.length > 0 && (
+                  <div className="web-sources-list">
+                    <small>Verified Web Sources (Google Search)</small>
+                    {msg.sources.map((src, sIdx) => (
+                      <a key={sIdx} href={src.uri} target="_blank" rel="noreferrer">
+                        <ExternalLink size={12} />
+                        <span>{src.title}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
                 {msg.role === 'assistant' && msg.draftedQuestions && msg.draftedQuestions.length > 0 && (
                   <div className="chatbot-draft-box">
                     <span>{msg.draftedQuestions.length} structured questions ready</span>
@@ -257,7 +349,7 @@ export function AIChatbot({
           {busy && (
             <div className="chatbot-msg assistant">
               <div className="chatbot-msg-meta">Papertrail AI</div>
-              <div className="chatbot-msg-body">Thinking…</div>
+              <div className="chatbot-msg-body">Researching &amp; thinking…</div>
             </div>
           )}
         </div>

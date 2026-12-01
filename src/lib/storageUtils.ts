@@ -100,7 +100,18 @@ const LEGACY_PALETTE_MAP: Record<string, string> = {
   night: 'iris-obsidian',
 };
 
-const VALID_PALETTES = new Set(['roseberry-mint', 'citron-mint', 'linen-navy', 'iris-obsidian']);
+const VALID_PALETTES = new Set([
+  'roseberry-mint',
+  'citron-mint',
+  'linen-navy',
+  'iris-obsidian',
+  'slate-amber',
+  'terracotta-sage',
+  'cobalt-chalk',
+  'emerald-charcoal',
+  'espresso-gold',
+  'nordic-midnight',
+]);
 
 export function normalizePalette(value?: string): string {
   if (!value) return 'roseberry-mint';

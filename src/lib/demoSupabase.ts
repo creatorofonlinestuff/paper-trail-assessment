@@ -1,3 +1,5 @@
+import { computeExtendedDeadline, gradeObjectiveResponse, isGradableQuestion } from './paperUtils';
+
 const STORAGE_KEY = 'papertrail.demo.v1';
 const uuid = () => crypto.randomUUID();
 const fixed = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
@@ -607,10 +609,11 @@ export function createDemoClient() {
         const assessment = codeRow && tables.assessments.find((item: any) => item.id === codeRow.assessment_id);
         if (!assessment || assessment.status !== 'open') return throwError('That assessment code was not found or is not open.');
         const subject = tables.subjects.find((item: any) => item.id === assessment.subject_id);
-        const questions = tables.questions.filter((item: any) => item.assessment_id === assessment.id);
+        const questions = tables.questions.filter((item: any) => item.assessment_id === assessment.id && isGradableQuestion(item));
         return {
           data: {
             id: assessment.id,
+            owner_uid: assessment.owner_id,
             title: assessment.title,
             topic: assessment.topic,
             grade: assessment.grade,
@@ -620,11 +623,45 @@ export function createDemoClient() {
             subject: subject?.name || assessment.subject_label || null,
             delivery_mode: assessment.delivery_mode || 'browser',
             lockdown_url: assessment.lockdown_url || null,
-            question_count: questions.length,
+            exam_stakes: assessment.exam_stakes || 'FA',
+            global_context: assessment.global_context || '',
+            ib_programme: assessment.ib_programme || 'MYP 4–5',
+            focus_lock_enabled: assessment.focus_lock_enabled ?? true,
+            max_focus_warnings: assessment.max_focus_warnings ?? 3,
+            block_clipboard: assessment.block_clipboard ?? true,
+            question_count: questions.filter((item: any) => isGradableQuestion(item)).length,
             total_marks: questions.reduce((sum: number, item: any) => sum + Number(item.marks || 0), 0),
           },
           error: null,
         };
+      }
+      if (name === 'join_attempt') {
+        const codeRow = tables.assessment_codes.find((item: any) => item.code === String(args.p_code || '').trim().toUpperCase());
+        const assessment = codeRow && tables.assessments.find((item: any) => item.id === codeRow.assessment_id && item.status === 'open');
+        if (!assessment) return throwError('Assessment not found or not open.');
+        const previous = tables.attempts.filter((item: any) => item.assessment_id === assessment.id && item.student_id === userId);
+        const active = previous.find((item: any) => item.status === 'in_progress');
+        if (active) return { data: active, error: null };
+        const existingJoined = previous.find((item: any) => item.status === 'joined');
+        if (existingJoined) return { data: existingJoined, error: null };
+        const now = stamp();
+        const joinedRow = {
+          id: uuid(),
+          assessment_id: assessment.id,
+          student_id: userId,
+          joined_at: now,
+          started_at: now,
+          ends_at: new Date(Date.now() + assessment.duration_minutes * 60000).toISOString(),
+          submitted_at: null,
+          status: 'joined',
+          extra_time_minutes: 0,
+          question_ids: null,
+          result_visibility_override: 'inherit',
+          published_at: null,
+        };
+        tables.attempts.push(joinedRow);
+        persist();
+        return { data: joinedRow, error: null };
       }
       if (name === 'start_attempt') {
         const codeRow = tables.assessment_codes.find((item: any) => item.code === String(args.p_code || '').trim().toUpperCase());
@@ -632,11 +669,10 @@ export function createDemoClient() {
         if (!assessment) return throwError('Assessment not found or not open.');
         const previous = tables.attempts.filter((item: any) => item.assessment_id === assessment.id && item.student_id === userId);
         const active = previous.find((item: any) => item.status === 'in_progress');
-        if (active && active.ends_at <= stamp()) {
-          active.status = 'submitted';
-          active.submitted_at = active.ends_at;
-        } else if (active) {
-          if (!assessment.resume_allowed) return throwError('An attempt is already in progress and resuming is disabled.');
+        if (active) {
+          if (new Date(active.ends_at) > new Date() && !assessment.resume_allowed) {
+            return throwError('An attempt is already in progress and resuming is disabled.');
+          }
           return {
             data: {
               id: active.id,
@@ -649,7 +685,7 @@ export function createDemoClient() {
             error: null,
           };
         }
-        const used = previous.length;
+        const used = previous.filter((item: any) => item.status !== 'joined').length;
         if (
           assessment.owner_id !== userId &&
           ((!assessment.multiple_attempts && used >= 1) ||
@@ -657,12 +693,33 @@ export function createDemoClient() {
         ) {
           return throwError('The allowed number of attempts has been used.');
         }
+        const existingJoined = previous.find((item: any) => item.status === 'joined');
+        const now = stamp();
+        const endsAt = new Date(Date.now() + assessment.duration_minutes * 60000).toISOString();
+        if (existingJoined) {
+          existingJoined.status = 'in_progress';
+          existingJoined.started_at = now;
+          existingJoined.ends_at = endsAt;
+          persist();
+          return {
+            data: {
+              id: existingJoined.id,
+              assessment_id: existingJoined.assessment_id,
+              ends_at: existingJoined.ends_at,
+              status: existingJoined.status,
+              student_id: existingJoined.student_id,
+              question_ids: null,
+            },
+            error: null,
+          };
+        }
         const attempt = {
           id: uuid(),
           assessment_id: assessment.id,
           student_id: userId,
-          started_at: stamp(),
-          ends_at: new Date(Date.now() + assessment.duration_minutes * 60000).toISOString(),
+          joined_at: now,
+          started_at: now,
+          ends_at: endsAt,
           submitted_at: null,
           status: 'in_progress',
           extra_time_minutes: 0,
@@ -760,8 +817,39 @@ export function createDemoClient() {
         const attempt = tables.attempts.find((item: any) => item.id === args.p_attempt_id && item.student_id === userId);
         if (!attempt) return throwError('Attempt not found.');
         if (attempt.status === 'in_progress') {
+          const nowMs = Date.now();
+          const deadlineMs = new Date(attempt.ends_at).getTime();
+          const paperQuestions = tables.questions.filter(
+            (q: any) => q.assessment_id === attempt.assessment_id && (!attempt.question_ids || attempt.question_ids.includes(q.id)),
+          );
+          paperQuestions.forEach((q: any) => {
+            const keyRow = tables.practice_answer_keys.find((k: any) => k.question_id === q.id);
+            const expectedKey = keyRow?.answer_key || q.answer_key || '';
+            if (!expectedKey.trim()) return;
+            const resp = tables.responses.find((r: any) => r.attempt_id === attempt.id && r.question_id === q.id);
+            const graded = gradeObjectiveResponse({
+              questionType: q.question_type,
+              answerKey: expectedKey,
+              answer: resp?.answer ?? '',
+              maxMarks: Number(q.marks || 0),
+            });
+            if (!graded.autoGraded || graded.marksAwarded === null) return;
+            const existingGrade = tables.question_grades.find(
+              (g: any) => g.attempt_id === attempt.id && g.question_id === q.id,
+            );
+            if (!existingGrade) {
+              tables.question_grades.push({
+                id: uuid(),
+                attempt_id: attempt.id,
+                question_id: q.id,
+                marks_awarded: graded.marksAwarded,
+                criterion_marks: {},
+                feedback: '',
+              });
+            }
+          });
           attempt.status = 'submitted';
-          attempt.submitted_at = new Date(Math.min(Date.now(), new Date(attempt.ends_at).getTime())).toISOString();
+          attempt.submitted_at = new Date(Math.min(nowMs, deadlineMs)).toISOString();
           persist();
         }
         return { data: attempt.submitted_at, error: null };
@@ -784,10 +872,10 @@ export function createDemoClient() {
         const attempt = tables.attempts.find((item: any) => item.id === args.p_attempt_id);
         if (!isTeacher() || !attempt || !ownsAssessment(attempt.assessment_id)) return throwError('Only the assessment teacher can add time.');
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > 120) return throwError('Choose between 1 and 120 extra minutes.');
-        if (attempt.status !== 'in_progress' || new Date(attempt.ends_at) <= new Date()) {
-          return throwError('Extra time can only be added before the attempt expires.');
+        if (attempt.status === 'submitted') {
+          return throwError('Extra time cannot be added after submission.');
         }
-        attempt.ends_at = new Date(new Date(attempt.ends_at).getTime() + minutes * 60000).toISOString();
+        attempt.ends_at = computeExtendedDeadline(attempt.ends_at, Date.now(), minutes).toISOString();
         attempt.extra_time_minutes = Number(attempt.extra_time_minutes || 0) + minutes;
         persist();
         return { data: { ends_at: attempt.ends_at, extra_time_minutes: attempt.extra_time_minutes }, error: null };

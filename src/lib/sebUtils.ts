@@ -1,0 +1,321 @@
+export interface SebConfigOptions {
+  title: string;
+  startUrl: string;
+  allowVirtualMachine?: boolean;
+  blockScreenSharing?: boolean;
+  quitPasswordHash?: string;
+  rejoinLock?: boolean;
+  allowTrackedQuit?: boolean;
+  browserViewMode?: number;
+}
+
+export interface ParsedSebConfig {
+  isEncrypted: boolean;
+  needsPassword?: boolean;
+  startUrl: string;
+  allowVirtualMachine: boolean | null;
+  allowQuit: boolean | null;
+  allowScreenSharing: boolean | null;
+  enableUrlFilter: boolean | null;
+  browserViewMode: number | null;
+  configKeyHash: string;
+  summary: string;
+}
+
+export function normalizeUrlWithoutFragment(rawUrl: string): string {
+  const input = String(rawUrl || '').trim();
+  const hashIdx = input.indexOf('#');
+  return hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+}
+
+export function buildSebLaunchUrl(configHttpUrl: string): string {
+  const raw = String(configHttpUrl || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('https://')) return `sebs://${raw.slice('https://'.length)}`;
+  if (raw.startsWith('http://')) return `seb://${raw.slice('http://'.length)}`;
+  return raw;
+}
+
+function escapeXml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function unescapeXml(value: string): string {
+  return String(value || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+export function generateSebConfigXml(options: SebConfigOptions): string {
+  const startUrl = escapeXml(normalizeUrlWithoutFragment(options.startUrl || 'https://example.org'));
+  const allowVm = options.allowVirtualMachine ? '<true/>' : '<false/>';
+  const blockCapture = options.blockScreenSharing === false ? '<true/>' : '<false/>';
+  const rejoinLock = options.rejoinLock !== false;
+  const allowQuitXml =
+    options.allowTrackedQuit || options.quitPasswordHash || !rejoinLock ? '<true/>' : '<false/>';
+  const viewMode = Number.isFinite(Number(options.browserViewMode)) ? Number(options.browserViewMode) : rejoinLock ? 1 : 0;
+  const quitLine = options.quitPasswordHash
+    ? `  <key>hashedQuitPassword</key>\n  <string>${escapeXml(options.quitPasswordHash)}</string>\n`
+    : '';
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>URLFilterEnable</key>
+  <true/>
+  <key>URLFilterEnableContentFilter</key>
+  <false/>
+  <key>allowDeveloperConsole</key>
+  <false/>
+  <key>allowDictionaryLookup</key>
+  <false/>
+  <key>allowQuit</key>
+  ${allowQuitXml}
+  <key>allowScreenSharing</key>
+  ${blockCapture}
+  <key>allowSpellCheck</key>
+  <false/>
+  <key>allowSwitchToApplications</key>
+  <false/>
+  <key>allowVirtualMachine</key>
+  ${allowVm}
+  <key>browserViewMode</key>
+  <integer>${viewMode}</integer>
+  <key>enableAppSwitcherCheck</key>
+  <true/>
+  <key>enableBrowserWindowToolbar</key>
+  <false/>
+  <key>enablePrintScreen</key>
+  ${blockCapture}
+  <key>enableRightContextMenu</key>
+  <false/>
+  <key>examSessionClearCookiesOnEnd</key>
+  <false/>
+${quitLine}  <key>hideBrowserWindowToolbar</key>
+  <true/>
+  <key>mainBrowserWindowHeight</key>
+  <string>100%</string>
+  <key>mainBrowserWindowWidth</key>
+  <string>100%</string>
+  <key>originatorVersion</key>
+  <string>SEB_3.7</string>
+  <key>restartExamUseStartURL</key>
+  <true/>
+  <key>sendBrowserExamKey</key>
+  <true/>
+  <key>showReloadButton</key>
+  <true/>
+  <key>showTime</key>
+  <false/>
+  <key>startURL</key>
+  <string>${startUrl}</string>
+</dict>
+</plist>
+`;
+}
+
+function readPlistString(xml: string, key: string): string {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = xml.match(new RegExp(`<key>\\s*${escapedKey}\\s*</key>\\s*<string>([\\s\\S]*?)</string>`, 'i'));
+  return match ? unescapeXml(match[1].trim()) : '';
+}
+
+function readPlistBool(xml: string, key: string): boolean | null {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = xml.match(new RegExp(`<key>\\s*${escapedKey}\\s*</key>\\s*<(true|false)\\s*/?>`, 'i'));
+  if (!match) return null;
+  return match[1].toLowerCase() === 'true';
+}
+
+function readPlistInt(xml: string, key: string): number | null {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = xml.match(new RegExp(`<key>\\s*${escapedKey}\\s*</key>\\s*<integer>(-?\\d+)</integer>`, 'i'));
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * Lightweight XML Plist parser for SEB ConfigKey canonical JSON computation.
+ */
+export function parsePlistValue(xml: string): Record<string, unknown> | null {
+  const clean = String(xml || '')
+    .replace(/<\?xml[\s\S]*?\?>/gi, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim();
+
+  const tokenRegex = /<\/?(?:plist|dict|array|key|string|integer|real|true|false|data|date)\b[^>]*\/?>/gi;
+  const tokens: Array<{ index: number; end: number; tag: string; raw: string; selfClosing: boolean; isClose: boolean }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = tokenRegex.exec(clean)) !== null) {
+    const raw = m[0];
+    const isClose = raw.startsWith('</');
+    const selfClosing = raw.endsWith('/>');
+    const tagMatch = raw.match(/^<\/?([a-z]+)/i);
+    const tag = tagMatch ? tagMatch[1].toLowerCase() : '';
+    tokens.push({ index: m.index, end: m.index + raw.length, tag, raw, selfClosing, isClose });
+  }
+
+  if (!tokens.length) return null;
+  let cursor = 0;
+  if (tokens[0].tag === 'plist' && !tokens[0].isClose) cursor = 1;
+
+  function parseNode(): unknown {
+    if (cursor >= tokens.length) return undefined;
+    const tok = tokens[cursor++];
+    if (tok.isClose) return undefined;
+    if (tok.tag === 'true') return true;
+    if (tok.tag === 'false') return false;
+    if (tok.tag === 'dict') {
+      const obj: Record<string, unknown> = {};
+      if (tok.selfClosing) return obj;
+      while (cursor < tokens.length) {
+        const next = tokens[cursor];
+        if (next.isClose && next.tag === 'dict') {
+          cursor++;
+          break;
+        }
+        if (next.tag === 'key' && !next.isClose) {
+          cursor++;
+          let keyName = '';
+          if (!next.selfClosing && cursor < tokens.length && tokens[cursor].isClose && tokens[cursor].tag === 'key') {
+            keyName = unescapeXml(clean.slice(next.end, tokens[cursor].index).trim());
+            cursor++;
+          }
+          const val = parseNode();
+          if (keyName) obj[keyName] = val;
+        } else {
+          cursor++;
+        }
+      }
+      return obj;
+    }
+    if (tok.tag === 'array') {
+      const arr: unknown[] = [];
+      if (tok.selfClosing) return arr;
+      while (cursor < tokens.length) {
+        const next = tokens[cursor];
+        if (next.isClose && next.tag === 'array') {
+          cursor++;
+          break;
+        }
+        const item = parseNode();
+        if (item !== undefined) arr.push(item);
+      }
+      return arr;
+    }
+    if (tok.selfClosing) {
+      if (tok.tag === 'integer' || tok.tag === 'real') return 0;
+      return '';
+    }
+    // Scalar text tag: string, integer, real, data, date
+    const closeIdx = cursor;
+    if (closeIdx < tokens.length && tokens[closeIdx].isClose && tokens[closeIdx].tag === tok.tag) {
+      const inner = clean.slice(tok.end, tokens[closeIdx].index);
+      cursor++;
+      if (tok.tag === 'integer') return Number.parseInt(inner.trim(), 10) || 0;
+      if (tok.tag === 'real') return Number.parseFloat(inner.trim()) || 0;
+      if (tok.tag === 'data') return inner.replace(/\s+/g, '');
+      return unescapeXml(inner);
+    }
+    return '';
+  }
+
+  const root = parseNode();
+  return root && typeof root === 'object' && !Array.isArray(root) ? (root as Record<string, unknown>) : null;
+}
+
+function canonicalizeSebValue(value: unknown, isRoot = false): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeSebValue(item, false));
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const sortedKeys = Object.keys(record)
+      .filter((key) => !(isRoot && key === 'originatorVersion'))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const out: Record<string, unknown> = {};
+    for (const key of sortedKeys) {
+      out[key] = canonicalizeSebValue(record[key], false);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function serializeSebPlistForConfigKey(xml: string): string {
+  const parsed = parsePlistValue(xml);
+  if (!parsed) return '';
+  const canonical = canonicalizeSebValue(parsed, true);
+  return JSON.stringify(canonical);
+}
+
+export function parseSebConfigXml(rawText: string, computedHash = ''): ParsedSebConfig {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    return {
+      isEncrypted: false,
+      startUrl: '',
+      allowVirtualMachine: null,
+      allowQuit: null,
+      allowScreenSharing: null,
+      enableUrlFilter: null,
+      browserViewMode: null,
+      configKeyHash: '',
+      summary: 'Empty .seb file.',
+    };
+  }
+
+  const looksLikeXml = text.includes('<plist') || text.includes('<dict>') || text.startsWith('<?xml');
+  if (!looksLikeXml) {
+    return {
+      isEncrypted: true,
+      needsPassword: true,
+      startUrl: '',
+      allowVirtualMachine: null,
+      allowQuit: null,
+      allowScreenSharing: null,
+      enableUrlFilter: null,
+      browserViewMode: null,
+      configKeyHash: computedHash,
+      summary:
+        'Encrypted/binary .seb file detected. Enter its SEB Settings Password below to extract the Config Key Hash & startURL, or paste your 64-char Browser Exam Key.',
+    };
+  }
+
+  const startUrl = readPlistString(text, 'startURL');
+  const allowVirtualMachine = readPlistBool(text, 'allowVirtualMachine');
+  const allowQuit = readPlistBool(text, 'allowQuit');
+  const allowScreenSharing = readPlistBool(text, 'allowScreenSharing');
+  const enableUrlFilter = readPlistBool(text, 'URLFilterEnable');
+  const browserViewMode = readPlistInt(text, 'browserViewMode');
+
+  const parts: string[] = [];
+  if (startUrl) parts.push(`Start URL: ${startUrl}`);
+  if (allowVirtualMachine === false) parts.push('VM blocked');
+  if (allowVirtualMachine === true) parts.push('VM allowed (recommend disabling)');
+  if (allowQuit === false) parts.push('Quit locked (rejoin active)');
+  if (allowScreenSharing === false) parts.push('Screen capture blocked');
+  if (enableUrlFilter) parts.push('URL filter active');
+  if (computedHash) parts.push(`ConfigKeyHash ${computedHash.slice(0, 10)}… extracted`);
+
+  return {
+    isEncrypted: false,
+    startUrl,
+    allowVirtualMachine,
+    allowQuit,
+    allowScreenSharing,
+    enableUrlFilter,
+    browserViewMode,
+    configKeyHash: computedHash,
+    summary: parts.length ? parts.join(' · ') : 'Unencrypted XML .seb config loaded.',
+  };
+}

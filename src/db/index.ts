@@ -26,3 +26,272 @@ export const createPool = () => {
 
 const pool = createPool();
 export const db = drizzle(pool, { schema });
+
+let schemaEnsurePromise: Promise<void> | null = null;
+
+export async function ensureDatabaseSchema(): Promise<void> {
+  if (!schemaEnsurePromise) {
+    schemaEnsurePromise = (async () => {
+      // First verify connectivity and check whether Drizzle-managed schema tables & columns already exist.
+      // Runtime DB roles (SQL_USER) intentionally lack CREATE privilege on schema public in Cloud SQL,
+      // because DDL is applied via Drizzle/UpdateSchema using SQL_ADMIN_USER.
+      const checkRes = await pool.query(`
+        SELECT
+          to_regclass('public.users') IS NOT NULL
+          AND to_regclass('public.assessments') IS NOT NULL
+          AND to_regclass('public.questions') IS NOT NULL
+          AND to_regclass('public.attempts') IS NOT NULL
+          AND to_regclass('public.responses') IS NOT NULL
+          AND to_regclass('public.exam_messages') IS NOT NULL
+          AND to_regclass('public.grading_prompts') IS NOT NULL
+          AND to_regclass('public.proctoring_events') IS NOT NULL
+          AND to_regclass('public.ai_training_examples') IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'weight_percent'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'questions' AND column_name = 'geogebra_config'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'attempts' AND column_name = 'focus_loss_count'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'student_code'
+          ) AS ready;
+      `);
+      if (checkRes.rows[0]?.ready) {
+        return;
+      }
+
+      const sqlStatements = [
+        `CREATE TABLE IF NOT EXISTS users (
+          id SERIAL PRIMARY KEY,
+          uid TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL,
+          display_name TEXT NOT NULL DEFAULT '',
+          username TEXT UNIQUE,
+          password_hash TEXT,
+          auth_type TEXT NOT NULL DEFAULT 'firebase',
+          role TEXT NOT NULL DEFAULT 'student',
+          palette TEXT NOT NULL DEFAULT 'roseberry-mint',
+          student_code TEXT,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS student_code TEXT;`,
+        `CREATE TABLE IF NOT EXISTS subjects (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          name TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS criteria (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          subject_id UUID NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          max_level DOUBLE PRECISION NOT NULL DEFAULT 8,
+          descriptor TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS assessments (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          subject_id UUID REFERENCES subjects(id) ON DELETE SET NULL,
+          subject_label TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          topic TEXT NOT NULL DEFAULT '',
+          grade TEXT NOT NULL DEFAULT '',
+          instructions TEXT NOT NULL DEFAULT '',
+          duration_minutes INTEGER NOT NULL DEFAULT 60,
+          status TEXT NOT NULL DEFAULT 'draft',
+          code TEXT NOT NULL UNIQUE,
+          practice_only BOOLEAN NOT NULL DEFAULT FALSE,
+          multiple_attempts BOOLEAN NOT NULL DEFAULT TRUE,
+          attempt_limit INTEGER NOT NULL DEFAULT 0,
+          resume_allowed BOOLEAN NOT NULL DEFAULT TRUE,
+          auto_submit BOOLEAN NOT NULL DEFAULT FALSE,
+          results_published BOOLEAN NOT NULL DEFAULT FALSE,
+          reveal_responses BOOLEAN NOT NULL DEFAULT FALSE,
+          reveal_marks BOOLEAN NOT NULL DEFAULT TRUE,
+          reveal_feedback BOOLEAN NOT NULL DEFAULT TRUE,
+          allow_peer_viewing BOOLEAN NOT NULL DEFAULT FALSE,
+          allow_peer_grading BOOLEAN NOT NULL DEFAULT FALSE,
+          peer_anonymize BOOLEAN NOT NULL DEFAULT TRUE,
+          delivery_mode TEXT NOT NULL DEFAULT 'browser',
+          lockdown_url TEXT,
+          seb_browser_exam_key TEXT NOT NULL DEFAULT '',
+          seb_config_key_hash TEXT NOT NULL DEFAULT '',
+          seb_require_hash BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_browser_exam_key TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_config_key_hash TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_require_hash BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_quit_password_hash TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS exam_stakes TEXT NOT NULL DEFAULT 'FA';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS global_context TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS ib_programme TEXT NOT NULL DEFAULT 'MYP 4–5';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS school_profile TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS focus_lock_enabled BOOLEAN NOT NULL DEFAULT TRUE;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS max_focus_warnings INTEGER NOT NULL DEFAULT 3;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS block_clipboard BOOLEAN NOT NULL DEFAULT TRUE;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS weight_percent DOUBLE PRECISION NOT NULL DEFAULT 100;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS scheduled_start_at TIMESTAMP;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS reference_files_json JSONB NOT NULL DEFAULT '[]'::jsonb;`,
+        `CREATE TABLE IF NOT EXISTS questions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL DEFAULT 0,
+          label TEXT NOT NULL DEFAULT '',
+          prompt TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT '',
+          image_data_url TEXT NOT NULL DEFAULT '',
+          question_type TEXT NOT NULL DEFAULT 'long',
+          options JSONB NOT NULL DEFAULT '[]'::jsonb,
+          marks DOUBLE PRECISION NOT NULL DEFAULT 1,
+          criteria_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          answer_key TEXT NOT NULL DEFAULT '',
+          explanation TEXT NOT NULL DEFAULT ''
+        );`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS video_data_url TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS geogebra_config TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS reference_files_json JSONB NOT NULL DEFAULT '[]'::jsonb;`,
+        `CREATE TABLE IF NOT EXISTS attempts (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+          student_uid TEXT NOT NULL,
+          student_name TEXT NOT NULL DEFAULT '',
+          joined_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          started_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          ends_at TIMESTAMP NOT NULL,
+          submitted_at TIMESTAMP,
+          status TEXT NOT NULL DEFAULT 'in_progress',
+          extra_time_minutes INTEGER NOT NULL DEFAULT 0,
+          question_ids JSONB,
+          result_visibility_override TEXT NOT NULL DEFAULT 'inherit',
+          published_at TIMESTAMP
+        );`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS joined_at TIMESTAMP NOT NULL DEFAULT NOW();`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS focus_loss_count INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS focus_away_seconds INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS proctor_locked BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `CREATE TABLE IF NOT EXISTS responses (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          attempt_id UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+          question_id UUID NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+          student_uid TEXT NOT NULL,
+          answer_json JSONB,
+          flagged BOOLEAN NOT NULL DEFAULT FALSE,
+          marks_awarded DOUBLE PRECISION,
+          criterion_marks JSONB NOT NULL DEFAULT '{}'::jsonb,
+          feedback TEXT NOT NULL DEFAULT '',
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS responses_attempt_question_idx ON responses(attempt_id, question_id);`,
+        `CREATE TABLE IF NOT EXISTS peer_reviews (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+          attempt_id UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+          question_id UUID NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+          reviewer_uid TEXT NOT NULL,
+          reviewer_name TEXT NOT NULL DEFAULT '',
+          marks_awarded DOUBLE PRECISION,
+          criterion_marks JSONB NOT NULL DEFAULT '{}'::jsonb,
+          feedback TEXT NOT NULL DEFAULT '',
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS peer_reviews_attempt_question_reviewer_idx ON peer_reviews(attempt_id, question_id, reviewer_uid);`,
+        `CREATE TABLE IF NOT EXISTS study_cards (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          front TEXT NOT NULL,
+          back TEXT NOT NULL,
+          interval_days INTEGER NOT NULL DEFAULT 0,
+          review_count INTEGER NOT NULL DEFAULT 0,
+          next_review_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          last_reviewed_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS chat_messages (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          role TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'general',
+          content TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS exam_messages (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+          attempt_id UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+          sender_uid TEXT NOT NULL,
+          sender_name TEXT NOT NULL DEFAULT '',
+          sender_role TEXT NOT NULL DEFAULT 'student',
+          content TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS grading_prompts (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          title TEXT NOT NULL,
+          prompt_text TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS proctoring_events (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+          attempt_id UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+          student_uid TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          duration_seconds INTEGER NOT NULL DEFAULT 0,
+          detail TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS ai_training_examples (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          programme TEXT NOT NULL DEFAULT 'MYP 4–5',
+          command_term TEXT NOT NULL DEFAULT '',
+          question_prompt TEXT NOT NULL,
+          markscheme TEXT NOT NULL DEFAULT '',
+          student_sample TEXT NOT NULL,
+          awarded_score TEXT NOT NULL,
+          examiner_notes TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+      ];
+
+      const adminPool =
+        process.env.SQL_ADMIN_USER && process.env.SQL_ADMIN_PASSWORD
+          ? new Pool({
+              host: process.env.SQL_HOST,
+              user: process.env.SQL_ADMIN_USER,
+              password: process.env.SQL_ADMIN_PASSWORD,
+              database: process.env.SQL_DB_NAME,
+              max: 2,
+              connectionTimeoutMillis: 15000,
+            })
+          : null;
+      const ddlRunner = adminPool || pool;
+      try {
+        for (const stmt of sqlStatements) {
+          await ddlRunner.query(stmt);
+        }
+      } finally {
+        if (adminPool) {
+          await adminPool.end().catch(() => {});
+        }
+      }
+    })().catch((err) => {
+      schemaEnsurePromise = null;
+      throw err;
+    });
+  }
+  return schemaEnsurePromise;
+}

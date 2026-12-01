@@ -1,16 +1,26 @@
 import React, { useState } from 'react';
-import { ArrowRight, BookOpen, Cloud, Globe, ShieldCheck } from 'lucide-react';
-import { WorkspaceClient, signInWithGoogleCloud } from '../lib/cloudClient';
+import { ArrowRight, BookOpen, Cloud, Globe, KeyRound, ShieldCheck, UserCheck } from 'lucide-react';
+import {
+  WorkspaceClient,
+  joinAsGuestWithCode,
+  joinWithMixedCode,
+  loginCloudAccount,
+  registerCloudAccount,
+  signInWithGoogleCloud,
+} from '../lib/cloudClient';
+import { parseMixedAccessCode } from '../lib/paperUtils';
 import { sb } from '../lib/supabaseClient';
 import { messageOf } from '../lib/storageUtils';
 import { Button, Field, Notice } from './UI';
 
-export function AuthPage({ demoMode }: { demoMode: boolean }) {
-  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>('login');
+export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; initialCode?: string }) {
+  const [mode, setMode] = useState<'login' | 'signup' | 'guest'>(initialCode ? 'guest' : 'login');
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [guestName, setGuestName] = useState('');
+  const [guestCode, setGuestCode] = useState(initialCode);
   const [notice, setNotice] = useState('');
   const [tone, setTone] = useState<'error' | 'success'>('error');
   const [busy, setBusy] = useState(false);
@@ -48,51 +58,29 @@ export function AuthPage({ demoMode }: { demoMode: boolean }) {
     setBusy(true);
     setNotice('');
     try {
-      if (mode === 'signup') {
-        const normalizedUsername = username.trim().toLowerCase();
-        const { data, error } = await sb.auth.signUp({
-          email,
-          password,
-          options: {
-            data: { display_name: name.trim() || 'Student', username: normalizedUsername },
-            emailRedirectTo: window.location.origin,
-          },
-        });
-        if (error) throw error;
-        if (!data.session) {
-          setTone('success');
-          setNotice('Account created. Check your email for a confirmation link, then return here to sign in.');
-        }
-      } else if (mode === 'forgot') {
-        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
-        if (error) throw error;
-        setTone('success');
-        setNotice('If an account uses that email, a password reset link is on its way.');
-      } else {
-        const identifier = email.trim();
-        if (identifier.includes('@')) {
-          const { error } = await sb.auth.signInWithPassword({ email: identifier, password });
-          if (error) throw error;
-        } else if (demoMode) {
-          const { error } = await sb.auth.signInWithPassword({ email: identifier.toLowerCase(), password });
-          if (error) throw error;
+      if (mode === 'guest') {
+        const cleanCode = guestCode.trim().toUpperCase();
+        const parsed = parseMixedAccessCode(cleanCode);
+        if (parsed.isMixed) {
+          await joinWithMixedCode(cleanCode, guestName.trim());
         } else {
-          const { data, error } = await sb.functions.invoke('username-login', {
-            body: { username: identifier.toLowerCase(), password },
+          await joinAsGuestWithCode({
+            display_name: guestName.trim(),
+            code: cleanCode,
           });
-          if (error) {
-            let message = 'Username or password is incorrect.';
-            try {
-              message = (await error.context?.json())?.error || message;
-            } catch {}
-            throw new Error(message);
-          }
-          if (!data?.session?.access_token || !data?.session?.refresh_token) {
-            throw new Error('Username or password is incorrect.');
-          }
-          const { error: sessionError } = await sb.auth.setSession(data.session);
-          if (sessionError) throw sessionError;
         }
+      } else if (mode === 'signup') {
+        await registerCloudAccount({
+          display_name: name.trim(),
+          username: username.trim().toLowerCase(),
+          email: email.trim().toLowerCase(),
+          password,
+        });
+      } else {
+        await loginCloudAccount({
+          identifier: email.trim(),
+          password,
+        });
       }
     } catch (error) {
       setTone('error');
@@ -112,19 +100,19 @@ export function AuthPage({ demoMode }: { demoMode: boolean }) {
           <span>papertrail</span>
         </div>
         <div className="aside-copy">
-          <div className="eyebrow">CROSS-COMPUTER TEA WORKSPACE</div>
+          <div className="eyebrow">CROSS-COMPUTER WORKSPACE</div>
           <h1>
             Build papers.
             <br />
             Master criteria.
           </h1>
           <p>
-            Draft Bloom-balanced TEA assessments with AI, share live codes across computers, and review student answers
-            question by question.
+            Join from any computer using Google Sign-In, a Papertrail username &amp; password, or an instant Guest
+            Assessment Code.
           </p>
         </div>
         <div className="aside-note">
-          <ShieldCheck size={17} /> Student responses remain private until your teacher publishes results.
+          <ShieldCheck size={17} /> Work syncs live to Cloud SQL; student results remain private until published.
         </div>
       </div>
       <div className="auth-panel">
@@ -136,17 +124,17 @@ export function AuthPage({ demoMode }: { demoMode: boolean }) {
             <span>papertrail</span>
           </div>
           <div className="eyebrow">
-            {mode === 'login' ? 'WELCOME BACK' : mode === 'forgot' ? 'ACCOUNT HELP' : 'GET STARTED'}
+            {mode === 'guest' ? 'QUICK JOIN' : mode === 'signup' ? 'CREATE CLOUD ACCOUNT' : 'ACCESS ANYWHERE'}
           </div>
           <h2>
-            {mode === 'login' ? 'Sign in to Papertrail' : mode === 'forgot' ? 'Reset your password' : 'Create your account'}
+            {mode === 'guest'
+              ? 'Join with a share code'
+              : mode === 'signup'
+                ? 'Create your Papertrail account'
+                : 'Sign in to Papertrail'}
           </h2>
           <p className="muted">
-            {mode === 'login'
-              ? 'Sign in with Google to sync papers and submissions across computers, or try the instant demo.'
-              : mode === 'forgot'
-                ? 'We’ll email you a secure link to choose a new password.'
-                : 'Create an account to save papers and practice.'}
+            Sign in with Google, log in with a simple username/email, or enter a paper code directly as a guest.
           </p>
 
           <div className="cloud-auth-box">
@@ -155,9 +143,137 @@ export function AuthPage({ demoMode }: { demoMode: boolean }) {
               Sign in with Google (Cloud Sync)
             </Button>
             <small className="cloud-auth-hint">
-              <Cloud size={12} /> Syncs papers, attempts, Q-by-Q grades, and AI chat history across devices.
+              <Cloud size={12} /> Syncs papers, attempts, Q-by-Q grades, and AI chat history across all computers.
             </small>
           </div>
+
+          <div className="auth-mode-tabs" role="tablist" aria-label="Authentication methods">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={mode === 'login' ? 'selected' : ''}
+              onClick={() => {
+                setMode('login');
+                setNotice('');
+              }}
+            >
+              <UserCheck size={14} /> Account login
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signup'}
+              className={mode === 'signup' ? 'selected' : ''}
+              onClick={() => {
+                setMode('signup');
+                setNotice('');
+              }}
+            >
+              Sign up
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'guest'}
+              className={mode === 'guest' ? 'selected' : ''}
+              onClick={() => {
+                setMode('guest');
+                setNotice('');
+              }}
+            >
+              <KeyRound size={14} /> Guest code
+            </button>
+          </div>
+
+          <Notice tone={tone} onClose={() => setNotice('')}>
+            {notice}
+          </Notice>
+
+          <form onSubmit={submit} className="stack-form">
+            {mode === 'guest' ? (
+              <>
+                <Field label="Your name">
+                  <input
+                    required
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    placeholder="e.g. Maya Patel"
+                    autoComplete="name"
+                  />
+                </Field>
+                <Field label="Assessment / Mixed Access Code" hint="You can enter paper code (e.g. TEA2026) or paper + student code (e.g. TEA2026-S4829A).">
+                  <input
+                    required
+                    maxLength={32}
+                    className="code-input"
+                    value={guestCode}
+                    onChange={(e) => setGuestCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. TEA2026 or TEA-S1234"
+                  />
+                </Field>
+              </>
+            ) : (
+              <>
+                {mode === 'signup' && (
+                  <>
+                    <Field label="Your name">
+                      <input
+                        required
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Name shown to your teacher or peers"
+                        autoComplete="name"
+                      />
+                    </Field>
+                    <Field label="Username" hint="3–24 characters: lowercase letters, numbers, and underscores.">
+                      <input
+                        required
+                        minLength={3}
+                        maxLength={24}
+                        pattern="[A-Za-z0-9_]{3,24}"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                        placeholder="e.g. maya_p"
+                        autoComplete="username"
+                      />
+                    </Field>
+                  </>
+                )}
+                <Field label={mode === 'login' ? 'Username or email' : 'Email'}>
+                  <input
+                    required
+                    type={mode === 'login' ? 'text' : 'email'}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={mode === 'login' ? 'username or you@example.com' : 'you@example.com'}
+                    autoComplete={mode === 'login' ? 'username' : 'email'}
+                  />
+                </Field>
+                <Field label="Password">
+                  <input
+                    required
+                    minLength={8}
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 8 characters"
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  />
+                </Field>
+              </>
+            )}
+            <Button type="submit" disabled={busy}>
+              {busy
+                ? 'Please wait…'
+                : mode === 'guest'
+                  ? 'Join assessment as guest'
+                  : mode === 'signup'
+                    ? 'Create synced account'
+                    : 'Sign in across devices'}
+              <ArrowRight size={15} />
+            </Button>
+          </form>
 
           {demoMode && (
             <div className="demo-access">
@@ -165,7 +281,7 @@ export function AuthPage({ demoMode }: { demoMode: boolean }) {
                 <span className="demo-spark">✦</span>
                 <div>
                   <strong>Instant local demo</strong>
-                  <small>Preloaded sample papers, teacher grading matrix, and student practice portal.</small>
+                  <small>Preloaded sample papers, auto-saving grading matrix, and student practice portal.</small>
                 </div>
               </div>
               <div className="demo-buttons">
@@ -179,89 +295,8 @@ export function AuthPage({ demoMode }: { demoMode: boolean }) {
             </div>
           )}
 
-          <Notice tone={tone} onClose={() => setNotice('')}>
-            {notice}
-          </Notice>
-
-          <form onSubmit={submit} className="stack-form">
-            {mode === 'signup' && (
-              <>
-                <Field label="Your name">
-                  <input
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Name shown to your teacher"
-                    autoComplete="name"
-                  />
-                </Field>
-                <Field label="Username" hint="3–24 characters: lowercase letters, numbers, and underscores.">
-                  <input
-                    required
-                    minLength={3}
-                    maxLength={24}
-                    pattern="[A-Za-z0-9_]{3,24}"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                    placeholder="e.g. garvit_s"
-                    autoComplete="username"
-                  />
-                </Field>
-              </>
-            )}
-            <Field label={mode === 'login' ? 'Email or username (local / legacy)' : 'Email'}>
-              <input
-                required
-                type={mode === 'login' ? 'text' : 'email'}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={mode === 'login' ? 'you@example.com or username' : 'you@example.com'}
-                autoComplete={mode === 'login' ? 'username' : 'email'}
-              />
-            </Field>
-            {mode !== 'forgot' && (
-              <Field label="Password">
-                <input
-                  required
-                  minLength={8}
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 8 characters"
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                />
-              </Field>
-            )}
-            <Button type="submit" variant="secondary" disabled={busy}>
-              {busy ? 'Please wait…' : mode === 'login' ? 'Sign in with email' : mode === 'forgot' ? 'Send reset link' : 'Create account'}
-            </Button>
-          </form>
-          {mode === 'login' && (
-            <button
-              type="button"
-              className="auth-forgot"
-              onClick={() => {
-                setMode('forgot');
-                setNotice('');
-              }}
-            >
-              Forgot password?
-            </button>
-          )}
-          <div className="auth-switch">
-            {mode === 'login' ? 'New to Papertrail?' : mode === 'forgot' ? 'Remembered your password?' : 'Already have an account?'}{' '}
-            <button
-              type="button"
-              onClick={() => {
-                setMode(mode === 'login' ? 'signup' : 'login');
-                setNotice('');
-              }}
-            >
-              {mode === 'login' ? 'Create an account' : 'Sign in'}
-            </button>
-          </div>
           <small className="auth-privacy">
-            Unlimited subjects, papers, and practice attempts for free.
+            Works across computers · Unlimited subjects, papers, and peer practice sets.
           </small>
         </div>
       </div>

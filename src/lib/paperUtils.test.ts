@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 import {
   parsePaper,
   normalizeQuestionRowsForUpsert,
@@ -7,7 +8,37 @@ import {
   buildAssessmentSavePayload,
   buildGradingMatrix,
   buildResponsesCsv,
+  sanitizeQuestionForStudent,
+  gradeObjectiveResponse,
+  prepareBulkExportPapers,
+  isGradableQuestion,
+  computeAttemptLifecycleState,
+  computeExtendedDeadline,
+  cleanSingleQuestionFeedback,
+  USER_PALETTES,
+  parseUrlAssessmentCode,
+  computeProctorLockState,
+  BUILT_IN_GRADING_PRESETS,
+  CURRICULUM_BOARDS,
+  ULTRA_STRICT_EXAMINER_PROMPT,
+  computeExamConnectivityState,
+  computeWeightedPaperScore,
+  createDebouncedTask,
+  extractPaperSections,
+  formatCountdownHms,
+  isIbLangLitContext,
+  redactPreviewForScheduledTest,
+  composeMixedAccessCode,
+  parseMixedAccessCode,
+  buildRecentProgressPoints,
+  shouldShowStrictTimeUpScreen,
+  computeAdaptiveDebateState,
 } from './paperUtils';
+import { hasMathNotation, MATH_SNIPPETS, tokenizeMathText } from './mathFormat';
+import { evaluateSciExpression } from '../components/ScientificCalculator';
+import { computeSebConfigKeyHash, computeSebRequestHash, decodeSebFileBuffer, verifySebRequestHash } from './sebHash';
+import { buildSebLaunchUrl, generateSebConfigXml, parseSebConfigXml } from './sebUtils';
+import { isSebHandshakeValid } from '../middleware/seb';
 import { mutateWithColumnFallback, isAttemptLimitConstraintError } from './supabaseResilience';
 
 test('mutateWithColumnFallback recovers from legacy assessments_attempt_limit_check (0 -> 50)', async () => {
@@ -182,3 +213,585 @@ test('buildResponsesCsv escapes RFC-4180 quotes and neutralizes spreadsheet form
   assert.ok(csv.includes('"\'+1+1"'));
   assert.ok(csv.includes('"\'@good"'));
 });
+
+test('buildAssessmentSavePayload persists peer viewing/grading permissions and anonymization', () => {
+  const payload = buildAssessmentSavePayload({
+    ownerId: 'teacher-1',
+    practiceOnly: false,
+    form: {
+      title: 'Peer Critique Lab',
+      allow_peer_viewing: true,
+      allow_peer_grading: true,
+      peer_anonymize: false,
+    },
+  });
+  assert.equal(payload.allow_peer_viewing, true);
+  assert.equal(payload.allow_peer_grading, true);
+  assert.equal(payload.peer_anonymize, false);
+});
+
+test('buildGradingMatrix aggregates peer review counts and averages per cell', () => {
+  const matrix = buildGradingMatrix({
+    assessment: { results_published: false },
+    questions: [{ id: 'q1', position: 0, label: '1', marks: 6 }],
+    attempts: [{ id: 'att-1', student_id: 'stu-1', student: { display_name: 'Maya' }, status: 'submitted' }],
+    responses: [{ attempt_id: 'att-1', question_id: 'q1', answer: 'My argument', marks_awarded: 5 }],
+    peerReviews: [
+      { attempt_id: 'att-1', question_id: 'q1', marks_awarded: 4, feedback: 'Good start' },
+      { attempt_id: 'att-1', question_id: 'q1', marks_awarded: 5, feedback: 'Strong link' },
+    ],
+  });
+  assert.equal(matrix.rows[0].cells[0].peerReviewCount, 2);
+  assert.equal(matrix.rows[0].cells[0].peerAvgMarks, 4.5);
+});
+
+test('SEB SHA-256 request hash verification accepts exact URL+BEK match, strips fragments, and rejects spoofed headers', () => {
+  const bek = 'a'.repeat(64);
+  const url = 'https://exam.school.edu/api/exam/att-1/bundle';
+  const expectedHash = computeSebRequestHash(`${url}#section1`, bek);
+  assert.equal(expectedHash.length, 64);
+
+  assert.equal(verifySebRequestHash([url], expectedHash, bek), true);
+  assert.equal(verifySebRequestHash([url], expectedHash.toUpperCase(), bek), true);
+  assert.equal(verifySebRequestHash(['https://other.host/api/exam/att-1/bundle', url], expectedHash, bek), true);
+  assert.equal(verifySebRequestHash([url], '0'.repeat(64), bek), false);
+  assert.equal(verifySebRequestHash([url], 'not-a-hex-hash', bek), false);
+  assert.equal(verifySebRequestHash([url], expectedHash, ''), false);
+});
+
+test('generateSebConfigXml creates hardened VM-blocked plist with rejoin lock and parseSebConfigXml inspects XML vs encrypted files', () => {
+  const xml = generateSebConfigXml({
+    title: 'MYP4 Math FA1',
+    startUrl: 'https://papertrail.example/?code=MATH2026#top',
+    allowVirtualMachine: false,
+    blockScreenSharing: true,
+    rejoinLock: true,
+  });
+  assert.ok(xml.includes('<key>sendBrowserExamKey</key>'));
+  assert.ok(xml.includes('<key>allowVirtualMachine</key>\n  <false/>'));
+  assert.ok(xml.includes('<key>allowQuit</key>\n  <false/>'));
+  assert.ok(xml.includes('<key>restartExamUseStartURL</key>\n  <true/>'));
+  assert.ok(!xml.includes('#top'));
+
+  const parsedXml = parseSebConfigXml(xml);
+  assert.equal(parsedXml.isEncrypted, false);
+  assert.equal(parsedXml.startUrl, 'https://papertrail.example/?code=MATH2026');
+  assert.equal(parsedXml.allowVirtualMachine, false);
+  assert.equal(parsedXml.allowQuit, false);
+  assert.equal(parsedXml.enableUrlFilter, true);
+
+  const parsedEncrypted = parseSebConfigXml('pswd\x00\x01encrypted-binary-seb-payload');
+  assert.equal(parsedEncrypted.isEncrypted, true);
+  assert.ok(parsedEncrypted.summary.includes('Encrypted/binary'));
+
+  const withQuitHash = generateSebConfigXml({
+    title: 'MYP4 Quit Test',
+    startUrl: 'https://papertrail.example/?code=Q1',
+    rejoinLock: true,
+    quitPasswordHash: 'abc123hash',
+  });
+  assert.ok(withQuitHash.includes('<key>hashedQuitPassword</key>\n  <string>abc123hash</string>'));
+  assert.equal(buildSebLaunchUrl('https://papertrail.example/api/seb/config/Q1'), 'sebs://papertrail.example/api/seb/config/Q1');
+  assert.equal(buildSebLaunchUrl('http://localhost:3000/api/seb/config/Q1'), 'seb://localhost:3000/api/seb/config/Q1');
+});
+
+test('decodeSebFileBuffer decodes plnd gzipped XML, computes canonical ConfigKeyHash, and flags pswd encrypted files', () => {
+  const xml = generateSebConfigXml({
+    title: 'ConfigKey Test',
+    startUrl: 'https://exam.school.edu/?code=TOK2026',
+    allowVirtualMachine: false,
+    rejoinLock: true,
+  });
+  const directHash = computeSebConfigKeyHash(xml);
+  assert.match(directHash, /^[a-f0-9]{64}$/);
+
+  const plndPayload = Buffer.concat([Buffer.from('plnd', 'ascii'), zlib.gzipSync(Buffer.from(xml, 'utf8'))]);
+  const gzippedPlnd = zlib.gzipSync(plndPayload);
+  const decoded = decodeSebFileBuffer(gzippedPlnd);
+  assert.equal(decoded.ok, true);
+  assert.equal(decoded.startUrl, 'https://exam.school.edu/?code=TOK2026');
+  assert.equal(decoded.configKeyHash, directHash);
+  assert.equal(decoded.allowQuit, false);
+
+  const pswdPayload = Buffer.concat([Buffer.from('pswd', 'ascii'), Buffer.alloc(80, 7)]);
+  const needsPass = decodeSebFileBuffer(pswdPayload);
+  assert.equal(needsPass.ok, false);
+  assert.equal(needsPass.needsPassword, true);
+});
+
+test('sanitizeQuestionForStudent removes answer_key, answerKey, and explanation fields', () => {
+  const safe = sanitizeQuestionForStudent({
+    id: 'q1',
+    prompt: 'What is 2 + 2?',
+    options: ['3', '4', '5'],
+    marks: 2,
+    answer_key: '4',
+    answerKey: '4',
+    explanation: 'Basic arithmetic',
+  });
+  assert.equal(safe.id, 'q1');
+  assert.equal(safe.prompt, 'What is 2 + 2?');
+  assert.equal('answer_key' in safe, false);
+  assert.equal('answerKey' in safe, false);
+  assert.equal('explanation' in safe, false);
+});
+
+test('gradeObjectiveResponse scores objective answers server-side and skips subjective questions', () => {
+  assert.deepEqual(
+    gradeObjectiveResponse({ questionType: 'multiple_choice', answerKey: 'Carbon', answer: 'carbon', maxMarks: 3 }),
+    { autoGraded: true, isCorrect: true, marksAwarded: 3 },
+  );
+  assert.deepEqual(
+    gradeObjectiveResponse({ questionType: 'numeric', answerKey: '42', answer: '41', maxMarks: 2 }),
+    { autoGraded: true, isCorrect: false, marksAwarded: 0 },
+  );
+  assert.deepEqual(
+    gradeObjectiveResponse({ questionType: 'long', answerKey: 'Essay rubric', answer: 'My essay', maxMarks: 8 }),
+    { autoGraded: false, isCorrect: null, marksAwarded: null },
+  );
+});
+
+test('prepareBulkExportPapers sorts questions and computes paper totals', () => {
+  const prepared = prepareBulkExportPapers([
+    {
+      paper: { id: 'p1', title: 'Paper A' },
+      questions: [
+        { id: 'q2', position: 1, label: '2', marks: 4 },
+        { id: 'q1', position: 0, label: '1', marks: 2 },
+      ],
+    },
+  ]);
+  assert.equal(prepared.length, 1);
+  assert.equal(prepared[0].totalMarks, 6);
+  assert.equal(prepared[0].questionCount, 2);
+  assert.equal(prepared[0].questions[0].label, '1');
+});
+
+test('isGradableQuestion, normalizeQuestionRowsForUpsert, matrix, CSV, and bulk export exclude section and content items from marks', () => {
+  assert.equal(isGradableQuestion({ question_type: 'section' }), false);
+  assert.equal(isGradableQuestion({ question_type: 'content' }), false);
+  assert.equal(isGradableQuestion({ question_type: 'short' }), true);
+
+  let seq = 0;
+  const rows = normalizeQuestionRowsForUpsert(
+    'assess-sec',
+    [
+      { label: 'Section A', prompt: 'Data Response', source: 'Read carefully', question_type: 'section', marks: 99, options: ['ignored'], criteria: [] },
+      { label: '', prompt: 'Passage on solar adoption.', source: '', question_type: 'content', marks: 10, options: [], criteria: [] },
+      { label: '1', prompt: 'Explain one benefit.', source: '', question_type: 'short', marks: 4, options: [], criteria: [] },
+    ],
+    () => `id-${++seq}`,
+  );
+  assert.equal(rows[0].marks, 0);
+  assert.deepEqual(rows[0].options, []);
+  assert.equal(rows[1].marks, 0);
+  assert.equal(rows[2].marks, 4);
+
+  const matrix = buildGradingMatrix({
+    assessment: { results_published: false },
+    questions: rows,
+    attempts: [
+      { id: 'att-joined', student_id: 's0', student: { display_name: 'Joined Only' }, status: 'joined' },
+      { id: 'att-live', student_id: 's1', student: { display_name: 'Active Student' }, status: 'in_progress' },
+    ],
+    responses: [{ attempt_id: 'att-live', question_id: 'id-3', answer: 'Lower fuel cost', marks_awarded: 3 }],
+  });
+  assert.equal(matrix.questions.length, 1);
+  assert.equal(matrix.rows.length, 1);
+  assert.equal(matrix.rows[0].maxMarks, 4);
+  assert.equal(matrix.rows[0].totalAwarded, 3);
+
+  const csv = buildResponsesCsv({
+    assessmentTitle: 'Section Test',
+    questions: rows,
+    attempts: [
+      { id: 'att-joined', student: { display_name: 'Joined Only' }, status: 'joined' },
+      { id: 'att-live', student: { display_name: 'Active Student' }, status: 'submitted', submitted_at: '2026-01-01T10:00:00Z' },
+    ],
+    responses: [{ attempt_id: 'att-live', question_id: 'id-3', answer: 'Lower fuel cost', marks_awarded: 3 }],
+  });
+  assert.equal(csv.includes('Joined Only'), false);
+  assert.equal(csv.includes('Data Response'), false);
+  assert.equal(csv.includes('Explain one benefit.'), true);
+
+  const bulk = prepareBulkExportPapers([{ paper: { id: 'assess-sec', title: 'Section Test' }, questions: rows }]);
+  assert.equal(bulk[0].questionCount, 1);
+  assert.equal(bulk[0].totalMarks, 4);
+  assert.equal(bulk[0].questions.length, 3);
+});
+
+test('computeAttemptLifecycleState & computeExtendedDeadline handle joined, in_progress, time_up, extra time, and submitted', () => {
+  const now = new Date('2026-06-01T10:00:00Z').getTime();
+  assert.equal(computeAttemptLifecycleState({ status: 'joined', ends_at: '2026-06-01T09:00:00Z' }, now), 'joined');
+  assert.equal(computeAttemptLifecycleState({ status: 'submitted', ends_at: '2026-06-01T09:00:00Z' }, now), 'submitted');
+  assert.equal(computeAttemptLifecycleState({ status: 'in_progress', ends_at: '2026-06-01T10:15:00Z' }, now), 'in_progress');
+  assert.equal(computeAttemptLifecycleState({ status: 'in_progress', ends_at: '2026-06-01T09:59:59Z' }, now), 'time_up');
+
+  const extended = computeExtendedDeadline('2026-06-01T09:50:00Z', now, 10);
+  assert.equal(extended.toISOString(), '2026-06-01T10:10:00.000Z');
+  assert.equal(
+    computeAttemptLifecycleState({ status: 'in_progress', ends_at: extended.toISOString() }, now),
+    'in_progress',
+  );
+});
+
+test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 10 user palettes', () => {
+  const cleaned = cleanSingleQuestionFeedback('Feed Up: This assessment asks you to analyze trade. Feed Forward: Add concrete data.');
+  assert.equal(cleaned.includes('assessment asks'), false);
+  assert.equal(cleaned.includes('this question asks'), true);
+  assert.equal(cleaned.includes('Feed Up:'), false);
+  assert.equal(USER_PALETTES.length, 10);
+  assert.ok(USER_PALETTES.some((p) => p.id === 'nordic-midnight'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'slate-amber'));
+});
+
+test('isSebHandshakeValid verifies BEK, ConfigKeyHash, proxy URLs, requireHash lock, and ownerPreview', () => {
+  const bek = 'b'.repeat(64);
+  const ckh = 'c'.repeat(64);
+  const pageUrl = 'https://proxy.school.edu/paper/abc';
+  const expectedReqHash = computeSebRequestHash(pageUrl, bek);
+  const expectedCfgHash = computeSebRequestHash(pageUrl, ckh);
+
+  const mockReq = (headers: Record<string, string>) =>
+    ({
+      originalUrl: '/api/exam/att-1/bundle',
+      url: '/api/exam/att-1/bundle',
+      protocol: 'https',
+      headers,
+      get: (name: string) => headers[name.toLowerCase()] || headers[name] || '',
+      header: (name: string) => headers[name.toLowerCase()] || headers[name] || '',
+    }) as any;
+
+  assert.equal(
+    isSebHandshakeValid(
+      mockReq({
+        host: 'internal-container:3000',
+        referer: pageUrl,
+        'x-safeexambrowser-request-hash': '',
+        'X-SafeExamBrowser-RequestHash': expectedReqHash,
+      }),
+      { browserExamKey: bek, requireHash: true },
+    ).valid,
+    true,
+  );
+
+  assert.equal(
+    isSebHandshakeValid(
+      mockReq({
+        host: 'proxy.school.edu',
+        referer: pageUrl,
+        'X-SafeExamBrowser-ConfigKeyHash': expectedCfgHash,
+      }),
+      { configKeyHash: ckh, requireHash: true },
+    ).valid,
+    true,
+  );
+
+  assert.equal(
+    isSebHandshakeValid(
+      mockReq({
+        host: 'proxy.school.edu',
+        referer: pageUrl,
+        'User-Agent': 'Mozilla/5.0 SEB/3.7',
+      }),
+      { browserExamKey: '', configKeyHash: '', requireHash: true },
+    ).valid,
+    false,
+  );
+
+  assert.equal(
+    isSebHandshakeValid(
+      mockReq({
+        host: 'proxy.school.edu',
+        referer: pageUrl,
+        'User-Agent': 'Mozilla/5.0 SEB/3.7',
+      }),
+      { browserExamKey: '', configKeyHash: '', requireHash: false },
+    ).valid,
+    true,
+  );
+
+  assert.deepEqual(
+    isSebHandshakeValid(
+      mockReq({ host: 'proxy.school.edu', 'User-Agent': 'Mozilla/5.0 Chrome/130' }),
+      { browserExamKey: bek, requireHash: true, ownerPreview: true },
+    ),
+    { valid: true, mode: 'owner_preview' },
+  );
+
+  assert.equal(
+    isSebHandshakeValid(
+      mockReq({ host: 'proxy.school.edu', 'User-Agent': 'Mozilla/5.0 Chrome/130' }),
+      { browserExamKey: bek, requireHash: true, ownerPreview: false },
+    ).valid,
+    false,
+  );
+});
+
+test('parseUrlAssessmentCode, computeProctorLockState, BUILT_IN_GRADING_PRESETS, and IB save payload work accurately', () => {
+  assert.equal(parseUrlAssessmentCode('?code=tea2026&seb=1'), 'TEA2026');
+  assert.equal(parseUrlAssessmentCode('?join=myp_math1'), 'MYPMATH1');
+  assert.equal(parseUrlAssessmentCode(''), '');
+
+  assert.deepEqual(
+    computeProctorLockState({ focusLockEnabled: true, maxFocusWarnings: 3, focusLossCount: 0 }),
+    { locked: false, warningsRemaining: 3, severity: 'clear' },
+  );
+  assert.deepEqual(
+    computeProctorLockState({ focusLockEnabled: true, maxFocusWarnings: 3, focusLossCount: 2 }),
+    { locked: false, warningsRemaining: 1, severity: 'caution' },
+  );
+  assert.deepEqual(
+    computeProctorLockState({ focusLockEnabled: true, maxFocusWarnings: 3, focusLossCount: 3 }),
+    { locked: true, warningsRemaining: 0, severity: 'locked' },
+  );
+  assert.deepEqual(
+    computeProctorLockState({ focusLockEnabled: false, maxFocusWarnings: 2, focusLossCount: 5 }),
+    { locked: false, warningsRemaining: 0, severity: 'caution' },
+  );
+
+  assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_brutal_ib__'));
+
+  const payload = buildAssessmentSavePayload({
+    ownerId: 'teacher-ib',
+    practiceOnly: false,
+    form: {
+      title: 'IB DP HL Paper 2',
+      ib_programme: 'IB DP HL',
+      exam_stakes: 'Final Exam',
+      global_context: 'Globalization and sustainability',
+      school_profile: 'Oakridge International School',
+      seb_quit_password: 'exit-password-123',
+      focus_lock_enabled: true,
+      max_focus_warnings: 2,
+      block_clipboard: true,
+    },
+  });
+  assert.equal(payload.ib_programme, 'IB DP HL');
+  assert.equal(payload.exam_stakes, 'Final Exam');
+  assert.equal(payload.global_context, 'Globalization and sustainability');
+  assert.equal(payload.school_profile, 'Oakridge International School');
+  assert.equal(payload.seb_quit_password, 'exit-password-123');
+  assert.equal(payload.focus_lock_enabled, true);
+  assert.equal(payload.max_focus_warnings, 2);
+  assert.equal(payload.block_clipboard, true);
+});
+
+test('tokenizeMathText parses inline, display, paren, and bracket LaTeX while ignoring currency & escaped dollars', () => {
+  const inline = tokenizeMathText('Solve $x^2 + 3x = 10$ for $x$.');
+  assert.deepEqual(inline, [
+    { type: 'text', value: 'Solve ' },
+    { type: 'inline', value: 'x^2 + 3x = 10' },
+    { type: 'text', value: ' for ' },
+    { type: 'inline', value: 'x' },
+    { type: 'text', value: '.' },
+  ]);
+
+  const display = tokenizeMathText('Integral:\n$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$\nVerify.');
+  assert.equal(display.some((t) => t.type === 'display' && t.value.includes('\\frac{1}{3}')), true);
+
+  const parenBracket = tokenizeMathText('Vector \\(\\vec{v}\\) and \\[E = mc^2\\].');
+  assert.equal(parenBracket.some((t) => t.type === 'inline' && t.value === '\\vec{v}'), true);
+  assert.equal(parenBracket.some((t) => t.type === 'display' && t.value === 'E = mc^2'), true);
+
+  // Currency should NOT be misread as LaTeX math
+  const currency = tokenizeMathText('The tax rose from $50 to $60 per unit.');
+  assert.equal(currency.every((t) => t.type === 'text'), true);
+  assert.equal(hasMathNotation('Price is $120 and cost is $40.'), false);
+  assert.equal(hasMathNotation('Escaped \\$50 bill.'), false);
+  assert.equal(hasMathNotation('Compute $\\sqrt{144}$.'), true);
+  assert.ok(MATH_SNIPPETS.length >= 12);
+});
+
+test('multi-board curricula and 100% ultra-strict examiner presets cover IB, Cambridge, and CBSE', () => {
+  assert.deepEqual([...CURRICULUM_BOARDS], ['IB', 'Cambridge', 'CBSE', 'Universal']);
+  assert.ok(ULTRA_STRICT_EXAMINER_PROMPT.includes('MAXIMUM CHIEF-EXAMINER STRICTNESS'));
+  assert.ok(ULTRA_STRICT_EXAMINER_PROMPT.includes('Cambridge'));
+  assert.ok(ULTRA_STRICT_EXAMINER_PROMPT.includes('CBSE'));
+  assert.equal(BUILT_IN_GRADING_PRESETS.length, 6);
+  assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_ultra_strict__' && p.strictness === 'ultra_strict'));
+  assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_cambridge_strict__' && p.board === 'Cambridge'));
+  assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_cbse_strict__' && p.board === 'CBSE'));
+  assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_ib_langlit_strict__' && p.id));
+});
+
+test('redactPreviewForScheduledTest conceals questions, points, and instructions while scheduled lock is active', () => {
+  const futureStart = '2026-12-01T12:00:00Z';
+  const nowLocked = new Date('2026-12-01T11:58:23Z').getTime();
+  const locked = redactPreviewForScheduledTest(
+    {
+      title: 'MYP4_TEA1_I&S_2026',
+      question_count: 16,
+      total_marks: 80,
+      instructions: 'Secret prompt clues',
+      scheduled_start_at: futureStart,
+    },
+    nowLocked,
+  );
+  assert.equal(locked.is_scheduled_locked, true);
+  assert.equal(locked.questions_concealed, true);
+  assert.equal(locked.question_count, null);
+  assert.equal(locked.total_marks, null);
+  assert.equal(locked.instructions, '');
+  assert.equal(formatCountdownHms(locked.starts_in_seconds), '00:01:37');
+
+  const nowOpen = new Date('2026-12-01T12:00:05Z').getTime();
+  const unlocked = redactPreviewForScheduledTest(
+    {
+      title: 'MYP4_TEA1_I&S_2026',
+      question_count: 16,
+      total_marks: 80,
+      instructions: 'Show all working.',
+      scheduled_start_at: futureStart,
+    },
+    nowOpen,
+  );
+  assert.equal(unlocked.is_scheduled_locked, false);
+  assert.equal(unlocked.questions_concealed, false);
+  assert.equal(unlocked.question_count, 16);
+  assert.equal(unlocked.total_marks, 80);
+});
+
+test('extractPaperSections groups items into clickable section tabs and computes connectivity & weighted scores', () => {
+  const sections = extractPaperSections([
+    { id: 's1', question_type: 'section', label: 'Section A', prompt: 'Core Algebra' },
+    { id: 'q1', question_type: 'calculation_sci', label: '1', marks: 4 },
+    { id: 's2', question_type: 'section', label: 'Section B', prompt: 'GeoGebra Modelling' },
+    { id: 'q2', question_type: 'geogebra_graph', label: '2', marks: 8 },
+    { id: 'q3', question_type: 'multimedia_response', label: '3', marks: 6 },
+  ]);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].gradableCount, 1);
+  assert.equal(sections[1].firstIndex, 2);
+  assert.equal(sections[1].gradableCount, 2);
+
+  assert.equal(computeExamConnectivityState({ online: false, saving: false, dirtyCount: 2 }).label, 'Offline');
+  assert.equal(computeExamConnectivityState({ online: true, saving: true, dirtyCount: 1 }).label, 'Syncing');
+  assert.equal(computeExamConnectivityState({ online: true, saving: false, dirtyCount: 1 }).label, 'Syncing');
+  assert.equal(computeExamConnectivityState({ online: true, saving: false, dirtyCount: 0 }).label, 'Online');
+
+  const weighted = computeWeightedPaperScore({ awarded: 40, max: 50, weightPercent: 25 });
+  assert.equal(weighted.rawPercent, 80);
+  assert.equal(weighted.weightedContribution, 20);
+
+  assert.equal(isIbLangLitContext('English Language & Literature Paper 1', 'IB DP HL'), true);
+  assert.equal(isIbLangLitContext('Physics SL', 'IB DP SL'), false);
+});
+
+test('createDebouncedTask coalesces rapid calls and supports immediate flush', async () => {
+  let runs = 0;
+  const task = createDebouncedTask(() => {
+    runs += 1;
+  }, 40);
+  task.schedule();
+  task.schedule();
+  assert.equal(task.isPending(), true);
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(runs, 1);
+  task.schedule();
+  await task.flush();
+  assert.equal(runs, 2);
+  assert.equal(task.isPending(), false);
+});
+
+test('evaluateSciExpression safely evaluates arithmetic, powers, roots, constants, and trig without eval()', () => {
+  assert.equal(evaluateSciExpression('2 + 3 * 4^2'), 50);
+  assert.ok(Math.abs(evaluateSciExpression('sin(30)', 0, true) - 0.5) < 1e-9);
+  assert.ok(Math.abs(evaluateSciExpression('cos(pi)', 0, false) + 1) < 1e-9);
+  assert.equal(evaluateSciExpression('sqrt(144) + log(100)'), 14);
+  assert.equal(evaluateSciExpression('Ans * 2', 21), 42);
+  assert.throws(() => evaluateSciExpression('1 / 0'));
+});
+
+test('composeMixedAccessCode & parseMixedAccessCode handle forward, reversed, and plain codes', () => {
+  assert.equal(composeMixedAccessCode('tea2026', 's4829a'), 'TEA2026-S4829A');
+  assert.deepEqual(parseMixedAccessCode('tea2026-s4829a'), {
+    paperCode: 'TEA2026',
+    studentCode: 'S4829A',
+    isMixed: true,
+  });
+  assert.deepEqual(parseMixedAccessCode('S4829A_TEA2026'), {
+    paperCode: 'TEA2026',
+    studentCode: 'S4829A',
+    isMixed: true,
+  });
+  assert.deepEqual(parseMixedAccessCode('TEA2026'), {
+    paperCode: 'TEA2026',
+    studentCode: '',
+    isMixed: false,
+  });
+});
+
+test('buildRecentProgressPoints computes chronological percentages and never leaks unpublished teacher grades', () => {
+  const pts = buildRecentProgressPoints([
+    {
+      id: 'att-hidden',
+      status: 'submitted',
+      submitted_at: '2026-05-01T10:00:00Z',
+      earned_marks: 18,
+      total_marks: 20,
+      result_visibility_override: 'inherit',
+      assessment: { title: 'Unpublished Exam', code: 'HID1', results_published: false, practice_only: false },
+    },
+    {
+      id: 'att-override-hidden',
+      status: 'submitted',
+      submitted_at: '2026-05-02T10:00:00Z',
+      earned_marks: 19,
+      total_marks: 20,
+      result_visibility_override: 'hidden',
+      assessment: { title: 'Explicitly Hidden', code: 'HID2', results_published: true, practice_only: false },
+    },
+    {
+      id: 'att-pub-2',
+      status: 'submitted',
+      submitted_at: '2026-05-05T10:00:00Z',
+      earned_marks: 17,
+      total_marks: 20,
+      result_visibility_override: 'inherit',
+      assessment: { title: 'Later Paper', code: 'PUB2', results_published: true, practice_only: false },
+    },
+    {
+      id: 'att-pub-1',
+      status: 'submitted',
+      submitted_at: '2026-05-03T10:00:00Z',
+      earned_marks: 12,
+      total_marks: 20,
+      result_visibility_override: 'published',
+      assessment: { title: 'Earlier Paper', code: 'PUB1', results_published: false, practice_only: false },
+    },
+    {
+      id: 'att-practice',
+      status: 'submitted',
+      submitted_at: '2026-05-06T10:00:00Z',
+      earned_marks: 8,
+      total_marks: 10,
+      assessment: { title: 'Practice Quiz', code: 'PR1', results_published: false, practice_only: true },
+    },
+  ]);
+
+  assert.equal(pts.length, 3);
+  assert.deepEqual(
+    pts.map((p) => p.code),
+    ['PUB1', 'PUB2', 'PR1'],
+  );
+  assert.deepEqual(
+    pts.map((p) => p.percent),
+    [60, 85, 80],
+  );
+});
+
+test('shouldShowStrictTimeUpScreen & computeAdaptiveDebateState enforce strict time-up and rigor progression', () => {
+  assert.equal(shouldShowStrictTimeUpScreen({ seconds: 0, submitted: false, autoSubmit: false }), true);
+  assert.equal(shouldShowStrictTimeUpScreen({ seconds: 1, submitted: false, autoSubmit: false }), false);
+  assert.equal(shouldShowStrictTimeUpScreen({ seconds: 0, submitted: true, autoSubmit: false }), false);
+  assert.equal(shouldShowStrictTimeUpScreen({ seconds: 0, submitted: false, autoSubmit: true }), false);
+
+  assert.equal(computeAdaptiveDebateState([]).rigor, 'balanced');
+  assert.equal(computeAdaptiveDebateState([{ claim: 3, evidence: 4, rebuttal: 3 }]).rigor, 'accessible');
+  assert.equal(computeAdaptiveDebateState([{ claim: 9, evidence: 8, rebuttal: 8 }]).rigor, 'rigorous');
+});
+
+
+
+

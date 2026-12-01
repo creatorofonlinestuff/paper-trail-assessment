@@ -1,32 +1,70 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BookMarked,
   BookOpen,
   Brain,
+  Calculator,
   CheckCircle2,
   ClipboardList,
   Clock3,
   Copy,
+  Download,
   ExternalLink,
   FilePlus2,
+  FileText,
   Flag,
+  Heading2,
+  HelpCircle,
+  Hourglass,
   LayoutDashboard,
+  LineChart,
   Link2,
+  Lock,
   Maximize,
+  MessageSquare,
   Minimize,
   Plus,
+  Printer,
+  RefreshCw,
   Search,
+  Send,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
+  UserCheck,
   Users,
+  Video,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
-import { WorkspaceClient } from '../lib/cloudClient';
+import * as d3 from 'd3';
+import { ExamMessageRecord, WorkspaceClient } from '../lib/cloudClient';
 import { invokeLearningAI } from '../lib/geminiClient';
-import { USER_PALETTES, answerMatchesKey, answerText, safeLockdownUrl } from '../lib/paperUtils';
+import {
+  ReferenceFileItem,
+  TIMED_ALERT_THRESHOLDS,
+  USER_PALETTES,
+  answerMatchesKey,
+  answerText,
+  buildRecentProgressPoints,
+  computeAttemptLifecycleState,
+  computeExamConnectivityState,
+  computeProctorLockState,
+  extractPaperSections,
+  formatCountdownHms,
+  isGradableQuestion,
+  redactPreviewForScheduledTest,
+  safeLockdownUrl,
+  shouldShowStrictTimeUpScreen,
+} from '../lib/paperUtils';
+import { buildSebLaunchUrl } from '../lib/sebUtils';
 import {
   DISPLAY_DEFAULTS,
   activeAttemptKey,
@@ -44,6 +82,7 @@ import {
   Button,
   ConfirmDialog,
   Empty,
+  MicTranscribeButton,
   Notice,
   Shell,
   SpeechButton,
@@ -51,6 +90,10 @@ import {
   Toggle,
 } from './UI';
 import { Builder } from './Builder';
+import { GeoGebraPanel } from './GeoGebraPanel';
+import { GradingMatrix } from './GradingMatrix';
+import { MathText, MathToolbar } from './MathText';
+import { ScientificCalculator } from './ScientificCalculator';
 import { StudyLibrary } from './StudyLab';
 import { AccountSettings } from './AccountSettings';
 
@@ -79,7 +122,7 @@ export function StudentPortal({
   onChangePalette?: (paletteId: string) => void;
   onQuotaExceeded?: () => void;
 }) {
-  const allowedTabs = ['home', 'enter', 'attempts', 'study', 'account', ...(teacherMode ? [] : ['practice'])];
+  const allowedTabs = ['home', 'enter', 'attempts', 'peer', 'study', 'account', ...(teacherMode ? [] : ['practice'])];
   const [tab, setTab] = useState(() => {
     const saved = readLocalJson(activeTabKey(profile.id));
     return allowedTabs.includes(saved) ? saved : 'home';
@@ -107,7 +150,7 @@ export function StudentPortal({
       try {
         const data = await workspace.getAttemptStatus(storedAttemptId);
         if (!alive) return;
-        if (data?.status === 'in_progress' && new Date(data.ends_at).getTime() > Date.now()) {
+        if (data?.status === 'in_progress') {
           setActiveAttempt(data);
           setExamOpen(true);
           setTab('attempts');
@@ -169,6 +212,7 @@ export function StudentPortal({
     ['enter', 'Enter a code', FilePlus2],
     ['attempts', 'My attempts', ClipboardList],
     ['practice', 'Peer practice', Users],
+    ['peer', 'Peer review', UserCheck],
     ['study', 'Study lab', Brain],
     ['account', 'Account', Settings2],
   ];
@@ -213,6 +257,7 @@ export function StudentPortal({
                 workspace={workspace}
                 attempt={activeAttempt}
                 studentId={profile.id}
+                studentName={profile.display_name}
                 isActive={examOpen}
                 onSubmitted={() => {
                   setAttemptSubmitted(true);
@@ -237,6 +282,8 @@ export function StudentPortal({
                 <div className="student-kept-page" hidden={!['home', 'enter'].includes(tab)}>
                   <StudentHome
                     workspace={workspace}
+                    profileId={profile.id}
+                    studentName={profile.display_name}
                     onStart={openAttempt}
                     onResults={setResultsAttempt}
                     teacherMode={teacherMode}
@@ -251,6 +298,11 @@ export function StudentPortal({
                     workspace={workspace}
                     onResume={openAttempt}
                     onResults={setResultsAttempt}
+                    onOpenCode={(paperCode) => {
+                      setTab('home');
+                      setVisitedTabs((current) => new Set([...current, 'home']));
+                      window.dispatchEvent(new CustomEvent('papertrail:open-code', { detail: { code: paperCode } }));
+                    }}
                     refreshTrigger={attemptsVersion}
                   />
                 </div>
@@ -258,6 +310,11 @@ export function StudentPortal({
               {!teacherMode && visitedTabs.has('practice') && (
                 <div className="student-kept-page" hidden={tab !== 'practice'}>
                   <StudentPracticePage workspace={workspace} />
+                </div>
+              )}
+              {visitedTabs.has('peer') && (
+                <div className="student-kept-page" hidden={tab !== 'peer'}>
+                  <PeerGradingPage workspace={workspace} />
                 </div>
               )}
               {visitedTabs.has('study') && (
@@ -283,6 +340,9 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [builder, setBuilder] = useState<any>(null);
+  const [inspectPaper, setInspectPaper] = useState<any>(null);
+  const [inspectMatrix, setInspectMatrix] = useState<any>(null);
+  const [inspectBusy, setInspectBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -310,6 +370,20 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
     }
   };
 
+  const openSubmissions = async (paper: any) => {
+    setInspectPaper(paper);
+    setInspectBusy(true);
+    setNotice('');
+    try {
+      const data = await workspace.getPeerReviewMatrix(paper.id);
+      setInspectMatrix(data);
+    } catch (error) {
+      setNotice(messageOf(error));
+    } finally {
+      setInspectBusy(false);
+    }
+  };
+
   if (builder) {
     return (
       <Builder
@@ -320,11 +394,71 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
         criteria={[]}
         onCancel={() => setBuilder(null)}
         onSaved={async (info) => {
-          setBuilder(null);
-          await load();
-          setNotice(info?.schemaWarning || 'Practice paper saved. Share its code with a peer.');
+          if (info?.keepOpen) {
+            if (info.paper) {
+              setBuilder((prev: any) => ({ ...prev, ...info.paper, isNew: false }));
+            }
+            await load();
+          } else {
+            setBuilder(null);
+            await load();
+            setNotice(info?.schemaWarning || 'Practice paper saved. Share its code with a peer.');
+          }
         }}
       />
+    );
+  }
+
+  if (inspectPaper) {
+    return (
+      <div className="page-stack">
+        <div className="builder-head">
+          <button
+            type="button"
+            className="back-button"
+            onClick={() => {
+              setInspectPaper(null);
+              setInspectMatrix(null);
+            }}
+          >
+            <ArrowLeft size={17} /> Back to practice papers
+          </button>
+          <div>
+            <div className="eyebrow">CREATOR SUBMISSION CHECK</div>
+            <h1>{inspectPaper.title}</h1>
+          </div>
+        </div>
+        {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+        {inspectBusy ? (
+          <div className="loading-inline">
+            <span className="spinner" /> Loading classmate submissions…
+          </div>
+        ) : inspectMatrix && inspectMatrix.attempts?.length ? (
+          <section className="section-card">
+            <GradingMatrix
+              workspace={workspace}
+              assessment={inspectMatrix.assessment}
+              questions={inspectMatrix.questions || []}
+              criteria={inspectMatrix.criteria || []}
+              attempts={inspectMatrix.attempts || []}
+              responses={inspectMatrix.responses || []}
+              peerReviews={inspectMatrix.peer_reviews || []}
+              hideExport
+              hideRowControls
+              onSaveAttemptGrades={(attemptId, grades) =>
+                workspace.savePeerReviewGrades(inspectPaper.id, attemptId, grades)
+              }
+              onReload={() => openSubmissions(inspectPaper)}
+              onNotice={(text) => setNotice(text)}
+            />
+          </section>
+        ) : (
+          <Empty
+            title="No submitted attempts yet"
+            text="When classmates or peers submit attempts to your paper, you can check and auto-save feedback on every response here."
+          />
+        )}
+      </div>
     );
   }
 
@@ -334,7 +468,7 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
         <div>
           <div className="eyebrow">STUDENT LED LEARNING</div>
           <h1>Peer practice</h1>
-          <p>Build a practice paper, share its code, and help each other prepare.</p>
+          <p>Build a practice paper, share its code, and inspect or grade classmate submissions on papers you create.</p>
         </div>
         <Button onClick={() => setBuilder({ isNew: true })}>
           <Plus size={16} /> Create practice paper
@@ -342,7 +476,7 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
       </div>
       {notice && (
         <Notice
-          tone={notice.includes('saved') || notice.includes('paused') || notice.includes('opened') ? 'success' : 'error'}
+          tone={notice.includes('saved') || notice.includes('paused') || notice.includes('opened') || notice.includes('copied') ? 'success' : 'error'}
           onClose={() => setNotice('')}
         >
           {notice}
@@ -353,10 +487,10 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
           <Users size={18} />
         </div>
         <div>
-          <strong>Share the practice, keep answers private</strong>
+          <strong>You control peer permissions</strong>
           <p>
-            Peers can use your questions for unlimited practice. Their responses stay private; swap feedback only on work
-            each person chooses to share.
+            As a paper creator, you can inspect submissions to your own practice papers anytime, and optionally let
+            peers view or grade each other’s work cleanly.
           </p>
         </div>
       </section>
@@ -365,7 +499,7 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
           <div>
             <div className="eyebrow">A SIMPLE PEER REVIEW</div>
             <h2>Help each other improve</h2>
-            <p>Keep feedback specific, kind, and connected to one learning goal.</p>
+            <p>Keep feedback specific, warm, and connected to the question prompt.</p>
           </div>
         </div>
         <div className="feedback-steps">
@@ -391,17 +525,12 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
             </div>
           </article>
         </div>
-        <div className="feedback-stems">
-          <span>“Your explanation is clear where…”</span>
-          <span>“Could you show how…”</span>
-          <span>“One next step might be…”</span>
-        </div>
       </section>
       <section className="section-card peer-paper-list">
         <div className="section-heading">
           <div>
             <h2>Your practice papers</h2>
-            <p>Keep a set private as a draft, or open it and share the code.</p>
+            <p>Keep a set private as a draft, open it for peers, or check submitted responses.</p>
           </div>
           <Button variant="secondary" onClick={load}>
             Refresh
@@ -422,7 +551,8 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
                   <strong>{paper.title}</strong>
                   <span>
                     {paper.subject_label || 'Practice paper'} · {paper.question_count} questions · {paper.total_marks} marks
-                    · {paper.duration_minutes} minutes
+                    · {paper.submission_count ?? 0} submitted
+                    {paper.allow_peer_grading ? ' · Peer grading on' : paper.allow_peer_viewing ? ' · Peer viewing on' : ''}
                   </span>
                 </div>
                 <StatusLabel status={paper.status} />
@@ -445,6 +575,9 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
                     <Copy size={13} />
                   </button>
                 )}
+                <Button variant="secondary" onClick={() => openSubmissions(paper)}>
+                  <UserCheck size={14} /> Check submissions ({paper.submission_count ?? 0})
+                </Button>
                 <Button variant="secondary" onClick={() => setBuilder(paper)}>
                   Edit
                 </Button>
@@ -470,8 +603,285 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
   );
 }
 
+function PeerGradingPage({ workspace }: { workspace: WorkspaceClient }) {
+  const [papers, setPapers] = useState<any[]>([]);
+  const [selected, setSelected] = useState<any>(null);
+  const [matrix, setMatrix] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [matrixBusy, setMatrixBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await workspace.listPeerReviewAssessments();
+      setPapers(list || []);
+    } catch (error) {
+      setNotice(messageOf(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [workspace]);
+
+  useEffect(() => {
+    loadList();
+  }, [loadList]);
+
+  const openPaper = async (paper: any) => {
+    setSelected(paper);
+    setMatrixBusy(true);
+    setNotice('');
+    try {
+      const data = await workspace.getPeerReviewMatrix(paper.id);
+      setMatrix(data);
+    } catch (error) {
+      setNotice(messageOf(error));
+    } finally {
+      setMatrixBusy(false);
+    }
+  };
+
+  if (selected) {
+    const canGrade = Boolean(matrix?.assessment?.is_creator || matrix?.assessment?.allow_peer_grading);
+    return (
+      <div className="page-stack">
+        <div className="builder-head">
+          <button
+            type="button"
+            className="back-button"
+            onClick={() => {
+              setSelected(null);
+              setMatrix(null);
+            }}
+          >
+            <ArrowLeft size={17} /> All peer review papers
+          </button>
+          <div>
+            <div className="eyebrow">
+              {selected.is_creator ? 'CREATOR INSPECTION' : canGrade ? 'TEACHER-ENABLED PEER GRADING' : 'PEER VIEWING'}
+            </div>
+            <h1>{selected.title}</h1>
+          </div>
+        </div>
+        {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+        {matrixBusy ? (
+          <div className="loading-inline">
+            <span className="spinner" /> Loading scripts…
+          </div>
+        ) : matrix && matrix.attempts?.length ? (
+          <section className="section-card">
+            <GradingMatrix
+              workspace={workspace}
+              assessment={matrix.assessment}
+              questions={matrix.questions || []}
+              criteria={matrix.criteria || []}
+              attempts={matrix.attempts || []}
+              responses={matrix.responses || []}
+              peerReviews={matrix.peer_reviews || []}
+              readOnly={!canGrade}
+              hideExport
+              hideRowControls
+              onSaveAttemptGrades={(attemptId, grades) =>
+                workspace.savePeerReviewGrades(selected.id, attemptId, grades)
+              }
+              onReload={() => openPaper(selected)}
+              onNotice={(text) => setNotice(text)}
+            />
+          </section>
+        ) : (
+          <Empty
+            title="No peer scripts to review yet"
+            text="Submitted scripts from other examinees will appear here once peers submit."
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="page-stack">
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">PEER VIEWING &amp; TEACHER-ENABLED GRADING</div>
+          <h1>Peer review</h1>
+          <p>Check submissions to papers you created, or grade classmates’ responses when enabled by your teacher.</p>
+        </div>
+        <Button variant="secondary" onClick={loadList}>
+          Refresh
+        </Button>
+      </div>
+      {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+      <section className="section-card">
+        {loading ? (
+          <div className="loading-inline">
+            <span className="spinner" /> Checking available peer review papers…
+          </div>
+        ) : papers.length ? (
+          <div className="submission-list">
+            {papers.map((paper) => (
+              <div className="submission-row" key={paper.id}>
+                <div className="paper-mark">
+                  <UserCheck size={16} />
+                </div>
+                <div className="submission-copy">
+                  <strong>{paper.title}</strong>
+                  <span>
+                    {paper.is_creator
+                      ? 'Your paper (Creator inspection)'
+                      : paper.allow_peer_grading
+                        ? 'Teacher-enabled peer grading'
+                        : 'Peer viewing enabled'}{' '}
+                    · {paper.question_count} questions · {paper.submission_count ?? 0} scripts
+                  </span>
+                </div>
+                <Button variant="secondary" onClick={() => openPaper(paper)}>
+                  {paper.is_creator || paper.allow_peer_grading ? 'Check & grade' : 'View scripts'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Empty
+            title="No peer review papers yet"
+            text="Create a practice paper or ask your teacher to enable peer grading on an assessment."
+          />
+        )}
+      </section>
+    </div>
+  );
+}
+
+function RecentProgressCard({ attempts }: { attempts: any[] }) {
+  const points = buildRecentProgressPoints(attempts, 10);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    if (!svgRef.current) return;
+    const svg = d3.select(svgRef.current);
+    svg.selectAll('*').remove();
+
+    if (!points.length) return;
+
+    const width = 480;
+    const height = 180;
+    const margin = { top: 20, right: 20, bottom: 35, left: 40 };
+    const innerWidth = width - margin.left - margin.right;
+    const innerHeight = height - margin.top - margin.bottom;
+
+    const g = svg
+      .attr('viewBox', `0 0 ${width} ${height}`)
+      .append('g')
+      .attr('transform', `translate(${margin.left},${margin.top})`);
+
+    const x = d3
+      .scaleBand()
+      .domain(points.map((p, i) => `${p.shortTitle}-${i}`))
+      .range([0, innerWidth])
+      .padding(0.3);
+
+    const y = d3.scaleLinear().domain([0, 100]).range([innerHeight, 0]);
+
+    g.append('g')
+      .selectAll('line')
+      .data([0, 25, 50, 75, 100])
+      .enter()
+      .append('line')
+      .attr('x1', 0)
+      .attr('x2', innerWidth)
+      .attr('y1', (d) => y(d))
+      .attr('y2', (d) => y(d))
+      .attr('stroke', 'var(--line)')
+      .attr('stroke-dasharray', '3,3')
+      .attr('opacity', 0.6);
+
+    g.append('g')
+      .selectAll('text')
+      .data([0, 50, 100])
+      .enter()
+      .append('text')
+      .attr('x', -8)
+      .attr('y', (d) => y(d) + 4)
+      .attr('fill', 'var(--muted)')
+      .attr('font-size', '10px')
+      .text((d) => `${d}%`);
+
+    g.selectAll('.progress-bar')
+      .data(points)
+      .enter()
+      .append('rect')
+      .attr('class', 'progress-bar')
+      .attr('x', (d, i) => x(`${d.shortTitle}-${i}`) || 0)
+      .attr('width', x.bandwidth())
+      .attr('y', innerHeight)
+      .attr('height', 0)
+      .attr('fill', 'var(--action)')
+      .attr('rx', 4)
+      .transition()
+      .duration(600)
+      .attr('y', (d) => y(d.percent))
+      .attr('height', (d) => innerHeight - y(d.percent));
+
+    g.selectAll('.progress-label')
+      .data(points)
+      .enter()
+      .append('text')
+      .attr('x', (d, i) => (x(`${d.shortTitle}-${i}`) || 0) + x.bandwidth() / 2)
+      .attr('y', (d) => y(d.percent) - 5)
+      .attr('fill', 'var(--ink)')
+      .attr('font-size', '10px')
+      .attr('font-weight', '700')
+      .attr('text-anchor', 'middle')
+      .text((d) => `${d.percent}%`);
+
+    g.append('g')
+      .attr('transform', `translate(0,${innerHeight})`)
+      .selectAll('text')
+      .data(points)
+      .enter()
+      .append('text')
+      .attr('x', (d, i) => (x(`${d.shortTitle}-${i}`) || 0) + x.bandwidth() / 2)
+      .attr('y', 20)
+      .attr('fill', 'var(--muted)')
+      .attr('font-size', '9px')
+      .attr('text-anchor', 'middle')
+      .text((d) => d.dateLabel);
+  }, [points]);
+
+  if (!points.length) {
+    return (
+      <section className="section-card recent-progress-card" style={{ marginTop: 24 }}>
+        <div className="section-heading">
+          <div>
+            <div className="eyebrow">PERFORMANCE ANALYTICS</div>
+            <h2>Recent progress</h2>
+            <p>Complete assessments and receive published grades to track your score trajectory over time.</p>
+          </div>
+        </div>
+        <Empty title="No completed assessments yet" text="Your progress chart will appear here once your teacher publishes your grades on completed papers." />
+      </section>
+    );
+  }
+
+  return (
+    <section className="section-card recent-progress-card" style={{ marginTop: 24 }}>
+      <div className="section-heading">
+        <div>
+          <div className="eyebrow">PERFORMANCE ANALYTICS</div>
+          <h2>Recent progress (% marks earned)</h2>
+          <p>Visualizing your score percentages across recently completed and published assessments.</p>
+        </div>
+      </div>
+      <div className="recent-progress-chart-wrap" style={{ width: '100%', overflowX: 'auto' }}>
+        <svg ref={svgRef} style={{ width: '100%', maxWidth: '520px', height: '180px', display: 'block', margin: '0 auto' }} />
+      </div>
+    </section>
+  );
+}
+
 function StudentHome({
   workspace,
+  profileId,
+  studentName = 'Student',
   onStart,
   onResults,
   teacherMode = false,
@@ -479,6 +889,8 @@ function StudentHome({
   refreshTrigger = 0,
 }: {
   workspace: WorkspaceClient;
+  profileId: string;
+  studentName?: string;
   onStart: (attempt: any) => void;
   onResults: (attempt: any) => void;
   teacherMode?: boolean;
@@ -486,14 +898,19 @@ function StudentHome({
   refreshTrigger?: number;
 }) {
   const [code, setCode] = useState(initialAssessment?.code || '');
-  const [preview, setPreview] = useState<any>(initialAssessment || null);
+  const [preview, setPreview] = useState<any>(initialAssessment?.title ? initialAssessment : null);
   const [notice, setNotice] = useState('');
+  const [sebBlockedInfo, setSebBlockedInfo] = useState<{ code: string; sebConfigUrl: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sebLaunching, setSebLaunching] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [attempts, setAttempts] = useState<any[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const unlockRefreshedRef = useRef<string>('');
 
   const loadAttempts = useCallback(async () => {
     try {
-      const list = await workspace.listStudentAttempts(5);
+      const list = await workspace.listStudentAttempts(15);
       setAttempts(list || []);
     } catch {}
   }, [workspace]);
@@ -502,14 +919,90 @@ function StudentHome({
     loadAttempts();
   }, [loadAttempts, refreshTrigger]);
 
+  const openCodeLobby = useCallback(
+    async (rawCode: string) => {
+      const incomingCode = String(rawCode || '').trim().toUpperCase();
+      if (!incomingCode) return;
+      setCode(incomingCode);
+      setBusy(true);
+      setNotice('');
+      setSebBlockedInfo(null);
+      setRulesOpen(false);
+      try {
+        const data = await workspace.lookupAssessment(incomingCode);
+        setPreview(data);
+        workspace.joinAttempt(incomingCode).then(() => loadAttempts()).catch(() => {});
+      } catch (error) {
+        setNotice(messageOf(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [workspace, loadAttempts],
+  );
+
+  useEffect(() => {
+    const onOpenCode = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail?.code) openCodeLobby(detail.code);
+    };
+    window.addEventListener('papertrail:open-code', onOpenCode);
+    return () => window.removeEventListener('papertrail:open-code', onOpenCode);
+  }, [openCodeLobby]);
+
+  useEffect(() => {
+    if (!initialAssessment?.code) return;
+    const incomingCode = String(initialAssessment.code).trim().toUpperCase();
+    setCode(incomingCode);
+    if (!initialAssessment.title) {
+      openCodeLobby(incomingCode);
+    } else {
+      setPreview(initialAssessment);
+      workspace.joinAttempt(incomingCode).then(() => loadAttempts()).catch(() => {});
+    }
+  }, [initialAssessment, workspace, openCodeLobby, loadAttempts]);
+
+  const hasScheduledTimer = Boolean(
+    preview?.scheduled_start_at ||
+      attempts.some((a) => a.assessment?.scheduled_start_at && new Date(a.assessment.scheduled_start_at).getTime() > nowMs),
+  );
+
+  useEffect(() => {
+    if (!hasScheduledTimer) return;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasScheduledTimer]);
+
+  const displayPreview = preview ? redactPreviewForScheduledTest(preview, nowMs) : null;
+  const activeCode = (displayPreview?.code || code || '').trim().toUpperCase();
+
+  useEffect(() => {
+    if (!preview?.scheduled_start_at || !activeCode) return;
+    const locked = new Date(preview.scheduled_start_at).getTime() > nowMs;
+    if (!locked && preview.questions_concealed && unlockRefreshedRef.current !== activeCode) {
+      unlockRefreshedRef.current = activeCode;
+      workspace
+        .lookupAssessment(activeCode)
+        .then((fresh) => {
+          setPreview(fresh);
+          loadAttempts();
+        })
+        .catch(() => {});
+    }
+  }, [preview, nowMs, activeCode, workspace, loadAttempts]);
+
   const lookup = async (event: React.FormEvent) => {
     event.preventDefault();
+    unlockRefreshedRef.current = '';
     setBusy(true);
     setNotice('');
+    setSebBlockedInfo(null);
     setPreview(null);
+    setRulesOpen(false);
     try {
       const data = await workspace.lookupAssessment(code);
       setPreview(data);
+      workspace.joinAttempt(code).then(() => loadAttempts()).catch(() => {});
     } catch (error) {
       setNotice(messageOf(error));
     } finally {
@@ -517,19 +1010,58 @@ function StudentHome({
     }
   };
 
-  const start = async () => {
+  const start = async (ownerPreview = false) => {
     setBusy(true);
     setNotice('');
+    setSebBlockedInfo(null);
     try {
-      const data = await workspace.startAttempt(code);
-      onStart(data);
+      const data = await workspace.startAttempt(activeCode || code, ownerPreview);
+      onStart({ ...data, ownerPreview });
       loadAttempts();
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.status === 403 || error?.sebConfigUrl || String(error?.code || '').includes('SEB')) {
+        const cleanCode = activeCode || (code || '').trim().toUpperCase();
+        setSebBlockedInfo({
+          code: cleanCode,
+          sebConfigUrl: error?.sebConfigUrl || `/api/seb/config/${encodeURIComponent(cleanCode)}`,
+        });
+      }
       setNotice(messageOf(error));
     } finally {
       setBusy(false);
     }
   };
+
+  const launchInSeb = async () => {
+    if (!activeCode) return;
+    const insideSebBrowser =
+      typeof navigator !== 'undefined' &&
+      (/SEB/i.test(navigator.userAgent) || window.location.search.includes('seb_token='));
+    if (workspace.isDemo || insideSebBrowser) {
+      await start(false);
+      return;
+    }
+    setSebLaunching(true);
+    setNotice('');
+    try {
+      const sebPath = await workspace.createSebLaunchUrl(activeCode);
+      const fullConfigUrl = `${window.location.origin}${sebPath}`;
+      setSebBlockedInfo({ code: activeCode, sebConfigUrl: sebPath });
+      window.location.href = buildSebLaunchUrl(fullConfigUrl);
+    } catch (error) {
+      setNotice(messageOf(error));
+    } finally {
+      setSebLaunching(false);
+    }
+  };
+
+  const sebConfigPath = activeCode ? `/api/seb/config/${encodeURIComponent(activeCode)}` : '';
+  const isVerifiedOwner = teacherMode && (!displayPreview?.owner_uid || displayPreview?.owner_uid === profileId);
+
+  const scheduledOrJoinedAttempts = attempts.filter(
+    (a) => a.status === 'joined' || a.status === 'in_progress',
+  );
+  const completedAttempts = attempts.filter((a) => a.status === 'submitted');
 
   return (
     <div className="page-stack">
@@ -540,90 +1072,250 @@ function StudentHome({
           <p>
             {teacherMode
               ? 'Choose one of your open papers or use a code shared by a peer.'
-              : 'Continue a paper, join an assessment, or open Study Lab.'}
+              : 'Open a joined assessment, watch scheduled countdowns, enter a code, or visit Study Lab.'}
           </p>
         </div>
       </div>
       <div className="student-home-grid">
         <section className={'section-card code-entry-card ' + (teacherMode ? 'practice-entry-card' : '')}>
-          <div className="code-entry-icon">
-            <FilePlus2 size={20} />
-          </div>
-          <div className="eyebrow">{teacherMode ? 'PRACTISE A PAPER' : 'JOIN AN ASSESSMENT'}</div>
-          <h2>{teacherMode ? 'Use a paper code' : 'Have a code?'}</h2>
-          <p>
-            {teacherMode
-              ? 'Choose Practice on one of your open papers, or enter a peer’s code here.'
-              : 'Ask your teacher for the code to the paper you need to practise (try TEA2026 in demo mode).'}
-          </p>
-          <form className="code-form" onSubmit={lookup}>
-            <input
-              className="code-input"
-              maxLength={12}
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value.toUpperCase());
-                setPreview(null);
-              }}
-              placeholder="ENTER CODE"
-              aria-label="Assessment code"
-            />
-            <Button disabled={busy || !code.trim()}>
-              {busy ? 'Checking…' : 'Continue'} <ArrowRight size={16} />
-            </Button>
-          </form>
-          {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
-          {preview && (
-            <div className="assessment-preview">
-              <div className="preview-top">
-                <div>
-                  <div className="eyebrow">{teacherMode ? 'STUDENT VIEW' : 'ASSESSMENT DETAILS'}</div>
-                  <h3>{preview.title}</h3>
+          {!displayPreview ? (
+            <>
+              <div className="code-entry-icon">
+                <FilePlus2 size={20} />
+              </div>
+              <div className="eyebrow">{teacherMode ? 'PRACTISE A PAPER' : 'JOIN AN ASSESSMENT'}</div>
+              <h2>{teacherMode ? 'Use a paper code' : 'Have a code?'}</h2>
+              <p>
+                {teacherMode
+                  ? 'Choose Practice on one of your open papers, or enter a peer’s code here.'
+                  : 'Enter your assessment code once (try TEA2026 in demo mode) to add it to your tests and view live timing.'}
+              </p>
+              <form className="code-form" onSubmit={lookup}>
+                <input
+                  className="code-input"
+                  maxLength={12}
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value.toUpperCase());
+                    setPreview(null);
+                    setSebBlockedInfo(null);
+                  }}
+                  placeholder="ENTER CODE"
+                  aria-label="Assessment code"
+                />
+                <Button disabled={busy || !code.trim()}>
+                  {busy ? 'Checking…' : 'Continue'} <ArrowRight size={16} />
+                </Button>
+              </form>
+              {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+            </>
+          ) : (
+            <div className="test-joined-lobby" data-testid="test-joined-lobby">
+              <div className="test-joined-hourglass" aria-hidden="true">
+                <Hourglass size={22} />
+              </div>
+              <h2>Test joined</h2>
+              <p className="test-joined-subtitle">
+                {displayPreview.delivery_mode === 'seb'
+                  ? "This is a lockdown test. To open the test please click Start in SEB when you're ready."
+                  : displayPreview.is_scheduled_locked
+                    ? 'This scheduled assessment is locked until the start time reaches 00:00:00.'
+                    : "Your assessment is ready. Click Begin assessment when you're ready."}
+              </p>
+
+              <div className="test-joined-card">
+                <span className="test-joined-eyebrow">ASSESSMENT DETAILS</span>
+                <h3 className="test-joined-title">{displayPreview.title}</h3>
+                <div className="test-joined-submeta">
+                  {[
+                    displayPreview.code,
+                    displayPreview.ib_programme || 'Assessment',
+                    displayPreview.exam_stakes,
+                    Number(displayPreview.weight_percent ?? 100) !== 100
+                      ? `Term weight ${displayPreview.weight_percent}%`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </div>
-                <CheckCircle2 size={19} />
+
+                <dl className="test-joined-table">
+                  <div>
+                    <dt>Name</dt>
+                    <dd>{studentName || 'Student'}</dd>
+                  </div>
+                  <div>
+                    <dt>Subject</dt>
+                    <dd>{displayPreview.subject || displayPreview.subject_name || 'General'}</dd>
+                  </div>
+                  <div>
+                    <dt>Grade</dt>
+                    <dd>{displayPreview.grade || displayPreview.ib_programme || 'Standard'}</dd>
+                  </div>
+                  <div>
+                    <dt>Duration</dt>
+                    <dd>{displayPreview.duration_minutes}m</dd>
+                  </div>
+                  {displayPreview.scheduled_start_at && (
+                    <div>
+                      <dt>Time</dt>
+                      <dd>
+                        {displayPreview.is_scheduled_locked ? (
+                          <span className="test-joined-countdown" data-testid="scheduled-countdown">
+                            Starts in {formatCountdownHms(displayPreview.starts_in_seconds)}
+                          </span>
+                        ) : (
+                          <span className="test-joined-countdown open">Open now</span>
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt>Questions</dt>
+                    <dd>
+                      {displayPreview.questions_concealed ? (
+                        <span className="muted">Hidden until start</span>
+                      ) : (
+                        `${displayPreview.question_count ?? 0} Qs`
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Points</dt>
+                    <dd>
+                      {displayPreview.questions_concealed ? (
+                        <span className="muted">Hidden until start</span>
+                      ) : (
+                        `${displayPreview.total_marks ?? 0} pts`
+                      )}
+                    </dd>
+                  </div>
+                </dl>
+
+                {!displayPreview.questions_concealed && displayPreview.instructions && (
+                  <div className="test-joined-instructions">
+                    <strong>Instructions</strong>
+                    <p>{displayPreview.instructions}</p>
+                  </div>
+                )}
               </div>
-              <div className="preview-meta">
-                <span>{preview.subject || preview.subject_name || 'Subject not set'}</span>
-                <span>{preview.grade || 'Practice paper'}</span>
-                <span>{preview.question_count} questions</span>
-                <span>{preview.total_marks} marks</span>
-                <span>
-                  <Clock3 size={14} /> {preview.duration_minutes} min
-                </span>
-              </div>
-              {preview.topic && <p className="preview-topic">{preview.topic}</p>}
-              {preview.delivery_mode === 'external' && safeLockdownUrl(preview.lockdown_url || '') && (
-                <a
-                  className="lockdown-launch-link"
-                  href={safeLockdownUrl(preview.lockdown_url)}
-                  target="_blank"
-                  rel="noreferrer"
+
+              {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+
+              {sebBlockedInfo && (
+                <div className="seb-recovery-card">
+                  <div className="eyebrow">
+                    <ShieldAlert size={13} /> SAFE EXAM BROWSER LAUNCH
+                  </div>
+                  <p>
+                    Launching Safe Exam Browser with auto-login token. If SEB did not open automatically, download the
+                    exam .seb file below and open it.
+                  </p>
+                  <div className="seb-actions">
+                    <a
+                      className="button primary"
+                      href={buildSebLaunchUrl(`${window.location.origin}${sebBlockedInfo.sebConfigUrl}`)}
+                    >
+                      <ShieldCheck size={14} /> Open in SEB
+                    </a>
+                    <a
+                      className="button secondary"
+                      href={sebBlockedInfo.sebConfigUrl}
+                      download={`${sebBlockedInfo.code}.seb`}
+                    >
+                      <Download size={14} /> Download .seb file
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              <div className="test-joined-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setPreview(null);
+                    setSebBlockedInfo(null);
+                    setNotice('');
+                    setRulesOpen(false);
+                  }}
                 >
-                  <ExternalLink size={15} /> Open in lockdown app
-                </a>
-              )}
-              {preview.delivery_mode === 'focus' && (
-                <div className="focus-mode-note">
-                  <Maximize size={15} /> Focused browser mode is enabled for this paper.
-                </div>
-              )}
-              {(!preview.delivery_mode || preview.delivery_mode === 'browser') && (
-                <div className="focus-mode-note">
-                  <BookOpen size={15} /> Browser mode
-                </div>
-              )}
-              <div className="instructions-block">
-                <strong>Instructions</strong>
-                <p>{preview.instructions || 'Follow the directions on each question. Your work saves as you go.'}</p>
+                  <ArrowLeft size={14} /> Back to Home
+                </Button>
+                {displayPreview.delivery_mode === 'seb' && !workspace.isDemo ? (
+                  <Button
+                    type="button"
+                    disabled={busy || sebLaunching || displayPreview.is_scheduled_locked}
+                    onClick={launchInSeb}
+                  >
+                    {displayPreview.is_scheduled_locked
+                      ? 'Locked until start'
+                      : sebLaunching
+                        ? 'Preparing SEB…'
+                        : 'Start in SEB'}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    disabled={busy || displayPreview.is_scheduled_locked}
+                    onClick={() => start(false)}
+                  >
+                    {displayPreview.is_scheduled_locked ? 'Locked until start' : 'Begin assessment'}{' '}
+                    <ArrowRight size={15} />
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  className={'test-joined-help-btn ' + (rulesOpen ? 'active' : '')}
+                  aria-label="Exam integrity rules and options"
+                  aria-expanded={rulesOpen}
+                  onClick={() => setRulesOpen((open) => !open)}
+                >
+                  <HelpCircle size={17} />
+                </button>
               </div>
-              {teacherMode && initialAssessment?.id === preview.id && (
-                <div className="self-practice-note">
-                  Your attempt will appear in Submissions when you return to the teacher workspace.
+
+              {isVerifiedOwner && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="full-width"
+                  style={{ marginTop: 8 }}
+                  onClick={() => start(true)}
+                  disabled={busy}
+                >
+                  <ShieldCheck size={15} /> Owner Chrome Preview (Test as Paper Author)
+                </Button>
+              )}
+
+              {rulesOpen && (
+                <div className="honor-briefing-box" style={{ textAlign: 'left', marginTop: 10 }}>
+                  <strong>Exam Window &amp; Integrity Rules</strong>
+                  <span>
+                    {displayPreview.focus_lock_enabled !== false
+                      ? `Leaving the exam window is recorded and locks after ${displayPreview.max_focus_warnings ?? 3} exits until unlocked by your teacher.`
+                      : 'Focus telemetry is monitored during your session.'}{' '}
+                    {displayPreview.block_clipboard !== false ? 'Copy/paste and developer shortcuts are disabled.' : ''}
+                  </span>
+                  {displayPreview.delivery_mode === 'seb' && !workspace.isDemo && sebConfigPath && (
+                    <div className="seb-actions" style={{ marginTop: 6 }}>
+                      <a className="button secondary small" href={sebConfigPath} download={`${activeCode || 'exam'}.seb`}>
+                        <Download size={13} /> Download .seb config
+                      </a>
+                    </div>
+                  )}
+                  {displayPreview.delivery_mode === 'external' && safeLockdownUrl(displayPreview.lockdown_url || '') && (
+                    <a
+                      className="lockdown-launch-link"
+                      href={safeLockdownUrl(displayPreview.lockdown_url)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink size={14} /> Open in lockdown app
+                    </a>
+                  )}
                 </div>
               )}
-              <Button className="full-width" onClick={start} disabled={busy}>
-                Begin assessment <ArrowRight size={16} />
-              </Button>
             </div>
           )}
         </section>
@@ -639,10 +1331,10 @@ function StudentHome({
           </p>
           <div className="privacy-steps">
             <span>
-              <i>1</i> Attempt the paper
+              <i>1</i> Join once &amp; review timing
             </span>
             <span>
-              <i>2</i> Submit when finished
+              <i>2</i> Attempt with auto-save
             </span>
             <span>
               <i>3</i> {teacherMode ? 'Return and grade' : 'Check results when published'}
@@ -650,16 +1342,68 @@ function StudentHome({
           </div>
         </section>
       </div>
-      {attempts.length > 0 && (
-        <section className="section-card recent-attempts">
+
+      {scheduledOrJoinedAttempts.length > 0 && (
+        <section className="section-card recent-attempts" data-testid="student-joined-tests">
           <div className="section-heading">
             <div>
-              <h2>Recent attempts</h2>
-              <p>Pick up an active paper or check a published result.</p>
+              <h2>Your Tests &amp; Scheduled Assessments</h2>
+              <p>Tests you have joined appear here naturally — click Open Lobby to watch countdowns or launch.</p>
             </div>
           </div>
           <div className="submission-list">
-            {attempts.map((attempt) => {
+            {scheduledOrJoinedAttempts.map((attempt) => {
+              const paper = attempt.assessment || {};
+              const startAtMs = paper.scheduled_start_at ? new Date(paper.scheduled_start_at).getTime() : NaN;
+              const isFutureScheduled = Number.isFinite(startAtMs) && startAtMs > nowMs;
+              const secsToStart = isFutureScheduled ? Math.ceil((startAtMs - nowMs) / 1000) : 0;
+              const lifecycle = computeAttemptLifecycleState(attempt, nowMs);
+              return (
+                <div className="submission-row" key={attempt.id}>
+                  <div className="paper-mark">
+                    <BookOpen size={16} />
+                  </div>
+                  <div className="submission-copy">
+                    <strong>{paper.title || 'Assessment'}</strong>
+                    <span>
+                      {paper.code ? `${paper.code} · ` : ''}
+                      {paper.duration_minutes ? `${paper.duration_minutes}m · ` : ''}
+                      {isFutureScheduled
+                        ? `Starts in ${formatCountdownHms(secsToStart)}`
+                        : attempt.status === 'joined'
+                          ? 'Joined — ready in lobby'
+                          : 'Started ' + new Date(attempt.started_at).toLocaleString()}
+                    </span>
+                  </div>
+                  <StatusLabel status={lifecycle} />
+                  {attempt.status === 'joined' && paper.code ? (
+                    <Button variant="secondary" onClick={() => openCodeLobby(paper.code)}>
+                      Open Lobby <ArrowRight size={14} />
+                    </Button>
+                  ) : attempt.status === 'in_progress' && paper.resume_allowed !== false ? (
+                    <Button variant="secondary" onClick={() => onStart(attempt)}>
+                      {lifecycle === 'time_up' ? 'View frozen paper' : 'Resume'}
+                    </Button>
+                  ) : (
+                    <span className="muted small-note">Resume disabled by teacher</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {completedAttempts.length > 0 && (
+        <section className="section-card recent-attempts">
+          <div className="section-heading">
+            <div>
+              <h2>Completed attempts</h2>
+              <p>Review published results and feedback from earlier submissions.</p>
+            </div>
+          </div>
+          <div className="submission-list">
+            {completedAttempts.map((attempt) => {
               const published =
                 attempt.result_visibility_override === 'published' ||
                 (attempt.result_visibility_override !== 'hidden' && attempt.assessment?.results_published);
@@ -671,24 +1415,16 @@ function StudentHome({
                   <div className="submission-copy">
                     <strong>{attempt.assessment?.title || 'Assessment'}</strong>
                     <span>
-                      {attempt.submitted_at
-                        ? 'Submitted ' + new Date(attempt.submitted_at).toLocaleString()
-                        : 'Started ' + new Date(attempt.started_at).toLocaleString()}
+                      Submitted {attempt.submitted_at ? new Date(attempt.submitted_at).toLocaleString() : 'recently'}
                     </span>
                   </div>
-                  <StatusLabel status={attempt.status} />
-                  {attempt.status === 'in_progress' && attempt.assessment?.resume_allowed && (
-                    <Button variant="secondary" onClick={() => onStart(attempt)}>
-                      Resume
-                    </Button>
-                  )}
-                  {attempt.status === 'in_progress' && !attempt.assessment?.resume_allowed && (
-                    <span className="muted small-note">Resume disabled by teacher</span>
-                  )}
-                  {attempt.status === 'submitted' && published && (
+                  <StatusLabel status={computeAttemptLifecycleState(attempt, nowMs)} />
+                  {published ? (
                     <Button variant="secondary" onClick={() => onResults(attempt)}>
                       View results
                     </Button>
+                  ) : (
+                    <span className="muted small-note">Hidden until published</span>
                   )}
                 </div>
               );
@@ -696,6 +1432,8 @@ function StudentHome({
           </div>
         </section>
       )}
+
+      <RecentProgressCard attempts={attempts} />
     </div>
   );
 }
@@ -704,17 +1442,19 @@ function MyAttempts({
   workspace,
   onResume,
   onResults,
+  onOpenCode,
   refreshTrigger = 0,
 }: {
   workspace: WorkspaceClient;
   onResume: (attempt: any) => void;
   onResults: (attempt: any) => void;
+  onOpenCode?: (code: string) => void;
   refreshTrigger?: number;
 }) {
   const [attempts, setAttempts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
-  const [filter, setFilter] = useState<'in_progress' | 'submitted'>('in_progress');
+  const [filter, setFilter] = useState<'in_progress' | 'joined' | 'submitted'>('in_progress');
   const [search, setSearch] = useState('');
 
   const load = useCallback(async () => {
@@ -744,7 +1484,7 @@ function MyAttempts({
         <div>
           <div className="eyebrow">YOUR HISTORY</div>
           <h1>My attempts</h1>
-          <p>Find a paper you are working on or review one you submitted.</p>
+          <p>Find a paper you are working on, open a joined lobby, or review one you submitted.</p>
         </div>
         <Button variant="secondary" onClick={load}>
           Refresh
@@ -769,6 +1509,13 @@ function MyAttempts({
               onClick={() => setFilter('in_progress')}
             >
               In progress <span>({attempts.filter((item) => item.status === 'in_progress').length})</span>
+            </button>
+            <button
+              type="button"
+              className={filter === 'joined' ? 'selected' : ''}
+              onClick={() => setFilter('joined')}
+            >
+              Joined <span>({attempts.filter((item) => item.status === 'joined').length})</span>
             </button>
             <button
               type="button"
@@ -803,13 +1550,19 @@ function MyAttempts({
                       ·{' '}
                       {attempt.submitted_at
                         ? 'Submitted ' + new Date(attempt.submitted_at).toLocaleString()
-                        : 'Started ' + new Date(attempt.started_at).toLocaleString()}
+                        : attempt.status === 'joined'
+                          ? 'Joined lobby'
+                          : 'Started ' + new Date(attempt.started_at).toLocaleString()}
                     </span>
                   </div>
-                  <StatusLabel status={attempt.status} />
-                  {attempt.status === 'in_progress' && attempt.assessment?.resume_allowed ? (
+                  <StatusLabel status={computeAttemptLifecycleState(attempt)} />
+                  {attempt.status === 'joined' && attempt.assessment?.code ? (
+                    <Button variant="secondary" onClick={() => onOpenCode?.(attempt.assessment.code)}>
+                      Open lobby
+                    </Button>
+                  ) : attempt.status === 'in_progress' && attempt.assessment?.resume_allowed !== false ? (
                     <Button variant="secondary" onClick={() => onResume(attempt)}>
-                      Resume
+                      {computeAttemptLifecycleState(attempt) === 'time_up' ? 'View frozen paper' : 'Resume'}
                     </Button>
                   ) : attempt.status === 'in_progress' ? (
                     <span className="muted small-note">Resume disabled by teacher</span>
@@ -831,14 +1584,18 @@ function MyAttempts({
                 ? 'No matching papers'
                 : filter === 'in_progress'
                   ? 'No papers in progress'
-                  : 'No submitted papers yet'
+                  : filter === 'joined'
+                    ? 'No joined papers waiting'
+                    : 'No submitted papers yet'
             }
             text={
               search
                 ? 'Try another title or clear the search.'
                 : filter === 'in_progress'
                   ? 'Enter a code from a teacher or peer to begin a paper.'
-                  : 'Submitted papers and published results will appear here.'
+                  : filter === 'joined'
+                    ? 'Join a scheduled or upcoming paper using its code to keep it ready here.'
+                    : 'Submitted papers and published results will appear here.'
             }
           />
         )}
@@ -851,6 +1608,7 @@ function ExamAttempt({
   workspace,
   attempt,
   studentId,
+  studentName,
   isActive,
   onSubmitted,
   onExit,
@@ -859,22 +1617,45 @@ function ExamAttempt({
   workspace: WorkspaceClient;
   attempt: any;
   studentId: string;
+  studentName?: string;
   isActive: boolean;
   onSubmitted?: () => void;
   onExit: () => void;
   onChangePalette?: (paletteId: string) => void;
 }) {
+  const ownerPreview = Boolean(attempt.ownerPreview);
   const [assessment, setAssessment] = useState<any>(null);
   const [questions, setQuestions] = useState<any[]>([]);
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [current, setCurrent] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const [busy, setBusy] = useState(true);
+  const [sebRecoveryUrl, setSebRecoveryUrl] = useState('');
   const [saving, setSaving] = useState(false);
   const [syncState, setSyncState] = useState('saved');
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [geoOpen, setGeoOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+  const [timeUpModalOpen, setTimeUpModalOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ExamMessageRecord[]>([]);
+  const [lastSeenChatCount, setLastSeenChatCount] = useState(0);
+  const [chatInput, setChatInput] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [soundMuted, setSoundMuted] = useState(false);
+  const [timedAlert, setTimedAlert] = useState<string>('');
+  const [focusLossCount, setFocusLossCount] = useState(Number(attempt.focus_loss_count || 0));
+  const [awaySeconds, setAwaySeconds] = useState(Number(attempt.focus_away_seconds || 0));
+  const [proctorLocked, setProctorLocked] = useState(Boolean(attempt.proctor_locked));
+  const [interruptionOverlay, setInterruptionOverlay] = useState<{
+    lastAwaySeconds: number;
+    totalExits: number;
+    locked: boolean;
+  } | null>(null);
   const [displayPrefs, setDisplayPrefs] = useState(() => {
     const local = readLocalJson<any>(displayPreferencesKey(studentId || attempt.student_id)) || {};
     return {
@@ -901,11 +1682,32 @@ function ExamAttempt({
   const examScreenRef = useRef<HTMLDivElement | null>(null);
   const scrollTopRef = useRef(Number(readLocalJson(attemptDraftKey(attempt.id))?.scrollTop || 0));
   const loaded = useRef(false);
+  const timeUpShownRef = useRef(false);
+  const firedAlertsRef = useRef<Set<number>>(new Set());
+  const awayStartedAtRef = useRef<number | null>(null);
+  const lastClipboardLogRef = useRef<number>(0);
+
+  useEffect(() => {
+    const goOnline = () => {
+      setIsOnline(true);
+      if (dirty.current.size) saveDirtyRef.current?.();
+    };
+    const goOffline = () => {
+      setIsOnline(false);
+      if (dirty.current.size) setSyncState('offline');
+    };
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
     workspace
-      .getExamBundle(attempt.id, attempt)
+      .getExamBundle(attempt.id, attempt, ownerPreview)
       .then((bundle) => {
         if (!alive) return;
         const savedDraft = readLocalJson(attemptDraftKey(attempt.id));
@@ -931,6 +1733,17 @@ function ExamAttempt({
         const currentEnd = bundle.attempt?.ends_at || attempt.ends_at;
         setEndsAt(currentEnd);
         setExtraTime(Number(bundle.attempt?.extra_time_minutes || attempt.extra_time_minutes || 0));
+        setFocusLossCount(Number(bundle.attempt?.focus_loss_count || 0));
+        setAwaySeconds(Number(bundle.attempt?.focus_away_seconds || 0));
+        const isLockedFromServer = Boolean(bundle.attempt?.proctor_locked);
+        setProctorLocked(isLockedFromServer);
+        if (isLockedFromServer) {
+          setInterruptionOverlay({
+            lastAwaySeconds: 0,
+            totalExits: Number(bundle.attempt?.focus_loss_count || 0),
+            locked: true,
+          });
+        }
         setSeconds(Math.max(0, Math.floor((new Date(currentEnd).getTime() - Date.now()) / 1000)));
         setSubmitted(bundle.attempt?.status === 'submitted' || attempt.status === 'submitted');
         writeLocalJson(attemptDraftKey(attempt.id), {
@@ -947,8 +1760,11 @@ function ExamAttempt({
         loaded.current = true;
         setBusy(false);
       })
-      .catch((error) => {
+      .catch((error: any) => {
         if (alive) {
+          if (error?.status === 403 || error?.sebConfigUrl) {
+            setSebRecoveryUrl(error.sebConfigUrl || '');
+          }
           setNotice(messageOf(error));
           setBusy(false);
         }
@@ -960,7 +1776,7 @@ function ExamAttempt({
       if (scrollTimer.current) clearTimeout(scrollTimer.current);
       if (loaded.current && dirty.current.size) saveDirtyRef.current?.();
     };
-  }, [attempt, workspace]);
+  }, [attempt, workspace, ownerPreview]);
 
   const persistDraft = (currentQuestionId = questions[current]?.id) => {
     const stored = writeLocalJson(attemptDraftKey(attempt.id), {
@@ -993,7 +1809,7 @@ function ExamAttempt({
     const task = (async () => {
       let saved = false;
       try {
-        await workspace.saveExamResponses(attempt.id, rows);
+        await workspace.saveExamResponses(attempt.id, rows, assessment?.delivery_mode === 'seb', ownerPreview);
         ids.forEach((questionId) => {
           if (dirtyVersions.current[questionId] === versions[questionId]) {
             dirty.current.delete(questionId);
@@ -1030,7 +1846,7 @@ function ExamAttempt({
   useEffect(() => {
     if (!loaded.current || submitted || dirty.current.size === 0) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => saveDirtyRef.current?.(), 800);
+    saveTimer.current = setTimeout(() => saveDirtyRef.current?.(), 1200);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
@@ -1047,7 +1863,7 @@ function ExamAttempt({
         return;
       }
       try {
-        await workspace.submitAttempt(attempt.id);
+        await workspace.submitAttempt(attempt.id, assessment?.delivery_mode === 'seb', ownerPreview);
         setSubmitted(true);
         onSubmitted?.();
         dirty.current.clear();
@@ -1059,7 +1875,7 @@ function ExamAttempt({
         setNotice(messageOf(error));
       }
     },
-    [submitted, workspace, attempt.id, attempt.student_id, studentId, onSubmitted],
+    [submitted, workspace, attempt.id, attempt.student_id, studentId, onSubmitted, assessment?.delivery_mode, ownerPreview],
   );
 
   useEffect(() => {
@@ -1077,30 +1893,203 @@ function ExamAttempt({
       try {
         const data = await workspace.getAttemptStatus(attempt.id);
         if (data) {
+          const nextEndMs = new Date(data.ends_at).getTime();
+          const wasTimeUp = timeUpShownRef.current;
           setEndsAt(data.ends_at);
           setExtraTime(Number(data.extra_time_minutes || 0));
+          if (typeof data.focus_loss_count === 'number') {
+            setFocusLossCount(Number(data.focus_loss_count));
+          }
+          if (typeof data.focus_away_seconds === 'number') {
+            setAwaySeconds(Number(data.focus_away_seconds));
+          }
+          if (typeof data.proctor_locked === 'boolean') {
+            setProctorLocked(data.proctor_locked);
+            if (!data.proctor_locked) {
+              setInterruptionOverlay((prev) => (prev?.locked ? null : prev));
+            } else {
+              setInterruptionOverlay((prev) => ({
+                lastAwaySeconds: prev?.lastAwaySeconds ?? 0,
+                totalExits: Number(data.focus_loss_count ?? prev?.totalExits ?? 0),
+                locked: true,
+              }));
+            }
+          }
+          if (nextEndMs > Date.now()) {
+            setSeconds(Math.max(0, Math.floor((nextEndMs - Date.now()) / 1000)));
+            if (wasTimeUp) {
+              timeUpShownRef.current = false;
+              setTimeUpModalOpen(false);
+              setNotice('Your teacher added extra time! Your paper is unfrozen.');
+            }
+          }
           if (data.status === 'submitted') setSubmitted(true);
         }
       } catch {}
-    }, 5000);
+    }, 4000);
     return () => clearInterval(pollId);
   }, [attempt.id, submitted, busy, workspace]);
 
   useEffect(() => {
-    if (seconds === 0 && !busy && !submitted && assessment?.auto_submit) executeSubmit(true);
-  }, [seconds, busy, submitted, assessment?.auto_submit, executeSubmit]);
+    if (submitted || busy || !assessment) return;
+    let alive = true;
+    const isSeb = assessment.delivery_mode === 'seb';
+    const loadMessages = async () => {
+      try {
+        const list = await workspace.listAttemptMessages(attempt.id, isSeb);
+        if (alive) setChatMessages(list || []);
+      } catch {}
+    };
+    loadMessages();
+    const chatPollId = setInterval(loadMessages, 4000);
+    return () => {
+      alive = false;
+      clearInterval(chatPollId);
+    };
+  }, [attempt.id, assessment, submitted, busy, workspace]);
+
+  const sendExamMessage = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const text = chatInput.trim();
+    if (!text || chatSending) return;
+    setChatSending(true);
+    setChatError('');
+    try {
+      const msg = await workspace.sendAttemptMessage(
+        attempt.id,
+        text,
+        assessment?.delivery_mode === 'seb',
+        'student',
+        studentName || 'Student',
+      );
+      setChatMessages((prev) => [...prev, msg]);
+      setChatInput('');
+    } catch (error) {
+      setChatError(messageOf(error) || 'Could not send message.');
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  // Play subtle Web Audio chime on timed alert thresholds (10m, 5m, 2m, 60s)
+  const playTimedAlertChime = useCallback(() => {
+    if (soundMuted) return;
+    try {
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.36);
+    } catch {}
+  }, [soundMuted]);
 
   useEffect(() => {
-    if (busy || submitted) return;
+    if (busy || submitted || seconds <= 0) return;
+    for (const threshold of TIMED_ALERT_THRESHOLDS) {
+      if (seconds <= threshold && !firedAlertsRef.current.has(threshold)) {
+        firedAlertsRef.current.add(threshold);
+        const label =
+          threshold >= 60
+            ? `${Math.round(threshold / 60)} minute${threshold === 60 ? '' : 's'} remaining`
+            : `${threshold} seconds remaining`;
+        setTimedAlert(label);
+        playTimedAlertChime();
+        break;
+      }
+    }
+  }, [seconds, busy, submitted, playTimedAlertChime]);
+
+  useEffect(() => {
+    if (chatOpen) setLastSeenChatCount(chatMessages.length);
+  }, [chatOpen, chatMessages.length]);
+
+  useEffect(() => {
+    if (seconds === 0 && !busy && !submitted) {
+      if (assessment?.auto_submit) {
+        executeSubmit(true);
+      } else if (!timeUpShownRef.current) {
+        timeUpShownRef.current = true;
+        setTimeUpModalOpen(true);
+      }
+    }
+  }, [seconds, busy, submitted, assessment?.auto_submit, executeSubmit]);
+
+  // Real Focus-Loss Proctoring & Anti-Cheat Clipboard Guard
+  useEffect(() => {
+    if (busy || submitted || !loaded.current || ownerPreview || !assessment) return;
+
+    const recordFocusExit = async (reason: string) => {
+      const awaySec = awayStartedAtRef.current
+        ? Math.max(1, Math.round((Date.now() - awayStartedAtRef.current) / 1000))
+        : 1;
+      awayStartedAtRef.current = null;
+      try {
+        const res = await workspace.logProctorEvent(attempt.id, {
+          event_type: 'focus_lost',
+          duration_seconds: awaySec,
+          detail: reason,
+        });
+        const nextCount = Number(res?.attempt?.focus_loss_count ?? 1);
+        const nextAway = Number(res?.attempt?.focus_away_seconds ?? awaySec);
+        const nextLocked = Boolean(res?.locked || res?.attempt?.proctor_locked);
+        setFocusLossCount((prev) => Math.max(prev + 1, nextCount));
+        setAwaySeconds((prev) => Math.max(prev + awaySec, nextAway));
+        setProctorLocked(nextLocked);
+        setInterruptionOverlay({
+          lastAwaySeconds: awaySec,
+          totalExits: nextCount,
+          locked: nextLocked,
+        });
+      } catch {
+        setFocusLossCount((prev) => {
+          const nextCount = prev + 1;
+          const lockCalc = computeProctorLockState({
+            focusLockEnabled: assessment.focus_lock_enabled !== false,
+            maxFocusWarnings: assessment.max_focus_warnings ?? 3,
+            focusLossCount: nextCount,
+            proctorLocked: false,
+          });
+          setProctorLocked(lockCalc.locked);
+          setInterruptionOverlay({
+            lastAwaySeconds: awaySec,
+            totalExits: nextCount,
+            locked: lockCalc.locked,
+          });
+          return nextCount;
+        });
+        setAwaySeconds((prev) => prev + awaySec);
+      }
+    };
+
     const flush = () => {
       if (dirty.current.size) saveDirtyRef.current?.();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
+        if (!awayStartedAtRef.current) awayStartedAtRef.current = Date.now();
         persistDraftRef.current?.();
         flush();
-      } else if (navigator.onLine) {
-        flush();
+      } else {
+        if (awayStartedAtRef.current) {
+          recordFocusExit('Tab switched or window hidden');
+        }
+        if (navigator.onLine) flush();
+      }
+    };
+    const onWindowBlur = () => {
+      if (!awayStartedAtRef.current) awayStartedAtRef.current = Date.now();
+    };
+    const onWindowFocus = () => {
+      if (awayStartedAtRef.current && document.visibilityState === 'visible') {
+        recordFocusExit('Browser window lost focus');
       }
     };
     const onOnline = () => flush();
@@ -1111,19 +2100,65 @@ function ExamAttempt({
       persistDraftRef.current?.();
       flush();
     };
+
+    const clipboardBlocked = assessment.block_clipboard !== false;
+    const logClipboardBlock = (type: string, detail: string) => {
+      const now = Date.now();
+      if (now - lastClipboardLogRef.current < 5000) return;
+      lastClipboardLogRef.current = now;
+      workspace.logProctorEvent(attempt.id, { event_type: type, duration_seconds: 0, detail }).catch(() => {});
+    };
+    const onClipboardEvent = (e: ClipboardEvent) => {
+      if (!clipboardBlocked) return;
+      e.preventDefault();
+      setNotice('Copy, cut, and paste are disabled during this proctored exam.');
+      logClipboardBlock('clipboard_blocked', `Blocked ${e.type} action`);
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (!clipboardBlocked) return;
+      e.preventDefault();
+    };
+    const onDevtoolsKey = (e: KeyboardEvent) => {
+      if (!clipboardBlocked) return;
+      const key = e.key.toLowerCase();
+      if (
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'j', 'c'].includes(key)) ||
+        ((e.ctrlKey || e.metaKey) && key === 'u')
+      ) {
+        e.preventDefault();
+        logClipboardBlock('devtools_shortcut_blocked', `Blocked shortcut ${e.key}`);
+      }
+    };
+
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     window.addEventListener('pagehide', onManualFlush);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('papertrail:flush-attempt', onManualFlush);
+    document.addEventListener('copy', onClipboardEvent);
+    document.addEventListener('cut', onClipboardEvent);
+    document.addEventListener('paste', onClipboardEvent);
+    document.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onDevtoolsKey);
+
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('pagehide', onManualFlush);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('papertrail:flush-attempt', onManualFlush);
+      document.removeEventListener('copy', onClipboardEvent);
+      document.removeEventListener('cut', onClipboardEvent);
+      document.removeEventListener('paste', onClipboardEvent);
+      document.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('keydown', onDevtoolsKey);
     };
-  }, [busy, submitted, isActive]);
+  }, [busy, submitted, isActive, ownerPreview, assessment, attempt.id, workspace]);
 
   useEffect(() => {
     if (!busy && examScreenRef.current) examScreenRef.current.scrollTop = scrollTopRef.current;
@@ -1163,7 +2198,20 @@ function ExamAttempt({
     if (dirty.current.size) saveDirtyRef.current?.();
   };
 
+  const isProctorBlocked =
+    !ownerPreview &&
+    (proctorLocked ||
+      computeProctorLockState({
+        focusLockEnabled: assessment?.focus_lock_enabled !== false,
+        maxFocusWarnings: assessment?.max_focus_warnings ?? 3,
+        focusLossCount,
+        proctorLocked,
+      }).locked);
+
+  const isFrozen = (seconds <= 0 && !submitted) || isProctorBlocked;
+
   const setAnswer = (questionId: string, answer: any) => {
+    if (isFrozen) return;
     versionCounter.current += 1;
     dirtyVersions.current[questionId] = versionCounter.current;
     dirty.current.add(questionId);
@@ -1175,6 +2223,7 @@ function ExamAttempt({
   };
 
   const setFlag = (questionId: string) => {
+    if (isFrozen) return;
     versionCounter.current += 1;
     dirtyVersions.current[questionId] = versionCounter.current;
     dirty.current.add(questionId);
@@ -1226,8 +2275,9 @@ function ExamAttempt({
         setCurrentQuestion(current + 1);
         return;
       }
+      if (isFrozen) return;
       const question = questions[current];
-      if (!question) return;
+      if (!question || !isGradableQuestion(question)) return;
       if (key === 'f') {
         event.preventDefault();
         setFlag(question.id);
@@ -1250,13 +2300,41 @@ function ExamAttempt({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, submitted, isActive, current, questions, shortcutsOpen]);
+  }, [busy, submitted, isActive, current, questions, shortcutsOpen, isFrozen]);
 
   const timeText = Math.floor(seconds / 60).toString().padStart(2, '0') + ':' + (seconds % 60).toString().padStart(2, '0');
   if (busy) {
     return (
       <div className="loading-inline">
         <span className="spinner" /> Opening your paper…
+      </div>
+    );
+  }
+  if (!assessment && notice) {
+    return (
+      <div className="submit-confirm">
+        <div className="seb-recovery-card" style={{ maxWidth: 520, textAlign: 'left' }}>
+          <div className="eyebrow">
+            <ShieldAlert size={14} /> EXAM ACCESS LOCKED
+          </div>
+          <h2>{sebRecoveryUrl ? 'Safe Exam Browser Verification Required' : 'Unable to load paper'}</h2>
+          <p>{notice}</p>
+          <div className="seb-actions">
+            {sebRecoveryUrl && (
+              <>
+                <a className="button primary" href={buildSebLaunchUrl(`${window.location.origin}${sebRecoveryUrl}`)}>
+                  <ShieldCheck size={14} /> Launch in Safe Exam Browser
+                </a>
+                <a className="button secondary" href={sebRecoveryUrl} download="papertrail-exam.seb">
+                  <Download size={14} /> Download .seb file
+                </a>
+              </>
+            )}
+            <Button variant="secondary" onClick={onExit}>
+              <ArrowLeft size={14} /> Back
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -1277,7 +2355,8 @@ function ExamAttempt({
   }
 
   const question = questions[current];
-  const completed = questions.filter((item) => {
+  const gradableQuestions = questions.filter(isGradableQuestion);
+  const completed = gradableQuestions.filter((item) => {
     const answer = answers[item.id]?.answer;
     return Array.isArray(answer) ? answer.length > 0 : answer != null && String(answer).trim() !== '';
   }).length;
@@ -1291,60 +2370,139 @@ function ExamAttempt({
           : 1;
   const lineHeight = displayPrefs.lineSpacing === 'wide' ? 2 : displayPrefs.lineSpacing === 'relaxed' ? 1.75 : 1.5;
 
+  const connectivity = computeExamConnectivityState({
+    online: isOnline,
+    saving,
+    dirtyCount: dirty.current.size,
+    isFrozen,
+  });
+
+  const paperSections = extractPaperSections(questions);
+  const activeSectionIdx = Math.max(
+    0,
+    paperSections.findIndex((sec) => sec.itemIndices.includes(current)),
+  );
+  const examFiles: ReferenceFileItem[] = Array.isArray(assessment?.reference_files)
+    ? assessment.reference_files
+    : [];
+
   return (
     <div
       className={
-        'exam-screen ' +
+        'exam-screen student-print-mode print-no-grades ' +
         (displayPrefs.contrast === 'high' ? 'high-contrast ' : '') +
-        (displayPrefs.typeface === 'serif' ? 'exam-serif' : '')
+        (displayPrefs.typeface === 'serif' ? 'exam-serif ' : '') +
+        (isFrozen ? 'exam-frozen ' : '')
       }
       style={{ '--exam-text-scale': textScale, '--exam-line-height': lineHeight } as React.CSSProperties}
       ref={examScreenRef}
       onScroll={handleExamScroll}
     >
-      <header className="exam-topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <BookOpen size={18} />
+      <div className="exam-header-container">
+        <header className="exam-topbar">
+          <div className="brand">
+            <div className="brand-icon">
+              <BookOpen size={18} />
+            </div>
+            <span>papertrail</span>
           </div>
-          <span>papertrail</span>
-        </div>
-        <div className="exam-title">
-          <strong>{assessment?.title}</strong>
-          <span>
-            {completed} of {questions.length} answered {extraTime > 0 ? '· +' + extraTime + ' minutes added' : ''}
-          </span>
-        </div>
-        <div className={'timer-chip ' + (seconds < 300 ? 'urgent' : '')} role="timer" aria-label={'Time remaining ' + timeText}>
-          <Clock3 size={16} />
-          <strong>{timeText}</strong>
-          <span>remaining</span>
-        </div>
-        {assessment?.delivery_mode === 'external' && safeLockdownUrl(assessment.lockdown_url || '') && (
-          <a
-            className="button secondary exam-lockdown-link"
-            href={safeLockdownUrl(assessment.lockdown_url)}
-            target="_blank"
-            rel="noreferrer"
+          <div className="exam-title">
+            <strong>
+              {assessment?.title}
+              {ownerPreview ? ' · Owner Preview' : ''}
+            </strong>
+            <span>
+              {completed} of {gradableQuestions.length} answered {extraTime > 0 ? '· +' + extraTime + ' min added' : ''}
+              {focusLossCount > 0 ? ` · ${focusLossCount} focus alert${focusLossCount === 1 ? '' : 's'}` : ''}
+              {isFrozen ? ' · Frozen' : ''}
+            </span>
+          </div>
+          <div
+            className={'exam-connectivity-badge ' + connectivity.statusClass}
+            role="status"
+            aria-live="polite"
+            data-testid="exam-connectivity-status"
+            title={connectivity.detail}
           >
-            <ExternalLink size={14} /> Lockdown app
-          </a>
-        )}
-        {assessment?.delivery_mode === 'focus' && (
-          <Button className="exam-fullscreen-trigger" variant="secondary" onClick={toggleFullscreen}>
-            {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}{' '}
-            {isFullscreen ? 'Exit full screen' : 'Full screen'}
+            {connectivity.statusClass === 'offline' ? (
+              <WifiOff size={14} />
+            ) : connectivity.statusClass === 'syncing' ? (
+              <RefreshCw size={14} className="spin-icon" />
+            ) : (
+              <Wifi size={14} />
+            )}
+            <span>{connectivity.label}</span>
+          </div>
+          <div className={'timer-chip ' + (seconds < 300 ? 'urgent' : '')} role="timer" aria-label={'Time remaining ' + timeText}>
+            {isFrozen ? <Lock size={16} /> : <Clock3 size={16} />}
+            <strong>{timeText}</strong>
+            <span>{isFrozen ? 'frozen' : 'remaining'}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => setSoundMuted((m) => !m)}
+            title={soundMuted ? 'Unmute timed alerts' : 'Mute timed alerts'}
+            aria-label={soundMuted ? 'Unmute timed alerts' : 'Mute timed alerts'}
+          >
+            {soundMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
+          <Button
+            type="button"
+            className={'exam-tool-trigger ' + (calcOpen ? 'active' : '')}
+            variant="secondary"
+            onClick={() => {
+              setCalcOpen((o) => !o);
+              setGeoOpen(false);
+            }}
+          >
+            <Calculator size={14} /> Calculator
           </Button>
-        )}
-        <Button className="exam-shortcuts-trigger" variant="secondary" onClick={() => setShortcutsOpen((open) => !open)}>
-          <span>Shortcuts</span> <kbd>?</kbd>
-        </Button>
-        <Button className="exam-display-trigger" variant="secondary" onClick={() => setDisplayOpen((open) => !open)}>
-          <Settings2 size={14} /> Display
-        </Button>
-        <Button variant="secondary" onClick={() => setConfirmSubmitOpen(true)}>
-          Submit paper
-        </Button>
+          <Button
+            type="button"
+            className={'exam-tool-trigger ' + (geoOpen ? 'active' : '')}
+            variant="secondary"
+            onClick={() => {
+              setGeoOpen((o) => !o);
+              setCalcOpen(false);
+            }}
+          >
+            <LineChart size={14} /> GeoGebra
+          </Button>
+          {assessment?.delivery_mode === 'external' && safeLockdownUrl(assessment.lockdown_url || '') && (
+            <a
+              className="button secondary exam-lockdown-link"
+              href={safeLockdownUrl(assessment.lockdown_url)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLink size={14} /> Lockdown app
+            </a>
+          )}
+          {assessment?.delivery_mode === 'focus' && (
+            <Button className="exam-fullscreen-trigger" variant="secondary" onClick={toggleFullscreen}>
+              {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}{' '}
+              {isFullscreen ? 'Exit full screen' : 'Full screen'}
+            </Button>
+          )}
+          <Button className="exam-shortcuts-trigger" variant="secondary" onClick={() => setChatOpen((o) => !o)}>
+            <MessageSquare size={14} /> Proctor chat
+            {chatMessages.length - lastSeenChatCount > 0
+              ? ` (${chatMessages.length - lastSeenChatCount} new)`
+              : chatMessages.length
+                ? ` (${chatMessages.length})`
+                : ''}
+          </Button>
+          <Button className="exam-shortcuts-trigger" variant="secondary" onClick={() => setShortcutsOpen((open) => !open)}>
+            <span>Shortcuts</span> <kbd>?</kbd>
+          </Button>
+          <Button className="exam-display-trigger" variant="secondary" onClick={() => setDisplayOpen((open) => !open)}>
+            <Settings2 size={14} /> Display
+          </Button>
+          <Button variant="secondary" onClick={() => setConfirmSubmitOpen(true)}>
+            Submit paper
+          </Button>
+        </header>
         {shortcutsOpen && (
           <div className="shortcut-popover" role="dialog" aria-label="Keyboard shortcuts">
             <div className="shortcut-popover-head">
@@ -1444,7 +2602,67 @@ function ExamAttempt({
             <small>These options apply to the question and your saved display preferences.</small>
           </div>
         )}
-      </header>
+        <div
+          className="exam-progress-bar-wrap"
+          role="progressbar"
+          aria-label="Assessment completion progress"
+          aria-valuenow={completed}
+          aria-valuemin={0}
+          aria-valuemax={Math.max(1, gradableQuestions.length)}
+        >
+          <div className="exam-progress-info">
+            <span>
+              Progress: <strong>{completed}</strong> / {gradableQuestions.length} questions completed
+              {gradableQuestions.length > 0 && completed === gradableQuestions.length ? ' · Ready to submit!' : ''}
+            </span>
+            <strong>{Math.round((completed / Math.max(1, gradableQuestions.length)) * 100)}%</strong>
+          </div>
+          {gradableQuestions.length > 1 && gradableQuestions.length <= 24 ? (
+            <div className="exam-progress-segments" role="group" aria-label="Jump to question by progress">
+              {questions.map((item, idx) => {
+                if (!isGradableQuestion(item)) return null;
+                const ans = answers[item.id]?.answer;
+                const done = Array.isArray(ans) ? ans.length > 0 : ans != null && String(ans).trim() !== '';
+                const flagged = Boolean(answers[item.id]?.flagged);
+                return (
+                  <button
+                    key={item.id || idx}
+                    type="button"
+                    tabIndex={-1}
+                    title={`Question ${item.label || idx + 1}${done ? ' (Completed)' : ''}`}
+                    className={
+                      'exam-progress-seg ' +
+                      (idx === current ? 'current ' : '') +
+                      (done ? 'done ' : '') +
+                      (flagged ? 'flagged' : '')
+                    }
+                    onClick={() => setCurrentQuestion(idx)}
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <div className="exam-progress-track">
+              <div
+                className="exam-progress-fill"
+                style={{
+                  width: `${gradableQuestions.length ? Math.min(100, Math.round((completed / gradableQuestions.length) * 100)) : 0}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+      {timedAlert && (
+        <div className="timed-alert-banner" role="status" aria-live="polite">
+          <span>
+            <Clock3 size={15} /> <strong>Timed Reminder:</strong> {timedAlert}. Save or review flagged items.
+          </span>
+          <button type="button" className="icon-button" aria-label="Dismiss timed alert" onClick={() => setTimedAlert('')}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
       {notice && (
         <Notice
           tone={notice.startsWith('Your paper') || notice.startsWith('Your last question') ? 'success' : 'error'}
@@ -1453,35 +2671,65 @@ function ExamAttempt({
           {notice}
         </Notice>
       )}
+      {seconds <= 0 && !timeUpModalOpen && !assessment?.auto_submit && (
+        <div className="frozen-banner">
+          <span>
+            <Lock size={15} /> Time is up — this paper is frozen and read-only.
+          </span>
+          <div className="frozen-banner-actions">
+            <Button variant="secondary" onClick={() => setTimeUpModalOpen(true)}>
+              Time&apos;s up screen
+            </Button>
+            <Button variant="secondary" onClick={() => setChatOpen(true)}>
+              <MessageSquare size={14} /> Chat teacher
+            </Button>
+            <Button onClick={() => executeSubmit(true)}>Submit paper</Button>
+          </div>
+        </div>
+      )}
       <div className="exam-layout">
         <aside className="exam-navigation">
           <div className="exam-progress-head">
             <span>QUESTIONS</span>
             <strong>
-              {completed}/{questions.length}
+              {completed}/{gradableQuestions.length}
             </strong>
           </div>
           <div className="exam-number-grid">
             {questions.map((item, index) => {
+              const isNonGradable = !isGradableQuestion(item);
               const answered = answers[item.id]?.answer;
-              const hasAnswer = Array.isArray(answered)
-                ? answered.length > 0
-                : answered != null && String(answered).trim() !== '';
+              const hasAnswer =
+                !isNonGradable &&
+                (Array.isArray(answered) ? answered.length > 0 : answered != null && String(answered).trim() !== '');
+              const shortTag =
+                item.question_type === 'section'
+                  ? item.label || 'SEC'
+                  : item.question_type === 'content'
+                    ? item.label || 'TXT'
+                    : item.label || index + 1;
               return (
                 <button
                   type="button"
                   key={item.id}
                   className={
                     'exam-number ' +
+                    (isNonGradable ? 'exam-nav-item-non-q ' : '') +
                     (index === current ? 'current ' : '') +
                     (hasAnswer ? 'answered ' : '') +
-                    (answers[item.id]?.flagged ? 'flagged' : '')
+                    (!isNonGradable && answers[item.id]?.flagged ? 'flagged' : '')
                   }
                   onClick={() => setCurrentQuestion(index)}
-                  aria-label={'Question ' + (item.label || index + 1)}
+                  aria-label={
+                    item.question_type === 'section'
+                      ? `Section ${item.label || index + 1}`
+                      : item.question_type === 'content'
+                        ? `Content ${item.label || index + 1}`
+                        : 'Question ' + (item.label || index + 1)
+                  }
                 >
-                  {item.label || index + 1}
-                  {answers[item.id]?.flagged && <Flag size={10} fill="currentColor" />}
+                  {shortTag}
+                  {!isNonGradable && answers[item.id]?.flagged && <Flag size={10} fill="currentColor" />}
                 </button>
               );
             })}
@@ -1499,78 +2747,376 @@ function ExamAttempt({
           </div>
           <div className={'save-status ' + syncState}>
             <span className="save-dot" />
-            {saving
-              ? 'Saving…'
-              : syncState === 'offline'
-                ? 'Offline · saved here'
-                : syncState === 'queued'
-                  ? 'Changes queued'
-                  : 'Saved'}
+            {isFrozen
+              ? 'Frozen · read-only'
+              : saving
+                ? 'Saving…'
+                : syncState === 'offline'
+                  ? 'Offline · saved here'
+                  : syncState === 'queued'
+                    ? 'Changes queued'
+                    : 'Saved'}
           </div>
         </aside>
         <section className="exam-question-area">
+          {paperSections.length > 1 && (
+            <div className="section-tabs-bar" role="tablist" aria-label="Assessment sections">
+              <div className="section-tabs-scroll">
+                {paperSections.map((sec, sIdx) => (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={sIdx === activeSectionIdx}
+                    className={'section-tab-btn ' + (sIdx === activeSectionIdx ? 'active' : '')}
+                    onClick={() => setCurrentQuestion(sec.firstIndex)}
+                  >
+                    <strong>{sec.label}</strong>
+                    {sec.gradableCount > 0 && <small>{sec.gradableCount} Q</small>}
+                  </button>
+                ))}
+              </div>
+              <div className="section-step-btns">
+                <button
+                  type="button"
+                  className="button secondary small"
+                  disabled={activeSectionIdx <= 0}
+                  onClick={() => {
+                    const prevSec = paperSections[activeSectionIdx - 1];
+                    if (prevSec) setCurrentQuestion(prevSec.firstIndex);
+                  }}
+                >
+                  <ArrowLeft size={13} /> Prev Section
+                </button>
+                <button
+                  type="button"
+                  className="button secondary small"
+                  disabled={activeSectionIdx >= paperSections.length - 1}
+                  onClick={() => {
+                    const nextSec = paperSections[activeSectionIdx + 1];
+                    if (nextSec) setCurrentQuestion(nextSec.firstIndex);
+                  }}
+                >
+                  Next Section <ArrowRight size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+          {examFiles.length > 0 && (
+            <div className="ref-files-list" aria-label="Assessment reference files">
+              <strong>
+                <FileText size={14} /> Shared Reference Files:
+              </strong>
+              {examFiles.map((rf, rfIdx) => (
+                <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
+                  <Download size={12} /> {rf.name}
+                </a>
+              ))}
+            </div>
+          )}
           {question ? (
-            <>
-              <div className="exam-question-meta">
-                <span>QUESTION {question.label || current + 1}</span>
-                <span>{question.marks} marks</span>
-                <SpeechButton text={[question.source, question.prompt].filter(Boolean).join('. ')} />
-              </div>
-              {question.source && (
-                <div className="exam-source">
-                  <div className="eyebrow">SOURCE</div>
-                  <p>{question.source}</p>
+            question.question_type === 'section' ? (
+              <>
+                <div className="exam-section-card">
+                  <div className="eyebrow">
+                    <Heading2 size={14} /> SECTION
+                  </div>
+                  <h1>
+                    <MathText text={question.label || question.prompt || 'Section'} />
+                  </h1>
+                  {question.prompt && question.label && question.prompt !== question.label && (
+                    <MathText as="p" text={question.prompt} />
+                  )}
+                  {question.source && <MathText as="p" text={question.source} />}
+                  {question.image_data_url && (
+                    <div className="question-media-preview">
+                      <img src={question.image_data_url} alt={question.label || 'Section graphic'} />
+                    </div>
+                  )}
+                  {question.video_data_url && (
+                    <div className="question-media-preview">
+                      <video controls className="exam-video-player" src={question.video_data_url} />
+                    </div>
+                  )}
+                  {Array.isArray(question.reference_files) && question.reference_files.length > 0 && (
+                    <div className="ref-files-list">
+                      <strong>Section Files:</strong>
+                      {question.reference_files.map((rf: ReferenceFileItem, rfIdx: number) => (
+                        <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
+                          <Download size={12} /> {rf.name}
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-              {question.image_data_url && (
-                <div className="question-media-preview">
-                  <img src={question.image_data_url} alt={`Diagram for question ${question.label || current + 1}`} />
+                <div className="exam-footer">
+                  <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                    <ArrowLeft size={15} /> Previous
+                  </Button>
+                  <span>
+                    Item {current + 1} of {questions.length}
+                  </span>
+                  <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                    Next <ArrowRight size={15} />
+                  </Button>
                 </div>
-              )}
-              <h1>{question.prompt}</h1>
-              <div
-                className="answer-area"
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node)) saveDirtyRef.current?.();
-                }}
-              >
-                <ExamAnswer
-                  question={question}
-                  value={answers[question.id]?.answer}
-                  onChange={(value) => setAnswer(question.id, value)}
-                />
-              </div>
-              <button
-                type="button"
-                className={'flag-button ' + (answers[question.id]?.flagged ? 'selected' : '')}
-                onClick={() => setFlag(question.id)}
-              >
-                <Flag size={15} fill={answers[question.id]?.flagged ? 'currentColor' : 'none'} />
-                {answers[question.id]?.flagged ? 'Flagged to revisit' : 'Flag for review'}
-              </button>
-              <div className="exam-footer">
-                <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
-                  <ArrowLeft size={15} /> Previous
-                </Button>
-                <span>
-                  Question {current + 1} of {questions.length}
-                </span>
-                <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
-                  Next <ArrowRight size={15} />
-                </Button>
-              </div>
-            </>
+              </>
+            ) : question.question_type === 'content' ? (
+              <>
+                <div className="exam-content-card">
+                  {question.label && (
+                    <h2>
+                      <MathText text={question.label} />
+                    </h2>
+                  )}
+                  {question.prompt && (
+                    <div className="exam-content-body">
+                      <MathText text={question.prompt} />
+                    </div>
+                  )}
+                  {question.source && (
+                    <div className="exam-content-body">
+                      <MathText text={question.source} />
+                    </div>
+                  )}
+                  {question.image_data_url && (
+                    <div className="question-media-preview">
+                      <img src={question.image_data_url} alt={question.label || 'Content graphic'} />
+                    </div>
+                  )}
+                  {question.video_data_url && (
+                    <div className="question-media-preview">
+                      <video controls className="exam-video-player" src={question.video_data_url} />
+                    </div>
+                  )}
+                  {Array.isArray(question.reference_files) && question.reference_files.length > 0 && (
+                    <div className="ref-files-list">
+                      <strong>Attached Resources:</strong>
+                      {question.reference_files.map((rf: ReferenceFileItem, rfIdx: number) => (
+                        <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
+                          <Download size={12} /> {rf.name}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                  <SpeechButton text={[question.label, question.prompt, question.source].filter(Boolean).join('. ')} />
+                </div>
+                <div className="exam-footer">
+                  <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                    <ArrowLeft size={15} /> Previous
+                  </Button>
+                  <span>
+                    Item {current + 1} of {questions.length}
+                  </span>
+                  <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                    Next <ArrowRight size={15} />
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="exam-question-meta">
+                  <span>QUESTION {question.label || current + 1}</span>
+                  <span>{question.marks} marks</span>
+                  <SpeechButton text={[question.source, question.prompt].filter(Boolean).join('. ')} />
+                </div>
+                {question.source && (
+                  <div className="exam-source">
+                    <MathText as="p" text={question.source} />
+                  </div>
+                )}
+                {question.image_data_url && (
+                  <div className="question-media-preview">
+                    <img src={question.image_data_url} alt={`Diagram for question ${question.label || current + 1}`} />
+                  </div>
+                )}
+                {question.video_data_url && (
+                  <div className="question-media-preview">
+                    <video controls className="exam-video-player" src={question.video_data_url} />
+                  </div>
+                )}
+                {Array.isArray(question.reference_files) && question.reference_files.length > 0 && (
+                  <div className="ref-files-list">
+                    <strong>Question Files:</strong>
+                    {question.reference_files.map((rf: ReferenceFileItem, rfIdx: number) => (
+                      <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
+                        <Download size={12} /> {rf.name}
+                      </a>
+                    ))}
+                  </div>
+                )}
+                <h1>
+                  <MathText text={question.prompt} />
+                </h1>
+                <div
+                  className="answer-area"
+                  onBlur={(event) => {
+                    if (!isFrozen && !event.currentTarget.contains(event.relatedTarget as Node)) saveDirtyRef.current?.();
+                  }}
+                >
+                  <ExamAnswer
+                    question={question}
+                    value={answers[question.id]?.answer}
+                    disabled={isFrozen}
+                    onChange={(value) => setAnswer(question.id, value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={isFrozen}
+                  className={'flag-button ' + (answers[question.id]?.flagged ? 'selected' : '')}
+                  onClick={() => setFlag(question.id)}
+                >
+                  <Flag size={15} fill={answers[question.id]?.flagged ? 'currentColor' : 'none'} />
+                  {answers[question.id]?.flagged ? 'Flagged to revisit' : 'Flag for review'}
+                </button>
+                <div className="exam-footer">
+                  <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                    <ArrowLeft size={15} /> Previous
+                  </Button>
+                  <span>
+                    Item {current + 1} of {questions.length}
+                  </span>
+                  <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                    Next <ArrowRight size={15} />
+                  </Button>
+                </div>
+              </>
+            )
           ) : (
             <Empty title="This paper has no questions" text="Let your teacher know that the assessment needs questions." />
           )}
         </section>
       </div>
-      {seconds === 0 && !assessment?.auto_submit && (
-        <div className="time-ended-banner">
-          <Clock3 size={17} /> Time is up. Your answers can no longer be changed.{' '}
-          <Button onClick={() => executeSubmit(true)}>Submit now</Button>
+
+      {seconds <= 0 && timeUpModalOpen && !assessment?.auto_submit && (
+        <div className="frozen-timeup-overlay" role="dialog" aria-modal="true" aria-label="Time is up">
+          <div className="frozen-timeup-card">
+            <div className="frozen-timeup-icon">
+              <Lock size={28} />
+            </div>
+            <div className="eyebrow">TIME&apos;S UP · PAPER FROZEN</div>
+            <h1>Your test time has ended</h1>
+            <p>
+              All answer inputs are now frozen in read-only mode and your responses are safely saved. You can review your
+              frozen paper, message your teacher if you need extra time, or submit your paper now.
+            </p>
+            <div className="frozen-timeup-actions">
+              <Button variant="secondary" onClick={() => setTimeUpModalOpen(false)}>
+                <ArrowLeft size={15} /> Back to test (view frozen paper)
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setTimeUpModalOpen(false);
+                  setChatOpen(true);
+                }}
+              >
+                <MessageSquare size={15} /> Chat with teacher
+              </Button>
+              <Button onClick={() => executeSubmit(true)}>Submit paper</Button>
+            </div>
+          </div>
         </div>
       )}
+
+      {(interruptionOverlay || isProctorBlocked) && !submitted && (
+        <div className="proctor-lock-overlay" role="dialog" aria-modal="true" aria-label="Exam window focus alert">
+          <div className="frozen-timeup-card">
+            <div className="frozen-timeup-icon">
+              {isProctorBlocked ? <Lock size={28} /> : <AlertTriangle size={28} />}
+            </div>
+            <div className="eyebrow">
+              {isProctorBlocked ? 'EXAM WINDOW LOCKED · PROCTOR GATE' : 'FOCUS INTERRUPTION RECORDED'}
+            </div>
+            <h2>
+              {isProctorBlocked
+                ? 'Waiting for teacher authorization'
+                : 'Return to the exam window immediately'}
+            </h2>
+            <p>
+              {isProctorBlocked
+                ? `You exceeded the maximum allowed window exits (${focusLossCount} of ${assessment?.max_focus_warnings ?? 3}). Your teacher has been alerted and must unlock this session from their dashboard before you can continue.`
+                : `You left the exam screen for ${interruptionOverlay?.lastAwaySeconds ?? 1}s. Exit ${focusLossCount} of ${assessment?.max_focus_warnings ?? 3} has been logged to your teacher’s live telemetry.`}
+            </p>
+            <div className="frozen-timeup-actions">
+              {!isProctorBlocked && (
+                <Button
+                  onClick={() => {
+                    setInterruptionOverlay(null);
+                    if (assessment?.delivery_mode === 'focus' && !document.fullscreenElement) {
+                      examScreenRef.current?.requestFullscreen?.().catch(() => {});
+                    }
+                  }}
+                >
+                  Return to exam window
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setChatOpen(true);
+                }}
+              >
+                <MessageSquare size={15} /> Message teacher
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {chatOpen && (
+        <aside className="exam-chat-drawer" role="dialog" aria-label="Direct proctor channel">
+          <div className="exam-chat-head">
+            <div>
+              <strong>Proctor Channel · Teacher Only</strong>
+              <small>Direct 1-to-1 communication with your exam invigilator</small>
+            </div>
+            <button type="button" className="icon-button" aria-label="Close chat" onClick={() => setChatOpen(false)}>
+              <X size={16} />
+            </button>
+          </div>
+          <div className="exam-chat-messages">
+            {chatMessages.length ? (
+              chatMessages.map((msg) => (
+                <div key={msg.id} className={'exam-chat-bubble ' + msg.sender_role}>
+                  <small>
+                    {msg.sender_role === 'teacher' ? `${msg.sender_name || 'Teacher'} (Teacher)` : 'You'} ·{' '}
+                    {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </small>
+                  <p>{msg.content}</p>
+                </div>
+              ))
+            ) : (
+              <div className="simple-empty">Ask a clarifying question or notify your teacher directly here.</div>
+            )}
+          </div>
+          {chatError && <div className="exam-chat-error">{chatError}</div>}
+          <form className="exam-chat-form" onSubmit={sendExamMessage}>
+            <input
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="Message your teacher…"
+              aria-label="Message your teacher"
+            />
+            <Button type="submit" disabled={chatSending || !chatInput.trim()}>
+              <Send size={14} /> Send
+            </Button>
+          </form>
+        </aside>
+      )}
+
+      {calcOpen && (
+        <aside className="exam-tool-drawer" role="dialog" aria-label="Scientific Calculator">
+          <ScientificCalculator onClose={() => setCalcOpen(false)} />
+        </aside>
+      )}
+      {geoOpen && (
+        <aside className="exam-tool-drawer wide" role="dialog" aria-label="GeoGebra Graphing Workspace">
+          <GeoGebraPanel onClose={() => setGeoOpen(false)} />
+        </aside>
+      )}
+
       <ConfirmDialog
         open={confirmSubmitOpen}
         title="Submit this assessment?"
@@ -1586,12 +3132,16 @@ function ExamAttempt({
 function ExamAnswer({
   question,
   value,
+  disabled = false,
   onChange,
 }: {
   question: any;
   value: any;
+  disabled?: boolean;
   onChange: (value: any) => void;
 }) {
+  const [showMathPad, setShowMathPad] = useState(false);
+
   if (question.question_type === 'multiple_choice') {
     return (
       <div className="choice-list">
@@ -1601,9 +3151,12 @@ function ExamAnswer({
               type="radio"
               name={'question-' + question.id}
               checked={value === option}
+              disabled={disabled}
               onChange={() => onChange(option)}
             />
-            <span>{option}</span>
+            <span>
+              <MathText text={option} />
+            </span>
           </label>
         ))}
       </div>
@@ -1618,11 +3171,14 @@ function ExamAnswer({
             <input
               type="checkbox"
               checked={selected.includes(option)}
+              disabled={disabled}
               onChange={(event) =>
                 onChange(event.target.checked ? [...selected, option] : selected.filter((item) => item !== option))
               }
             />
-            <span>{option}</span>
+            <span>
+              <MathText text={option} />
+            </span>
           </label>
         ))}
       </div>
@@ -1637,6 +3193,7 @@ function ExamAnswer({
               type="radio"
               name={'question-' + question.id}
               checked={value === option}
+              disabled={disabled}
               onChange={() => onChange(option)}
             />
             <span>{option}</span>
@@ -1651,6 +3208,7 @@ function ExamAnswer({
         type="number"
         step="any"
         value={value ?? ''}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         placeholder="Enter a number…"
       />
@@ -1661,18 +3219,119 @@ function ExamAnswer({
       <input
         type="text"
         value={value || ''}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         placeholder="Type your answer…"
       />
     );
   }
+  if (question.question_type === 'calculation_sci') {
+    return (
+      <div className="exam-text-answer-wrap">
+        {!disabled && (
+          <ScientificCalculator
+            inline
+            onInsertResult={(resultText) =>
+              onChange((value ? String(value).trimEnd() + '\n' : '') + resultText)
+            }
+          />
+        )}
+        <textarea
+          rows={5}
+          value={value || ''}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder="Show your working and final numeric value with units (click Insert into Answer on the calculator above)…"
+        />
+        {typeof value === 'string' && /[$\\]/.test(value) && (
+          <div className="math-live-preview">
+            <span>Formatted Math Preview</span>
+            <MathText as="div" text={value} />
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (question.question_type === 'geogebra_graph') {
+    return (
+      <div className="exam-text-answer-wrap">
+        <GeoGebraPanel inline configNote={question.geogebra_config || ''} />
+        {!disabled && (
+          <div className="exam-dictate-bar">
+            <button
+              type="button"
+              className={'button secondary math-pad-toggle ' + (showMathPad ? 'active' : '')}
+              onClick={() => setShowMathPad((s) => !s)}
+            >
+              {showMathPad ? 'Hide Math Keys' : 'Insert Math (√, x², a/b)'}
+            </button>
+          </div>
+        )}
+        {!disabled && showMathPad && (
+          <MathToolbar
+            compact
+            label="Math Keys"
+            onInsert={(snippet) => onChange((value ? String(value) + ' ' : '') + snippet + ' ')}
+          />
+        )}
+        <textarea
+          rows={5}
+          value={value || ''}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder="Write down coordinates, equations, intersections, and geometric reasoning from your GeoGebra exploration…"
+        />
+      </div>
+    );
+  }
+  const hasMath = typeof value === 'string' && /[$\\]/.test(value);
   return (
-    <textarea
-      rows={question.question_type === 'short' ? 3 : 10}
-      value={value || ''}
-      onChange={(event) => onChange(event.target.value)}
-      placeholder={question.question_type === 'short' ? 'Write your answer…' : 'Write your response here…'}
-    />
+    <div className="exam-text-answer-wrap">
+      {question.question_type === 'multimedia_response' && (
+        <div className="focus-mode-note">
+          <Video size={14} /> Review the attached video or reference file above, then respond clearly below.
+        </div>
+      )}
+      {!disabled && (
+        <div className="exam-dictate-bar">
+          <MicTranscribeButton
+            label="Dictate answer"
+            onTranscript={(transcript) => onChange((value ? String(value).trim() + ' ' : '') + transcript)}
+          />
+          <button
+            type="button"
+            className={'button secondary math-pad-toggle ' + (showMathPad ? 'active' : '')}
+            onClick={() => setShowMathPad((s) => !s)}
+          >
+            {showMathPad ? 'Hide Math Keys' : 'Insert Math (√, x², a/b)'}
+          </button>
+        </div>
+      )}
+      {!disabled && showMathPad && (
+        <MathToolbar
+          compact
+          label="Math Keys"
+          onInsert={(snippet) => onChange((value ? String(value) + ' ' : '') + snippet + ' ')}
+        />
+      )}
+      <textarea
+        rows={question.question_type === 'short' ? 3 : 10}
+        value={value || ''}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={
+          question.question_type === 'short'
+            ? 'Write your answer… (supports $LaTeX$ math)'
+            : 'Write your response here… (use Insert Math above for equations)'
+        }
+      />
+      {hasMath && (
+        <div className="math-live-preview">
+          <span>Formatted Math Preview</span>
+          <MathText as="div" text={value} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1696,6 +3355,7 @@ function PublishedResults({
   const [planBusy, setPlanBusy] = useState(false);
   const [studyPlan, setStudyPlan] = useState<any>(null);
   const [cardsSaved, setCardsSaved] = useState(false);
+  const [cleanStudentPrint, setCleanStudentPrint] = useState(true);
 
   useEffect(() => {
     let alive = true;
@@ -1737,26 +3397,27 @@ function PublishedResults({
   }
 
   const practiceReview = Boolean(results.assessment.practice_review);
-  const questions = (results.questions || []).map((question: any) => ({
+  const allItems = (results.questions || []).map((question: any) => ({
     ...question,
-    practice_correct: practiceReview ? answerMatchesKey(question) : null,
+    practice_correct: practiceReview && isGradableQuestion(question) ? answerMatchesKey(question) : null,
   }));
+  const gradableItems = allItems.filter(isGradableQuestion);
   const reviewQuestions = practiceReview
-    ? questions.filter((question: any) => question.practice_correct === false)
-    : questions.filter(
+    ? gradableItems.filter((question: any) => question.practice_correct === false)
+    : gradableItems.filter(
         (question: any) => question.marks_awarded != null && Number(question.marks_awarded) < Number(question.marks),
       );
-  const visibleQuestions = questionFilter === 'review' ? reviewQuestions : questions;
-  const total = questions.reduce((sum: number, question: any) => sum + Number(question.marks_awarded || 0), 0);
-  const max = questions.reduce((sum: number, question: any) => sum + Number(question.marks || 0), 0);
-  const autoMarked = questions.filter((question: any) => question.practice_correct !== null);
+  const visibleQuestions = questionFilter === 'review' ? reviewQuestions : allItems;
+  const total = gradableItems.reduce((sum: number, question: any) => sum + Number(question.marks_awarded || 0), 0);
+  const max = gradableItems.reduce((sum: number, question: any) => sum + Number(question.marks || 0), 0);
+  const autoMarked = gradableItems.filter((question: any) => question.practice_correct !== null);
   const autoScore = autoMarked.reduce(
     (sum: number, question: any) => sum + (question.practice_correct ? Number(question.marks || 0) : 0),
     0,
   );
   const autoMaximum = autoMarked.reduce((sum: number, question: any) => sum + Number(question.marks || 0), 0);
   const criterionTotals: Record<string, { awarded: number; max: number }> = {};
-  questions.forEach((question: any) =>
+  gradableItems.forEach((question: any) =>
     (question.criteria || []).forEach((item: any) => {
       if (!criterionTotals[item.name]) criterionTotals[item.name] = { awarded: 0, max: 0 };
       criterionTotals[item.name].awarded += Number(item.marks_awarded || 0);
@@ -1786,7 +3447,7 @@ function PublishedResults({
     setNotice('');
     setCardsSaved(false);
     try {
-      const sourceList = reviewQuestions.length ? reviewQuestions : questions;
+      const sourceList = reviewQuestions.length ? reviewQuestions : gradableItems;
       const data = await invokeLearningAI(workspace.rawSb, {
         task: 'study_guide',
         title: results.assessment.title,
@@ -1829,7 +3490,7 @@ function PublishedResults({
   };
 
   return (
-    <div className="page-stack results-page">
+    <div className={'page-stack results-page ' + (cleanStudentPrint ? 'student-print-mode print-no-grades' : '')}>
       <button type="button" className="back-button" onClick={onBack}>
         <ArrowLeft size={16} /> My attempts
       </button>
@@ -1867,7 +3528,7 @@ function PublishedResults({
           {notice}
         </Notice>
       )}
-      {(practiceReview || results.assessment.reveal_marks) && (
+      {(practiceReview || results.assessment.reveal_marks || gradableItems.length > 0) && (
         <div className="review-toolbar">
           <div className="review-filters" role="group" aria-label="Filter questions">
             <button
@@ -1875,7 +3536,7 @@ function PublishedResults({
               className={questionFilter === 'all' ? 'selected' : ''}
               onClick={() => setQuestionFilter('all')}
             >
-              All questions <span>({questions.length})</span>
+              All questions <span>({gradableItems.length})</span>
             </button>
             <button
               type="button"
@@ -1886,6 +3547,17 @@ function PublishedResults({
             </button>
           </div>
           <div className="ai-key-actions">
+            <label className="checkline print-controls" style={{ fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={cleanStudentPrint}
+                onChange={(e) => setCleanStudentPrint(e.target.checked)}
+              />
+              Student mode print (hide grading)
+            </label>
+            <Button type="button" variant="secondary" onClick={() => window.print()}>
+              <Printer size={15} /> Print / PDF
+            </Button>
             <Button type="button" variant="secondary" onClick={buildStudyPlan} disabled={planBusy}>
               <Sparkles size={15} />
               {planBusy ? 'Building plan…' : 'Gemini study plan'}
@@ -1946,7 +3618,31 @@ function PublishedResults({
       {questionFilter === 'review' && visibleQuestions.length === 0 && (
         <Empty title="Nothing to retry here" text="Every marked question earned its full marks." />
       )}
-      {visibleQuestions.map((question: any, index: number) => (
+      {visibleQuestions.map((question: any, index: number) => {
+        if (question.question_type === 'section') {
+          return (
+            <div className="grade-section-divider" key={question.id}>
+              <div className="eyebrow">SECTION</div>
+              <h2>{question.label || question.prompt || 'Section'}</h2>
+              {question.prompt && question.label && question.prompt !== question.label && <p>{question.prompt}</p>}
+            </div>
+          );
+        }
+        if (question.question_type === 'content') {
+          return (
+            <div className="grade-content-card" key={question.id}>
+              {question.label && <strong>{question.label}</strong>}
+              {question.prompt && <p>{question.prompt}</p>}
+              {question.source && <p>{question.source}</p>}
+              {question.image_data_url && (
+                <div className="question-media-preview">
+                  <img src={question.image_data_url} alt={question.label || 'Stimulus graphic'} />
+                </div>
+              )}
+            </div>
+          );
+        }
+        return (
         <article className="result-question" key={question.id}>
           <div className="result-q-title">
             <strong>Question {question.label || index + 1}</strong>
@@ -1969,8 +3665,7 @@ function PublishedResults({
           </div>
           {question.source && (
             <div className="exam-source result-source">
-              <div className="eyebrow">SOURCE</div>
-              <p>{question.source}</p>
+              <MathText as="p" text={question.source} />
               <SpeechButton text={question.source} />
             </div>
           )}
@@ -1979,7 +3674,7 @@ function PublishedResults({
               <img src={question.image_data_url} alt={`Diagram for question ${question.label || index + 1}`} />
             </div>
           )}
-          <p>{question.prompt}</p>
+          <MathText as="p" text={question.prompt} />
           {practiceReview && question.practice_correct !== null && (
             <div className={'practice-answer-status ' + (question.practice_correct ? 'correct' : 'missed')}>
               <strong>{question.practice_correct ? 'You matched the answer guide.' : 'Use this one for another try.'}</strong>
@@ -1987,7 +3682,7 @@ function PublishedResults({
                 <>
                   <p>
                     <span>ANSWER GUIDE</span>
-                    {question.answer_key}
+                    <MathText text={question.answer_key} />
                   </p>
                   <SpeechButton text={question.answer_key} />
                 </>
@@ -2006,25 +3701,44 @@ function PublishedResults({
           {results.assessment.reveal_responses && (
             <div className="result-response">
               <span>YOUR RESPONSE</span>
-              <p>{answerText(question.answer)}</p>
+              <MathText as="p" text={answerText(question.answer)} />
               <SpeechButton text={answerText(question.answer)} />
             </div>
           )}
           {practiceReview && question.explanation && (
             <div className="feedback-box">
               <strong>Why this answer works</strong>
-              <p>{question.explanation}</p>
+              <MathText as="p" text={question.explanation} />
               <SpeechButton text={question.explanation} />
             </div>
           )}
           {results.assessment.reveal_feedback && !practiceReview && question.feedback && (
             <div className="feedback-box">
               <strong>Teacher feedback</strong>
-              <p>{question.feedback}</p>
+              <MathText as="p" text={question.feedback} />
+            </div>
+          )}
+          {Array.isArray(question.peer_reviews) && question.peer_reviews.length > 0 && (
+            <div className="peer-reviews-inspector">
+              <div className="eyebrow">PEER FEEDBACK</div>
+              <div className="peer-review-cards">
+                {question.peer_reviews.map((pr: any, pIdx: number) => (
+                  <article key={pIdx} className="peer-review-card">
+                    <div>
+                      <strong>{pr.reviewer_name || `Peer Reviewer ${pIdx + 1}`}</strong>
+                      <span>
+                        {pr.marks_awarded} / {question.marks} marks
+                      </span>
+                    </div>
+                    {pr.feedback && <MathText as="p" text={pr.feedback} />}
+                  </article>
+                ))}
+              </div>
             </div>
           )}
         </article>
-      ))}
+        );
+      })}
     </div>
   );
 }

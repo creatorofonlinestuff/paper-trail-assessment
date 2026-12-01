@@ -18,8 +18,11 @@ export const users = pgTable('users', {
   email: text('email').notNull(),
   displayName: text('display_name').notNull().default(''),
   username: text('username').unique(),
+  passwordHash: text('password_hash'),
+  authType: text('auth_type').notNull().default('firebase'),
   role: text('role').notNull().default('student'),
-  palette: text('palette').notNull().default('roseberry'),
+  palette: text('palette').notNull().default('roseberry-mint'),
+  studentCode: text('student_code'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -62,8 +65,28 @@ export const assessments = pgTable('assessments', {
   revealResponses: boolean('reveal_responses').notNull().default(false),
   revealMarks: boolean('reveal_marks').notNull().default(true),
   revealFeedback: boolean('reveal_feedback').notNull().default(true),
+  allowPeerViewing: boolean('allow_peer_viewing').notNull().default(false),
+  allowPeerGrading: boolean('allow_peer_grading').notNull().default(false),
+  peerAnonymize: boolean('peer_anonymize').notNull().default(true),
   deliveryMode: text('delivery_mode').notNull().default('browser'),
   lockdownUrl: text('lockdown_url'),
+  sebBrowserExamKey: text('seb_browser_exam_key').notNull().default(''),
+  sebConfigKeyHash: text('seb_config_key_hash').notNull().default(''),
+  sebRequireHash: boolean('seb_require_hash').notNull().default(false),
+  sebQuitPasswordHash: text('seb_quit_password_hash').notNull().default(''),
+  examStakes: text('exam_stakes').notNull().default('FA'),
+  weightPercent: doublePrecision('weight_percent').notNull().default(100),
+  scheduledStartAt: timestamp('scheduled_start_at'),
+  referenceFilesJson: jsonb('reference_files_json')
+    .$type<Array<{ name: string; mime: string; data_url: string; text_excerpt?: string }>>()
+    .notNull()
+    .default([]),
+  globalContext: text('global_context').notNull().default(''),
+  ibProgramme: text('ib_programme').notNull().default('MYP 4–5'),
+  schoolProfile: text('school_profile').notNull().default(''),
+  focusLockEnabled: boolean('focus_lock_enabled').notNull().default(true),
+  maxFocusWarnings: integer('max_focus_warnings').notNull().default(3),
+  blockClipboard: boolean('block_clipboard').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -78,6 +101,12 @@ export const questions = pgTable('questions', {
   prompt: text('prompt').notNull(),
   source: text('source').notNull().default(''),
   imageDataUrl: text('image_data_url').notNull().default(''),
+  videoDataUrl: text('video_data_url').notNull().default(''),
+  geogebraConfig: text('geogebra_config').notNull().default(''),
+  referenceFilesJson: jsonb('reference_files_json')
+    .$type<Array<{ name: string; mime: string; data_url: string; text_excerpt?: string }>>()
+    .notNull()
+    .default([]),
   questionType: text('question_type').notNull().default('long'),
   options: jsonb('options').$type<string[]>().notNull().default([]),
   marks: doublePrecision('marks').notNull().default(1),
@@ -93,6 +122,7 @@ export const attempts = pgTable('attempts', {
     .notNull(),
   studentUid: text('student_uid').notNull(),
   studentName: text('student_name').notNull().default(''),
+  joinedAt: timestamp('joined_at').defaultNow().notNull(),
   startedAt: timestamp('started_at').defaultNow().notNull(),
   endsAt: timestamp('ends_at').notNull(),
   submittedAt: timestamp('submitted_at'),
@@ -101,6 +131,9 @@ export const attempts = pgTable('attempts', {
   questionIds: jsonb('question_ids').$type<string[] | null>(),
   resultVisibilityOverride: text('result_visibility_override').notNull().default('inherit'),
   publishedAt: timestamp('published_at'),
+  focusLossCount: integer('focus_loss_count').notNull().default(0),
+  focusAwaySeconds: integer('focus_away_seconds').notNull().default(0),
+  proctorLocked: boolean('proctor_locked').notNull().default(false),
 });
 
 export const responses = pgTable(
@@ -124,6 +157,31 @@ export const responses = pgTable(
   (table) => [uniqueIndex('responses_attempt_question_idx').on(table.attemptId, table.questionId)],
 );
 
+export const peerReviews = pgTable(
+  'peer_reviews',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    assessmentId: uuid('assessment_id')
+      .references(() => assessments.id, { onDelete: 'cascade' })
+      .notNull(),
+    attemptId: uuid('attempt_id')
+      .references(() => attempts.id, { onDelete: 'cascade' })
+      .notNull(),
+    questionId: uuid('question_id')
+      .references(() => questions.id, { onDelete: 'cascade' })
+      .notNull(),
+    reviewerUid: text('reviewer_uid').notNull(),
+    reviewerName: text('reviewer_name').notNull().default(''),
+    marksAwarded: doublePrecision('marks_awarded'),
+    criterionMarks: jsonb('criterion_marks').$type<Record<string, number>>().notNull().default({}),
+    feedback: text('feedback').notNull().default(''),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('peer_reviews_attempt_question_reviewer_idx').on(table.attemptId, table.questionId, table.reviewerUid),
+  ],
+);
+
 export const studyCards = pgTable('study_cards', {
   id: uuid('id').primaryKey().defaultRandom(),
   ownerUid: text('owner_uid').notNull(),
@@ -143,6 +201,58 @@ export const chatMessages = pgTable('chat_messages', {
   role: text('role').notNull(),
   mode: text('mode').notNull().default('general'),
   content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const examMessages = pgTable('exam_messages', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id')
+    .references(() => assessments.id, { onDelete: 'cascade' })
+    .notNull(),
+  attemptId: uuid('attempt_id')
+    .references(() => attempts.id, { onDelete: 'cascade' })
+    .notNull(),
+  senderUid: text('sender_uid').notNull(),
+  senderName: text('sender_name').notNull().default(''),
+  senderRole: text('sender_role').notNull().default('student'),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const gradingPrompts = pgTable('grading_prompts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  title: text('title').notNull(),
+  promptText: text('prompt_text').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const proctoringEvents = pgTable('proctoring_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id')
+    .references(() => assessments.id, { onDelete: 'cascade' })
+    .notNull(),
+  attemptId: uuid('attempt_id')
+    .references(() => attempts.id, { onDelete: 'cascade' })
+    .notNull(),
+  studentUid: text('student_uid').notNull(),
+  eventType: text('event_type').notNull(),
+  durationSeconds: integer('duration_seconds').notNull().default(0),
+  detail: text('detail').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const aiTrainingExamples = pgTable('ai_training_examples', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  subject: text('subject').notNull().default(''),
+  programme: text('programme').notNull().default('MYP 4–5'),
+  commandTerm: text('command_term').notNull().default(''),
+  questionPrompt: text('question_prompt').notNull(),
+  markscheme: text('markscheme').notNull().default(''),
+  studentSample: text('student_sample').notNull(),
+  awardedScore: text('awarded_score').notNull(),
+  examinerNotes: text('examiner_notes').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

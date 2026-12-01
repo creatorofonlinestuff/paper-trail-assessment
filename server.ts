@@ -6,37 +6,80 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
-import { requireAuth, AuthedRequest } from './src/middleware/auth.ts';
-import { claimTeacherRole, getOrCreateUser, hasTeacherAccount, updateUserProfile } from './src/db/users.ts';
+import { requireAuth, signPapertrailToken, verifyPapertrailToken, type AuthedRequest } from './src/middleware/auth.ts';
+import { isSebHandshakeValid } from './src/middleware/seb.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import { decodeSebFileBuffer } from './src/lib/sebHash.ts';
+import { generateSebConfigXml } from './src/lib/sebUtils.ts';
+import {
+  BRUTAL_IB_EXAMINER_PROMPT,
+  IB_LANG_LIT_STRICT_RUBRIC,
+  ULTRA_STRICT_EXAMINER_PROMPT,
+  isIbLangLitContext,
+  parseMixedAccessCode,
+} from './src/lib/paperUtils.ts';
+import { ensureDatabaseSchema } from './src/db/index.ts';
+import {
+  authenticateLocalUser,
+  claimTeacherRole,
+  createGuestUser,
+  findOrCreateStudentByCode,
+  getOrCreateUser,
+  hasTeacherAccount,
+  registerLocalUser,
+  updateUserProfile,
+} from './src/db/users.ts';
 import {
   addExtraTimeToAttempt,
   appendChatMessages,
   clearChatHistory,
+  createAiTrainingExample,
   createCriterion,
+  createGradingPrompt,
   createSubject,
+  deleteAiTrainingExample,
   deleteCriterion,
+  deleteGradingPrompt,
   deleteStudyCard,
   deleteSubject,
+  forceFinalizeAttempt,
   getAssessmentForEdit,
+  getAssessmentProctoringEvents,
+  getAssessmentsForBulkExport,
+  getAttemptDeliveryMode,
   getAttemptExamBundle,
+  getAttemptIntegrityContext,
+  getAttemptSebConfig,
   getAttemptStatus,
+  getPeerReviewMatrix,
   getStudentPublishedResults,
   getTeacherAssessmentMatrix,
   insertStudyCards,
+  joinAssessmentAttempt,
+  listAiTrainingExamples,
+  listAttemptMessages,
   listChatHistory,
+  listGradingPrompts,
+  listPeerReviewAssessments,
   listPracticePapers,
   listStudentAttempts,
   listStudyCards,
+  listTeacherAssessmentMessages,
   listTeacherAssessments,
   listTeacherSubjectsAndCriteria,
   lookupAssessmentByCode,
+  lookupAssessmentSebConfig,
+  recordProctorEvent,
   renameSubject,
   saveAssessmentWithQuestions,
   saveGradesForAttempt,
+  savePeerReviewGrades,
+  sendAttemptMessage,
   setAttemptPublishOverride,
   startOrResumeAttempt,
   startTargetedRetry,
   submitAttempt,
+  unlockProctoredAttempt,
   updateAssessmentPatch,
   updateCriterion,
   updateStudyCardReview,
@@ -102,14 +145,49 @@ function toAssessmentDto(a: any) {
     reveal_responses: Boolean(a.revealResponses),
     reveal_marks: Boolean(a.revealMarks),
     reveal_feedback: Boolean(a.revealFeedback),
+    allow_peer_viewing: Boolean(a.allowPeerViewing),
+    allow_peer_grading: Boolean(a.allowPeerGrading),
+    peer_anonymize: a.peerAnonymize === undefined ? true : Boolean(a.peerAnonymize),
+    is_creator: a.isCreator !== undefined ? Boolean(a.isCreator) : undefined,
     delivery_mode: a.deliveryMode || 'browser',
     lockdown_url: a.lockdownUrl || null,
+    seb_browser_exam_key: a.sebBrowserExamKey || '',
+    seb_config_key_hash: a.sebConfigKeyHash || '',
+    seb_require_hash: Boolean(a.sebRequireHash),
+    has_quit_password: Boolean(a.sebQuitPasswordHash),
+    has_seb_key: Boolean(a.sebBrowserExamKey || a.sebConfigKeyHash),
+    exam_stakes: a.examStakes || 'FA',
+    weight_percent: Number(a.weightPercent ?? 100),
+    scheduled_start_at: a.scheduledStartAt ? new Date(a.scheduledStartAt).toISOString() : null,
+    reference_files: Array.isArray(a.referenceFilesJson) ? a.referenceFilesJson : [],
+    global_context: a.globalContext || '',
+    ib_programme: a.ibProgramme || 'MYP 4–5',
+    school_profile: a.schoolProfile || '',
+    focus_lock_enabled: a.focusLockEnabled === undefined ? true : Boolean(a.focusLockEnabled),
+    max_focus_warnings: Number(a.maxFocusWarnings ?? 3),
+    block_clipboard: a.blockClipboard === undefined ? true : Boolean(a.blockClipboard),
     question_count: a.questionCount ?? undefined,
     total_marks: a.totalMarks ?? undefined,
     attempt_count: a.attemptCount ?? undefined,
+    joined_count: a.joinedCount ?? undefined,
     submission_count: a.submissionCount ?? undefined,
     created_at: a.createdAt,
     updated_at: a.updatedAt,
+  };
+}
+
+function toPeerReviewDto(p: any) {
+  return {
+    id: p.id,
+    assessment_id: p.assessmentId,
+    attempt_id: p.attemptId,
+    question_id: p.questionId,
+    reviewer_uid: p.reviewerUid,
+    reviewer_name: p.reviewerName || 'Peer',
+    marks_awarded: Number(p.marksAwarded ?? 0),
+    criterion_marks: p.criterionMarks || {},
+    feedback: p.feedback || '',
+    updated_at: p.updatedAt,
   };
 }
 
@@ -122,6 +200,9 @@ function toQuestionDto(q: any) {
     prompt: q.prompt,
     source: q.source || '',
     image_data_url: q.imageDataUrl || '',
+    video_data_url: q.videoDataUrl || '',
+    geogebra_config: q.geogebraConfig || '',
+    reference_files: Array.isArray(q.referenceFilesJson) ? q.referenceFilesJson : [],
     question_type: q.questionType || 'long',
     options: Array.isArray(q.options) ? q.options : [],
     marks: Number(q.marks ?? 1),
@@ -137,6 +218,7 @@ function toAttemptDto(a: any) {
     assessment_id: a.assessmentId,
     student_id: a.studentUid,
     student: { display_name: a.studentName || 'Student' },
+    joined_at: a.joinedAt || a.startedAt,
     started_at: a.startedAt,
     ends_at: a.endsAt,
     submitted_at: a.submittedAt,
@@ -145,7 +227,60 @@ function toAttemptDto(a: any) {
     question_ids: a.questionIds || null,
     result_visibility_override: a.resultVisibilityOverride || 'inherit',
     published_at: a.publishedAt || null,
+    focus_loss_count: Number(a.focusLossCount ?? 0),
+    focus_away_seconds: Number(a.focusAwaySeconds ?? 0),
+    proctor_locked: Boolean(a.proctorLocked),
     assessment: a.assessment || undefined,
+  };
+}
+
+function toProctorEventDto(e: any) {
+  return {
+    id: e.id,
+    assessment_id: e.assessmentId,
+    attempt_id: e.attemptId,
+    student_id: e.studentUid,
+    event_type: e.eventType,
+    duration_seconds: Number(e.durationSeconds ?? 0),
+    detail: e.detail || '',
+    created_at: e.createdAt,
+  };
+}
+
+function toAiTrainingDto(t: any) {
+  return {
+    id: t.id,
+    subject: t.subject || '',
+    programme: t.programme || 'MYP 4–5',
+    command_term: t.commandTerm || '',
+    question_prompt: t.questionPrompt,
+    markscheme: t.markscheme || '',
+    student_sample: t.studentSample,
+    awarded_score: t.awardedScore,
+    examiner_notes: t.examinerNotes || '',
+    created_at: t.createdAt,
+  };
+}
+
+function toExamMessageDto(m: any) {
+  return {
+    id: m.id,
+    assessment_id: m.assessmentId,
+    attempt_id: m.attemptId,
+    sender_id: m.senderUid,
+    sender_name: m.senderName || 'User',
+    sender_role: m.senderRole || 'student',
+    content: m.content,
+    created_at: m.createdAt,
+  };
+}
+
+function toGradingPromptDto(p: any) {
+  return {
+    id: p.id,
+    title: p.title,
+    prompt_text: p.promptText,
+    created_at: p.createdAt,
   };
 }
 
@@ -164,6 +299,30 @@ function toStudyCardDto(c: any) {
   };
 }
 
+async function resolveOptionalUid(req: express.Request): Promise<string | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.split('Bearer ')[1].trim();
+  if (!token) return null;
+  if (token.startsWith('pt_')) {
+    return verifyPapertrailToken(token)?.uid || null;
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    return decoded.uid || null;
+  } catch {
+    return null;
+  }
+}
+
+function isVerifiedOwnerPreview(req: AuthedRequest, ownerUid?: string | null): boolean {
+  const requested =
+    req.query?.owner_preview === '1' ||
+    req.header('X-Papertrail-Owner-Preview') === '1' ||
+    Boolean((req.body as any)?.owner_preview);
+  return Boolean(requested && ownerUid && req.uid && req.uid === ownerUid);
+}
+
 /* ---------- Structured AI Tasks (gemini-4-hydrogen, free-tier) ---------- */
 
 interface LearningTaskSpec {
@@ -172,29 +331,117 @@ interface LearningTaskSpec {
   responseSchema: Record<string, unknown>;
 }
 
-function buildLearningTask(body: Record<string, unknown>): LearningTaskSpec {
+function formatTrainingExamplesContext(examples: any[]): string {
+  if (!examples.length) return '';
+  const sample = examples.slice(0, 6).map((ex, i) => ({
+    exemplar: i + 1,
+    programme: ex.programme || '',
+    subject: ex.subject || '',
+    command_term: ex.commandTerm ?? ex.command_term ?? '',
+    question_prompt: String(ex.questionPrompt ?? ex.question_prompt ?? '').slice(0, 400),
+    markscheme: String(ex.markscheme || '').slice(0, 400),
+    student_sample: String(ex.studentSample ?? ex.student_sample ?? '').slice(0, 700),
+    awarded_score: ex.awardedScore ?? ex.awarded_score ?? '',
+    examiner_notes: String(ex.examinerNotes ?? ex.examiner_notes ?? '').slice(0, 400),
+  }));
+  return (
+    '\n\nTEACHER IB CALIBRATION EXEMPLARS (Match this exact marking strictness, score ceiling, and examiner tone):\n' +
+    JSON.stringify(sample)
+  );
+}
+
+function inferCurriculumBoard(programme = '', explicitBoard = ''): 'IB' | 'Cambridge' | 'CBSE' | 'Universal' {
+  const b = String(explicitBoard || '').trim();
+  if (b === 'IB' || b === 'Cambridge' || b === 'CBSE' || b === 'Universal') return b;
+  const p = String(programme || '').toLowerCase();
+  if (p.includes('cambridge') || p.includes('igcse') || p.includes('a-level') || p.includes('o-level')) return 'Cambridge';
+  if (p.includes('cbse') || p.includes('ncert')) return 'CBSE';
+  if (p.includes('ib') || p.includes('myp') || p.includes('pyp')) return 'IB';
+  return 'Universal';
+}
+
+function boardExaminerRules(board: 'IB' | 'Cambridge' | 'CBSE' | 'Universal'): string {
+  if (board === 'Cambridge') {
+    return 'CAMBRIDGE (IGCSE / AS / A-LEVEL) MARKING DISCIPLINE: Enforce strict Method (M1), Accuracy (A1), Independent (B1), and Explanation (E1) mark separation. Correct final numerical values without explicit valid working earn zero M-marks. Missing physical units, incorrect significant figures (must be 3 s.f. unless otherwise stated), or imprecise syllabus phrasing immediately forfeit A1/B1 marks.';
+  }
+  if (board === 'CBSE') {
+    return 'CBSE BOARD MARKING DISCIPLINE: Apply strict official CBSE Marking Scheme value-points and step-marking allocation. Deduct marks immediately for missing formula statement, incorrect algebraic substitution, omitted S.I. units, unlabeled diagrams/directions, or missing mandatory NCERT technical terms.';
+  }
+  if (board === 'IB') {
+    return 'IB EXAMINER MARKING DISCIPLINE: Enforce strict IB command-term execution ("Outline", "Explain", "Analyse", "Evaluate", "To what extent") and criterion band ceilings. Mere narrative/definitions on an Evaluate/Analyse prompt cap the score in the lowest descriptor band (<= 25%).';
+  }
+  return 'UNIVERSAL STRICT CHIEF-EXAMINER DISCIPLINE: Award marks strictly for verified conceptual steps, accurate evidence, and explicit technical precision. Never award points for vague prose or restating the question.';
+}
+
+function buildLearningTask(
+  body: Record<string, unknown>,
+  trainingExamples: any[] = [],
+  onlineResearchContext = '',
+): LearningTaskSpec {
   const task = String(body.task || '');
 
   if (task === 'paper') {
-    const count = Math.max(3, Math.min(15, Number(body.count) || 8));
+    const count = Math.max(3, Math.min(20, Number(body.count) || 8));
     const criteriaList = Array.isArray(body.criteria) ? body.criteria : [];
+    const examStakes = String(body.exam_stakes || 'FA');
+    const ibProgramme = String(body.ib_programme || 'MYP 4–5');
+    const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
+    const difficulty = String(body.difficulty || 'balanced');
+    const globalContext = String(body.global_context || '').trim();
+    const schoolProfile = String(body.school_profile || '').trim();
+    const statementOfInquiry = String(body.statement_of_inquiry || '').trim();
+    const includeSections = body.include_sections !== false;
+
+    const difficultyGuidance =
+      difficulty === 'toughest'
+        ? 'ULTRA-CHALLENGING / TOUGHEST EXAM FROM SCRATCH: Engineer top-differentiation, unseen, Olympiad/Paper-2/Paper-3 caliber questions that CANNOT be solved by rote recall. Require multi-step analytical synthesis, unfamiliar real-world stimulus interpretation, boundary/edge-case traps, and cross-topic transfer. Whenever mathematical, scientific, statistical, or economic expressions appear, format them cleanly using standard LaTeX delimiters (`$...$` inline, `$$...$$` for key equations). Every `answer_key` must contain an uncompromising step-by-step markscheme (M1/A1/B1, CBSE value-points, or IB criterion bands) including common traps students fall into.'
+        : difficulty === 'rigorous'
+          ? 'RIGOROUS SUMMATIVE STANDARD: Challenge upper-band students with authentic multi-part questions, clean LaTeX (`$...$` / `$$...$$`) for equations where applicable, and strict point-by-point markschemes.'
+          : 'CLEAR BALANCED PROGRESSION: Scaffold from foundational checks to core application and one rich extended transfer item. Use crisp LaTeX (`$...$` / `$$...$$`) wherever formulas or symbols appear.';
+
+    const boardArchitecture =
+      board === 'Cambridge'
+        ? 'Format in authentic Cambridge Assessment (IGCSE / AS / A-Level) paper style: structured tiered parts (a), (b)(i), (b)(ii), exact Cambridge command words ("State", "Deduce", "Determine", "Show that", "Evaluate"), numeric precision prompts (e.g. 3 s.f., units), and explicit M1/A1/B1 mark breakdowns in answer_key.'
+        : board === 'CBSE'
+          ? 'Format in authentic CBSE Board Sample/Board Question Paper style: clear Competency-Based / Assertion-Reasoning / Case-Study Source-Based Sections + Short Answer & Long Answer questions with step-by-step NCERT value-point markschemes and S.I. units in answer_key.'
+          : board === 'IB'
+            ? 'Format in authentic International Baccalaureate (IB MYP/DP) assessment style aligned with Bloom’s Taxonomy, Global Context stimuli, command terms ("Outline", "Explain", "Analyse", "Evaluate", "To what extent"), and criterion-level rubric points in answer_key.'
+            : 'Format cleanly with logical Sections, stimulus Data/Text Content blocks, varied question types, and airtight step-by-step markschemes in answer_key.';
+
+    const stakesGuidance =
+      examStakes === 'Final Exam' || examStakes === 'Term End'
+        ? 'High-stakes formal examination: structure with clearly named `section` dividers (marks: 0) and rich empirical data/source `content` items (marks: 0) followed by demanding multi-part questions.'
+        : examStakes === 'SA'
+          ? 'Summative Assessment (SA): include structured sections, unseen stimulus material (`content` or question `source`), and steep progression to top-band evaluation.'
+          : 'Formative / Practice check: crisp progression checking exact conceptual mastery, terminology, and multi-step reasoning.';
+
     return {
       systemInstruction:
-        "You are an assessment design assistant grounded in Bloom's Taxonomy and constructive alignment. " +
-        'Draft clear, fair questions strictly from the provided source material. Include a balanced mix of recall, ' +
-        'comprehension, and analysis questions. Every question must include an accurate answer_key and a concise ' +
-        'self-check explanation. Do not invent facts outside the provided material.',
+        `You are an elite Chief Examination Paper Setter across IB, Cambridge (CAIE), and CBSE boards. ` +
+        `${boardArchitecture} ${stakesGuidance} ${difficultyGuidance} ` +
+        'You MAY include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
+        'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed. Never invent fake references.',
       prompt:
+        `Curriculum Board: ${board}\n` +
+        `Programme / Level: ${ibProgramme}\n` +
+        `Exam Stakes: ${examStakes}\n` +
+        `Target Difficulty: ${difficulty.toUpperCase()}\n` +
         `Subject: ${body.subject || 'General'}\n` +
-        `Grade/Level: ${body.grade || 'Not specified'}\n` +
+        `Grade/Year: ${body.grade || 'Not specified'}\n` +
         `Topic: ${body.topic || 'From notes'}\n` +
-        `Target question count: ${count}\n` +
+        (globalContext ? `IB Global Context: ${globalContext}\n` : '') +
+        (statementOfInquiry ? `Statement of Inquiry / Focus: ${statementOfInquiry}\n` : '') +
+        (schoolProfile ? `School Profile & Pedagogical Style: ${schoolProfile}\n` : '') +
+        `Target gradable question count: ${count} (${includeSections ? 'include Section headers & rich Content stimuli' : 'questions only'})\n` +
         (criteriaList.length
           ? `Available rubric criteria: ${criteriaList
               .map((c: { name?: string; max_level?: number }) => `${c.name} (max ${c.max_level})`)
               .join(', ')}\n`
           : '') +
-        `\nStudy material:\n${String(body.material || '').slice(0, 18000)}`,
+        (onlineResearchContext
+          ? `\nLIVE ONLINE SYLLABUS, EXAMINER REPORT & EMPIRICAL DATA BRIEFING (use real syllabus objectives, challenging traps, and verified facts below to craft original unseen questions):\n${onlineResearchContext.slice(0, 7000)}\n`
+          : '') +
+        `\nTeacher Notes / Source material / Syllabus extract:\n${String(body.material || '').slice(0, 16000)}`,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -215,6 +462,8 @@ function buildLearningTask(body: Record<string, unknown>): LearningTaskSpec {
                     question_type: {
                       type: Type.STRING,
                       enum: [
+                        'section',
+                        'content',
                         'long',
                         'short',
                         'fill_blank',
@@ -222,6 +471,9 @@ function buildLearningTask(body: Record<string, unknown>): LearningTaskSpec {
                         'multiple_select',
                         'true_false',
                         'numeric',
+                        'geogebra_graph',
+                        'calculation_sci',
+                        'multimedia_response',
                       ],
                     },
                     options: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -344,16 +596,50 @@ function buildLearningTask(body: Record<string, unknown>): LearningTaskSpec {
   }
 
   if (task === 'grading_assist') {
+    const qLabel = String(body.question_label || '').trim();
+    const totalQs = Number(body.total_questions || 1);
+    const paperTitle = String(body.paper_title || '').trim();
+    const customPrompt = String(body.custom_prompt || '').trim();
+    const strictness = String(body.strictness || 'ultra_strict');
+    const board = inferCurriculumBoard(String(body.ib_programme || ''), String(body.board || ''));
+    const schoolProfile = String(body.school_profile || '').trim();
+    const rawAnswer = String(body.answer || '').trim();
+    const answerIsEmpty = !rawAnswer || rawAnswer.toLowerCase() === 'no response';
+    const examplesCtx = formatTrainingExamplesContext(trainingExamples);
+    const isLangLit = isIbLangLitContext(String(body.subject || paperTitle), String(body.ib_programme || ''), String(body.prompt || ''));
+    const strictDirectives =
+      strictness === 'ultra_strict'
+        ? `\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+        : strictness === 'brutal_ib'
+          ? `\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+          : `\n\n${boardExaminerRules(board)}`;
+
     return {
       systemInstruction:
-        "You are a teacher's formative feedback co-pilot grounded in Hattie & Timperley's Feed Up / Feed Back / Feed Forward model. " +
-        'Draft constructive, specific, student-facing feedback that cites what the student demonstrated, any missing criterion ' +
-        "elements, and one actionable next step. Suggest tentative marks within each criterion's max_marks as an advisory starting point for the teacher.",
+        (strictness === 'ultra_strict'
+          ? `You are a ZERO-MERCY Chief Examiner (${board}) marking ONE individual student answer at maximum official examination strictness. Zero sympathy marks, zero grade inflation, zero benefit of the doubt. `
+          : strictness === 'brutal_ib'
+            ? `You are a rigorous senior ${board} Chief Examiner marking ONE individual student answer strictly against official markschemes and command terms. `
+            : `You are an experienced ${board} subject teacher writing direct formative comments on ONE individual student answer. `) +
+        'Your tone must feel authentic, grounded, and specific — never stiff, templated, or robotic.\n\n' +
+        'CRITICAL CONSISTENCY RULES (MUST FOLLOW):\n' +
+        '1. You are commenting on ONE SINGLE QUESTION ONLY (not a whole exam paper). NEVER write "This assessment asks", "The assessment asks", "Across this assessment", "In this test overall", or "This paper tests". Instead, speak directly about "this question", "your response", or the specific concept/command term here.\n' +
+        '2. NEVER output textbook headings or labels like "Feed Up:", "Feed Back:", "Feed Forward:", "Strengths:", or "Next Steps:". Write 3–5 flowing, concise sentences in plain examiner prose.\n' +
+        '3. If the student actually wrote text, quote a brief 3–7 word phrase from their answer so they know you genuinely read their work, state clearly what earned credit vs. what markscheme point, unit/working step, or command-term execution is missing for full marks, and end with the exact missing requirement.\n' +
+        '4. If the student left the answer blank or wrote "No response", assign 0 marks immediately and state cleanly what exact steps/points were required.\n' +
+        '5. Suggest tentative marks strictly within each criterion\'s max_marks.' +
+        (schoolProfile ? `\n\nSCHOOL CONTEXT:\n${schoolProfile}` : '') +
+        strictDirectives +
+        examplesCtx +
+        (customPrompt ? `\n\nTEACHER CUSTOM GRADING INSTRUCTION:\n${customPrompt}` : ''),
       prompt:
-        `Question (${body.marks} marks): ${body.prompt}\n` +
-        (body.source ? `Source text: ${body.source}\n` : '') +
-        (Array.isArray(body.criteria) && body.criteria.length ? `Criteria: ${JSON.stringify(body.criteria)}\n` : '') +
-        `Student response:\n${String(body.answer || '').slice(0, 5000)}`,
+        (paperTitle ? `Paper context (${board}): ${paperTitle} (${totalQs} question${totalQs === 1 ? '' : 's'} total)\n` : '') +
+        `Single Question Being Graded${qLabel ? ` (${qLabel})` : ''} — Worth ${body.marks} marks:\n` +
+        `Prompt: ${body.prompt}\n` +
+        (body.source ? `Accompanying source excerpt: ${body.source}\n` : '') +
+        (body.answer_key ? `Teacher mark scheme / key points: ${body.answer_key}\n` : '') +
+        (Array.isArray(body.criteria) && body.criteria.length ? `Linked criteria: ${JSON.stringify(body.criteria)}\n` : '') +
+        `Student's answer to this question:\n${answerIsEmpty ? '[BLANK / NO RESPONSE SUBMITTED]' : rawAnswer.slice(0, 5000)}`,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -379,6 +665,79 @@ function buildLearningTask(body: Record<string, unknown>): LearningTaskSpec {
           },
         },
         required: ['suggestion'],
+      },
+    };
+  }
+
+  if (task === 'grade_whole_paper') {
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40);
+    const customPrompt = String(body.custom_prompt || '').trim();
+    const strictness = String(body.strictness || 'ultra_strict');
+    const board = inferCurriculumBoard(String(body.ib_programme || ''), String(body.board || ''));
+    const schoolProfile = String(body.school_profile || '').trim();
+    const paperTitle = String(body.paper_title || 'Assessment').trim();
+    const studentName = String(body.student_name || 'Student').trim();
+    const examplesCtx = formatTrainingExamplesContext(trainingExamples);
+    const isLangLit = isIbLangLitContext(
+      String(body.subject || paperTitle),
+      String(body.ib_programme || ''),
+      items.map((it: any) => String(it?.prompt || '')).join(' ').slice(0, 500),
+    );
+    const strictDirectives =
+      strictness === 'ultra_strict'
+        ? `\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+        : strictness === 'brutal_ib'
+          ? `\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+          : `\n\n${boardExaminerRules(board)}`;
+
+    return {
+      systemInstruction:
+        (strictness === 'ultra_strict'
+          ? `You are a ZERO-MERCY Chief Examiner (${board}) grading an entire student script question by question at maximum strictness. Zero sympathy marks, zero grade inflation, zero benefit of the doubt for vague phrasing.`
+          : strictness === 'brutal_ib'
+            ? `You are a strict senior ${board} Chief Examiner grading an entire student script question by question. Zero grade inflation, zero generic praise.`
+            : `You are an experienced ${board} subject examiner evaluating an entire student exam script question by question. `) +
+        'For EACH question in the list, evaluate the student\'s response strictly against the question marks, mark scheme (answer_key), board rules, and linked criteria.\n\n' +
+        'RULES FOR EACH QUESTION GRADE:\n' +
+        '1. Grade every provided question_id independently and return exact question_id strings.\n' +
+        '2. marks_awarded must be a number between 0 and that question\'s max marks. If linked criteria are present, distribute criterion_suggestions within each criterion\'s max_marks so their sum matches marks_awarded.\n' +
+        '3. Write 2–4 specific, natural examiner sentences per question quoting what they actually wrote (never robotic labels like "Feed Up:" and never write "this assessment asks" on a single question). For blank or hand-wavy answers, assign 0 marks immediately and state the exact required point/step.\n' +
+        (schoolProfile ? `\nSCHOOL CONTEXT:\n${schoolProfile}` : '') +
+        strictDirectives +
+        examplesCtx +
+        (customPrompt ? `\n\nTEACHER SAVED GRADING PROMPT / STRICTNESS RULES:\n${customPrompt}` : ''),
+      prompt:
+        `Curriculum Board: ${board}\nPaper: ${paperTitle}\nStudent: ${studentName}\n` +
+        `Questions & student responses to evaluate:\n${JSON.stringify(items).slice(0, 28000)}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          grades: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question_id: { type: Type.STRING },
+                marks_awarded: { type: Type.NUMBER },
+                feedback: { type: Type.STRING },
+                criterion_suggestions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      criterion_id: { type: Type.STRING },
+                      suggested_marks: { type: Type.NUMBER },
+                    },
+                    required: ['criterion_id', 'suggested_marks'],
+                  },
+                },
+              },
+              required: ['question_id', 'marks_awarded', 'feedback', 'criterion_suggestions'],
+            },
+          },
+          overall_summary: { type: Type.STRING },
+        },
+        required: ['grades'],
       },
     };
   }
@@ -470,13 +829,77 @@ function buildLearningTask(body: Record<string, unknown>): LearningTaskSpec {
     };
   }
 
+  if (task === 'suggest_subject_criteria') {
+    const subjectName = String(body.subject_name || 'Subject').trim();
+    const board = inferCurriculumBoard(String(body.programme || ''), String(body.board || ''));
+    return {
+      systemInstruction:
+        `You are an expert ${board} curriculum coordinator. Suggest 3–5 core assessment criteria (e.g. Criterion A, B, C, D) for "${subjectName}" under ${board} standards, with max level (typically 8) and a concise descriptor.`,
+      prompt: `Subject: ${subjectName}\nBoard: ${board}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          criteria: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                max_level: { type: Type.NUMBER },
+                descriptor: { type: Type.STRING },
+              },
+              required: ['name', 'max_level', 'descriptor'],
+            },
+          },
+        },
+        required: ['criteria'],
+      },
+    };
+  }
+
+  if (task === 'adaptive_debate_turn') {
+    return {
+      systemInstruction:
+        'You are an adaptive AI debate sparring partner and Chief Examiner coach. Analyze the student\'s argument, score their Claim, Evidence, and Rebuttal (0–10), determine the appropriate rigor level ("accessible", "balanced", or "rigorous"), provide a sharp counter-argument, and ask 1–2 precise challenge questions.',
+      prompt:
+        `Motion: ${body.motion}\nStudent Side: ${body.side}\n` +
+        `Prior round history: ${JSON.stringify(body.history || [])}\n` +
+        `Student latest argument:\n${String(body.argument || '').slice(0, 4000)}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          turn: {
+            type: Type.OBJECT,
+            properties: {
+              counterargument: { type: Type.STRING },
+              challenge_question: { type: Type.STRING },
+              target_rigor: { type: Type.STRING, enum: ['accessible', 'balanced', 'rigorous'] },
+              scores: {
+                type: Type.OBJECT,
+                properties: {
+                  claim: { type: Type.NUMBER },
+                  evidence: { type: Type.NUMBER },
+                  rebuttal: { type: Type.NUMBER },
+                },
+                required: ['claim', 'evidence', 'rebuttal'],
+              },
+              critique: { type: Type.STRING },
+            },
+            required: ['counterargument', 'challenge_question', 'target_rigor', 'scores', 'critique'],
+          },
+        },
+        required: ['turn'],
+      },
+    };
+  }
+
   throw new Error('Unsupported AI task: ' + String(task || 'unknown'));
 }
 
 function buildChatSystemInstruction(mode: string, roleContext = 'teacher', extraContext = '') {
   const base =
-    'You are Papertrail Assistant, an expert IB MYP / TEA assessment coach, rubric specialist, and study partner. ' +
-    'Be clear, direct, and pedagogical.';
+    'You are Papertrail Assistant, an insightful subject educator, examiner, and study mentor. ' +
+    'Write in clear, natural human language — direct, thoughtful, never robotic.';
   const contextLine = extraContext ? `\nCurrent workspace context: ${extraContext}` : '';
 
   if (mode === 'paper_maker') {
@@ -489,48 +912,730 @@ function buildChatSystemInstruction(mode: string, roleContext = 'teacher', extra
   }
   if (mode === 'grading_coach') {
     return (
-      `${base} Mode: Grading Coach. Help calibrate marking criteria, unpack rubric level descriptors, apply Hattie & Timperley formative feedback (Feed Up, Feed Back, Feed Forward), and resolve borderline scoring decisions fairly.` +
+      `${base} Mode: Grading Coach. Help calibrate marking criteria, unpack rubric descriptors, and craft warm, plain-spoken teacher feedback that quotes student reasoning and suggests concrete improvements. ` +
+      'When advising on a single question, speak directly about that question (never refer to a single question as "the whole assessment").' +
+      contextLine
+    );
+  }
+  if (mode === 'standout_arguments') {
+    return (
+      `${base} Mode: Standout Arguments & Top-Band Angles. Help the user move beyond obvious textbook points into original, nuanced, top-band theses, sharp counter-arguments with crisp rebuttals, and memorable real-world statistics/case studies backed by web search when enabled.` +
+      contextLine
+    );
+  }
+  if (mode === 'search_stats') {
+    return (
+      `${base} Mode: Real Statistics & Live Evidence (Google Search Grounding). Provide verified real-world statistics, dates, institutional data, and empirical comparisons from search results, naming the source or year clearly.` +
+      contextLine
+    );
+  }
+  if (mode === 'chief_examiner_langlit') {
+    return (
+      `${base} Mode: IB Language & Literature Chief Examiner (Zero Lenience). ` +
+      'Critique literary essays, unseen commentary drafts, and thesis statements strictly on Criterion A/B/C/D: reject plot summary immediately, insist on authorial techniques + textual quotations + effect on the reader, and highlight the exact missing analysis keeping work below Band 7.' +
+      contextLine
+    );
+  }
+  if (mode === 'toughest_paper_author') {
+    return (
+      `${base} Mode: Toughest Paper & Edge-Case Problem Author. ` +
+      'Draft hard unseen synthesis questions, tricky distractors, LaTeX math/science problems, and watertight markschemes. When asked to draft paper questions, append the ```json {"questions":[...]} ``` block.' +
       contextLine
     );
   }
   if (mode === 'study_tips') {
     return (
-      `${base} Mode: Study & Exam Strategy Coach. Teach evidence-backed retrieval practice, command-term decoding, time-budgeting on timed exams, and TEA case-study structuring without giving away answers during live exams.` +
+      `${base} Mode: Study & Exam Strategy Coach. Teach evidence-backed retrieval practice, command-term decoding, time-budgeting on timed exams, and case-study structuring without giving away answers during live exams.` +
       contextLine
     );
   }
   return `${base} Mode: General Academic Assistant.${contextLine}`;
 }
 
+function extractWebSources(response: any): Array<{ title: string; uri: string }> {
+  const candidate = response?.candidates?.[0];
+  const metadata: any = candidate?.groundingMetadata || {};
+  const rawChunks: any[] = Array.isArray(metadata.groundingChunks) ? metadata.groundingChunks : [];
+  const seen = new Set<string>();
+  const sources: Array<{ title: string; uri: string }> = [];
+  for (const chunk of rawChunks) {
+    const uri = chunk?.web?.uri;
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    sources.push({
+      title: String(chunk.web.title || uri),
+      uri: String(uri),
+    });
+  }
+  return sources;
+}
+
+function formatGeminiError(error: unknown, fallback: string): { status: number; message: string } {
+  const raw = error instanceof Error ? error.message : String(error || fallback);
+  if (raw.includes('not configured')) {
+    return { status: 503, message: raw };
+  }
+  let parsedMsg = raw;
+  let code = 500;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.error) {
+      code = Number(parsed.error.code) || 500;
+      parsedMsg = String(parsed.error.message || parsedMsg);
+    }
+  } catch {
+    if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) code = 429;
+    else if (raw.includes('503') || raw.includes('UNAVAILABLE')) code = 503;
+  }
+  if (code === 429 || parsedMsg.toLowerCase().includes('quota') || parsedMsg.toLowerCase().includes('rate-limit')) {
+    return {
+      status: 429,
+      message: 'Gemini free-tier rate limit reached right now. Please wait a moment and try again.',
+    };
+  }
+  if (code === 503 || parsedMsg.toLowerCase().includes('high demand') || parsedMsg.toLowerCase().includes('unavailable')) {
+    return {
+      status: 503,
+      message: 'Gemini is experiencing temporary high demand. Please retry in a few seconds.',
+    };
+  }
+  return { status: code >= 400 && code < 600 ? code : 500, message: parsedMsg || fallback };
+}
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: any;
+    systemInstruction?: string;
+    thinkingLevel?: ThinkingLevel;
+    responseMimeType?: string;
+    responseSchema?: any;
+  },
+) {
+  const delays = [400, 1000];
+  let lastErr: any = null;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: params.contents,
+        config: {
+          ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+          ...(params.thinkingLevel ? { thinkingConfig: { thinkingLevel: params.thinkingLevel } } : {}),
+          ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+          ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+        },
+      });
+    } catch (err) {
+      lastErr = err;
+      const fmt = formatGeminiError(err, 'Gemini request failed.');
+      if (fmt.status !== 503 && fmt.status !== 429) {
+        throw err;
+      }
+      if (attempt < delays.length) {
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      }
+    }
+  }
+
+  try {
+    return await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: params.contents,
+      config: {
+        ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+        ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+        ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+      },
+    });
+  } catch (flashErr) {
+    throw lastErr || flashErr;
+  }
+}
+
 async function startServer() {
+  try {
+    await ensureDatabaseSchema();
+  } catch (err) {
+    console.error('Database schema initialization failed:', err);
+    throw err;
+  }
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '15mb' }));
+
+  /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
+
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const user = await registerLocalUser({
+        displayName: String(req.body?.display_name || ''),
+        username: String(req.body?.username || ''),
+        email: String(req.body?.email || ''),
+        password: String(req.body?.password || ''),
+      });
+      const token = signPapertrailToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        kind: 'credentials',
+      });
+      const teacherExists = await hasTeacherAccount();
+      res.json({
+        token,
+        profile: {
+          id: user.uid,
+          email: user.email,
+          display_name: user.displayName,
+          username: user.username,
+          role: user.role,
+          palette: user.palette,
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Registration failed.' });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const user = await authenticateLocalUser(
+        String(req.body?.identifier || req.body?.email || req.body?.username || ''),
+        String(req.body?.password || ''),
+      );
+      const token = signPapertrailToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        kind: 'credentials',
+      });
+      const teacherExists = await hasTeacherAccount();
+      res.json({
+        token,
+        profile: {
+          id: user.uid,
+          email: user.email,
+          display_name: user.displayName,
+          username: user.username,
+          role: user.role,
+          palette: user.palette,
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(401).json({ error: error?.message || 'Sign in failed.' });
+    }
+  });
+
+  app.post('/api/auth/guest-join', async (req, res) => {
+    try {
+      const displayName = String(req.body?.display_name || '').trim();
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      if (!displayName) {
+        res.status(400).json({ error: 'Enter your name before joining.' });
+        return;
+      }
+      if (!code) {
+        res.status(400).json({ error: 'Enter an assessment or peer share code.' });
+        return;
+      }
+      const preview = await lookupAssessmentByCode(code);
+      if (!preview) {
+        res.status(404).json({ error: 'That assessment code was not found or is not open.' });
+        return;
+      }
+      const user = await createGuestUser(displayName);
+      const token = signPapertrailToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        kind: 'guest',
+        guestCode: code,
+      });
+      const teacherExists = await hasTeacherAccount();
+      res.json({
+        token,
+        code,
+        preview,
+        profile: {
+          id: user.uid,
+          email: user.email,
+          display_name: user.displayName,
+          username: user.username,
+          role: user.role,
+          palette: user.palette,
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not join as guest.' });
+    }
+  });
+
+  app.post('/api/auth/mixed-code-join', async (req, res) => {
+    try {
+      const rawMixed = String(req.body?.mixed_code || req.body?.code || '').trim();
+      const displayNameHint = String(req.body?.display_name || '').trim();
+      const parsed = parseMixedAccessCode(rawMixed);
+      if (!parsed.paperCode) {
+        res.status(400).json({ error: 'Enter a valid assessment code (e.g. TEA2026 or TEA2026-S4829A).' });
+        return;
+      }
+      const preview = await lookupAssessmentByCode(parsed.paperCode);
+      if (!preview) {
+        res.status(404).json({ error: 'That assessment code was not found or is not open.' });
+        return;
+      }
+      const studentCode = parsed.studentCode || `S${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+      const user = await findOrCreateStudentByCode(studentCode, displayNameHint || `Student ${studentCode}`);
+      const token = signPapertrailToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        kind: 'guest',
+        guestCode: parsed.paperCode,
+      });
+      const teacherExists = await hasTeacherAccount();
+      res.json({
+        token,
+        code: parsed.paperCode,
+        student_code: user.studentCode || studentCode,
+        preview,
+        profile: {
+          id: user.uid,
+          email: user.email,
+          display_name: user.displayName,
+          username: user.username,
+          role: user.role,
+          palette: user.palette,
+          student_code: user.studentCode || studentCode,
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not join with mixed access code.' });
+    }
+  });
+
+  app.post('/api/auth/seb-handoff', async (req, res) => {
+    try {
+      const handoffToken = String(req.body?.token || '').trim();
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      const parsed = verifyPapertrailToken(handoffToken);
+      if (!parsed) {
+        res.status(401).json({ error: 'SEB auto-login token expired or invalid. Sign in manually.' });
+        return;
+      }
+      const user = await getOrCreateUser(parsed.uid, parsed.email || '', parsed.displayName || 'Student');
+      const teacherExists = await hasTeacherAccount();
+      const preview = code ? await lookupAssessmentByCode(code).catch(() => null) : null;
+      const freshToken = signPapertrailToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        kind: parsed.kind,
+        guestCode: parsed.guestCode || code || undefined,
+      });
+      res.json({
+        token: freshToken,
+        kind: parsed.kind,
+        code: parsed.guestCode || code || '',
+        preview,
+        profile: {
+          id: user.uid,
+          email: user.email,
+          display_name: user.displayName,
+          username: user.username,
+          role: user.role,
+          palette: user.palette,
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'SEB auto-login handoff failed.' });
+    }
+  });
+
+  /* ---------- SEB Binary Inspector & Config Server Endpoints ---------- */
+
+  app.post('/api/seb/session-token', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || 'Student');
+      const sebToken = signPapertrailToken(
+        {
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          kind: req.authKind === 'guest' ? 'guest' : 'credentials',
+          guestCode: code || undefined,
+        },
+        0.5,
+      );
+      res.json({ sebToken });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not mint SEB launch token.' });
+    }
+  });
+
+  app.post('/api/seb/inspect', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const base64 = String(req.body?.fileBase64 || '').trim();
+      const password = String(req.body?.password || '');
+      if (!base64) {
+        res.status(400).json({ error: 'Upload a .seb file first.' });
+        return;
+      }
+      if (base64.length > 4_000_000) {
+        res.status(400).json({ error: 'The .seb file exceeds the 3MB limit.' });
+        return;
+      }
+      const rawBuf = Buffer.from(base64, 'base64');
+      const result = decodeSebFileBuffer(rawBuf, password);
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not inspect .seb file.' });
+    }
+  });
+
+  app.get('/api/seb/config/:code', async (req, res) => {
+    try {
+      const cleanCode = String(req.params.code || '').trim().toUpperCase();
+      const cfg = await lookupAssessmentSebConfig(cleanCode);
+      if (!cfg) {
+        res.status(404).json({ error: 'Assessment code not found.' });
+        return;
+      }
+      const rawSebToken = String(req.query?.seb_token || '').trim();
+      const verifiedSebToken = rawSebToken && verifyPapertrailToken(rawSebToken) ? rawSebToken : '';
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+      const envOrigin = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+      const origin = host ? `${proto}://${host}` : envOrigin && envOrigin !== 'MY_APP_URL' ? envOrigin : 'https://localhost:3000';
+      const defaultStart = `${origin}/?code=${encodeURIComponent(cleanCode)}&seb=1${
+        verifiedSebToken ? `&seb_token=${encodeURIComponent(verifiedSebToken)}` : ''
+      }`;
+      const startUrl = cfg.lockdownUrl || defaultStart;
+
+      const xml = generateSebConfigXml({
+        title: cfg.title || `Papertrail ${cleanCode}`,
+        startUrl,
+        quitPasswordHash: cfg.quitPasswordHash || undefined,
+        rejoinLock: true,
+        browserViewMode: 1,
+      });
+
+      res.setHeader('Content-Type', 'application/seb');
+      res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${cleanCode}.seb"`);
+      res.send(xml);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not generate .seb config.' });
+    }
+  });
 
   /* ---------- AI Endpoints ---------- */
 
   app.post('/api/ai-learning', async (req, res) => {
     try {
       const ai = createGeminiClient();
-      const spec = buildLearningTask(req.body || {});
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const body = req.body || {};
+      const bodyExamples = Array.isArray(body.training_examples) ? body.training_examples : [];
+      let dbExamples: any[] = [];
+      const taskName = String(body.task || '');
+      if (taskName === 'grading_assist' || taskName === 'grade_whole_paper') {
+        const uid = await resolveOptionalUid(req);
+        if (uid) {
+          dbExamples = await listAiTrainingExamples(uid).catch(() => []);
+        }
+      }
+
+      let onlineResearchContext = '';
+      let webSources: Array<{ title: string; uri: string }> = [];
+      const wantsOnlineGrounding =
+        taskName === 'paper' && (body.use_online_data !== false || body.difficulty === 'toughest');
+
+      if (wantsOnlineGrounding) {
+        try {
+          const board = inferCurriculumBoard(String(body.ib_programme || ''), String(body.board || ''));
+          const topicQuery = String(body.topic || body.statement_of_inquiry || body.material || '').trim().slice(0, 220);
+          const subjectLabel = String(body.subject || 'Academic Subject').trim();
+          const programmeLabel = String(body.ib_programme || '').trim();
+          const searchPrompt =
+            `Research authentic recent syllabus objectives, official examiner report common student traps, past-paper question structures, ` +
+            `and real empirical quantitative data or case-study facts for:\n` +
+            `Board: ${board} | Level: ${programmeLabel} | Subject: ${subjectLabel} | Topic/Focus: ${topicQuery || subjectLabel}\n` +
+            `Difficulty target: ${body.difficulty === 'toughest' ? 'Hardest unseen Paper-2/Paper-3/Olympiad/High-order challenge problems' : 'Standard exam questions'}.\n` +
+            `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
+
+          const groundRes = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: searchPrompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          onlineResearchContext = String(groundRes.text || '').trim();
+          webSources = extractWebSources(groundRes);
+        } catch (searchErr) {
+          console.warn('Online syllabus grounding step skipped:', (searchErr as Error)?.message || searchErr);
+        }
+      }
+
+      const spec = buildLearningTask(body, [...dbExamples, ...bodyExamples], onlineResearchContext);
+      const response = await generateWithFallback(ai, {
         contents: spec.prompt,
-        config: {
-          systemInstruction: spec.systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: spec.responseSchema,
-        },
+        systemInstruction: spec.systemInstruction,
+        thinkingLevel: body.difficulty === 'toughest' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: spec.responseSchema,
       });
       const text = response.text || '';
       if (!text) {
         res.status(502).json({ error: 'Gemini returned an empty response.' });
         return;
       }
+      const parsed = JSON.parse(text);
+      res.json(webSources.length ? { ...parsed, web_sources: webSources } : parsed);
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Gemini request failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/integrity-audit', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const attemptId = String(req.body?.attempt_id || '').trim();
+      if (!attemptId) {
+        res.status(400).json({ error: 'Attempt ID is required.' });
+        return;
+      }
+      const ctx = await getAttemptIntegrityContext(req.uid!, attemptId);
+      if (!ctx) {
+        res.status(404).json({ error: 'Attempt not found in your assessment.' });
+        return;
+      }
+
+      const ai = createGeminiClient();
+      const qMap = new Map(ctx.questions.map((q) => [q.id, q]));
+      const payload = {
+        student: ctx.attempt.studentName,
+        focus_loss_count: ctx.attempt.focusLossCount,
+        focus_away_seconds: ctx.attempt.focusAwaySeconds,
+        proctor_locked: ctx.attempt.proctorLocked,
+        events: ctx.events.slice(-40).map((e) => ({
+          type: e.eventType,
+          duration_seconds: e.durationSeconds,
+          detail: e.detail,
+          at: e.createdAt,
+        })),
+        answers: ctx.responses.map((r) => ({
+          question: qMap.get(r.questionId)?.label || 'Q',
+          prompt: String(qMap.get(r.questionId)?.prompt || '').slice(0, 220),
+          answer: String(typeof r.answerJson === 'string' ? r.answerJson : JSON.stringify(r.answerJson || '')).slice(0, 1200),
+        })),
+      };
+
+      const response = await generateWithFallback(ai, {
+        contents: `Audit this live exam session telemetry and written responses strictly from observed facts:\n${JSON.stringify(payload)}`,
+        systemInstruction:
+          'You are an academic integrity analyst assisting an IB teacher. Examine ONLY the observed proctoring events (focus losses, seconds away, clipboard blocks, SEB exit/rejoins) alongside the student\'s written responses. ' +
+          'Never accuse the student of cheating as a certainty without concrete behavioral anomalies; instead classify risk objectively as Low, Elevated, or High, summarize concrete telemetry patterns, and give 2–3 crisp oral verification questions the teacher can ask in person to verify genuine authorship.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            audit: {
+              type: Type.OBJECT,
+              properties: {
+                risk_level: { type: Type.STRING, enum: ['Low', 'Elevated', 'High'] },
+                summary: { type: Type.STRING },
+                anomalies: { type: Type.ARRAY, items: { type: Type.STRING } },
+                oral_verification_questions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['risk_level', 'summary', 'anomalies', 'oral_verification_questions'],
+            },
+          },
+          required: ['audit'],
+        },
+      });
+
+      const text = response.text || '';
+      if (!text) {
+        res.status(502).json({ error: 'Gemini returned an empty integrity audit.' });
+        return;
+      }
       res.json(JSON.parse(text));
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Gemini request failed.';
+      const formatted = formatGeminiError(error, 'Integrity audit failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/scribe', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const rawText = String(req.body?.text || '').trim();
+      if (!rawText) {
+        res.status(400).json({ error: 'Paste or dictate assessment text first.' });
+        return;
+      }
+      const criteriaList = Array.isArray(req.body?.criteria) ? req.body.criteria : [];
+      const response = await generateWithFallback(ai, {
+        contents:
+          `Subject: ${req.body?.subject || 'General'}\n` +
+          `Grade/Level: ${req.body?.grade || 'General'}\n` +
+          (criteriaList.length
+            ? `Subject criteria available: ${criteriaList
+                .map((c: { id?: string; name?: string; max_level?: number }) => `${c.name} (id:${c.id}, max:${c.max_level})`)
+                .join(', ')}\n`
+            : '') +
+          `\nRaw or dictated exam/worksheet text to transcribe & structure:\n${rawText.slice(0, 22000)}`,
+        systemInstruction:
+          'You are an intelligent exam scriber that converts messy pasted papers, OCR snippets, bullet notes, or voice-dictated assessment text into a clean, structured Papertrail exam paper. ' +
+          'Preserve the teacher\'s original question wording and meaning faithfully while fixing spoken punctuation errors or formatting glitches. ' +
+          'Extract question labels (1, 1a, 2...), any reading sources/passages into "source", MCQ/True-False options into "options", mark weights (defaulting sensibly from command terms if unstated), concise "answer_key", and brief student self-check "explanation".',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            paper: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                topic: { type: Type.STRING },
+                instructions: { type: Type.STRING },
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      prompt: { type: Type.STRING },
+                      source: { type: Type.STRING },
+                      question_type: {
+                        type: Type.STRING,
+                        enum: [
+                          'section',
+                          'content',
+                          'long',
+                          'short',
+                          'fill_blank',
+                          'multiple_choice',
+                          'multiple_select',
+                          'true_false',
+                          'numeric',
+                          'geogebra_graph',
+                          'calculation_sci',
+                          'multimedia_response',
+                        ],
+                      },
+                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      marks: { type: Type.NUMBER },
+                      answer_key: { type: Type.STRING },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: ['label', 'prompt', 'question_type', 'marks', 'answer_key', 'explanation'],
+                  },
+                },
+              },
+              required: ['title', 'topic', 'instructions', 'questions'],
+            },
+          },
+          required: ['paper'],
+        },
+      });
+      const text = response.text || '';
+      if (!text) {
+        res.status(502).json({ error: 'AI Scriber returned an empty draft.' });
+        return;
+      }
+      res.json(JSON.parse(text));
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'AI Scriber failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/transcribe', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const audioBase64 = String(req.body?.audioBase64 || '').trim();
+      const mimeType = String(req.body?.mimeType || 'audio/webm').split(';')[0] || 'audio/webm';
+      if (!audioBase64) {
+        res.status(400).json({ error: 'No audio recording was received.' });
+        return;
+      }
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: [
+          {
+            text:
+              'Transcribe this student or teacher speech cleanly with accurate punctuation, paragraph breaks, command terms, numbers, and question labels. Return ONLY the clean transcript text without commentary.',
+          },
+          {
+            inlineData: {
+              mimeType,
+              data: audioBase64,
+            },
+          },
+        ],
+      });
+      const text = (response.text || '').trim();
+      if (!text) {
+        res.status(502).json({ error: 'No speech was detected in the recording.' });
+        return;
+      }
+      res.json({ text });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Audio transcription failed.';
       res.status(msg.includes('not configured') ? 503 : 500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/search-stats', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const topic = String(req.body?.topic || req.body?.query || '').trim();
+      const mode = String(req.body?.mode || 'standout_arguments');
+      const side = String(req.body?.side || '').trim();
+      if (!topic) {
+        res.status(400).json({ error: 'Enter a topic or motion first.' });
+        return;
+      }
+
+      const instruction =
+        mode === 'real_stats'
+          ? `Use Google Search to gather 5–7 concrete, up-to-date, verifiable real-world statistics, historical figures, institutional findings, and empirical comparisons on: "${topic}". ` +
+            'For each statistic, clearly state the number, timeframe, geographic/domain scope, and how a student can cite it analytically in an exam essay.'
+          : `You are an elite Humanities & Debate coach. Use Google Search to prepare "Standout Arguments & Top-Band Responses" for "${topic}"` +
+            (side ? ` (focusing on side: ${side})` : '') +
+            '. Give: (1) 3 non-obvious, high-band thesis angles that go well beyond cliché textbook claims, (2) sharp counter-arguments & memorable rebuttals, (3) 3–4 verified real-world statistics/case studies from web search to anchor the reasoning, and (4) a brief sample top-band topic sentence.';
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: instruction,
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        },
+      });
+
+      const candidate = response.candidates?.[0];
+      const metadata: any = candidate?.groundingMetadata || {};
+      const sources = extractWebSources(response);
+      const queries = Array.isArray(metadata.webSearchQueries) ? metadata.webSearchQueries : [];
+
+      res.json({
+        text: response.text || '',
+        sources,
+        queries,
+      });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Google Search stats lookup failed.');
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -545,8 +1650,12 @@ async function startServer() {
       const mode = String(req.body?.mode || 'general');
       const roleContext = String(req.body?.role || 'teacher');
       const extraContext = String(req.body?.context || '');
+      const useSearch =
+        Boolean(req.body?.useSearch) || mode === 'standout_arguments' || mode === 'search_stats';
       const requestedModel =
-        req.body?.model === 'gemini-3.1-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+        useSearch || req.body?.model !== 'gemini-3.1-flash-lite'
+          ? 'gemini-4-hydrogen'
+          : 'gemini-3.1-flash-lite';
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-24) : [];
       const history = rawHistory
@@ -561,6 +1670,7 @@ async function startServer() {
         history,
         config: {
           systemInstruction: buildChatSystemInstruction(mode, roleContext, extraContext),
+          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
           ...(requestedModel === 'gemini-4-hydrogen'
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
@@ -588,14 +1698,17 @@ async function startServer() {
         }
       }
 
+      const sources = useSearch ? extractWebSources(response) : [];
+
       res.json({
         reply: text,
         model: requestedModel,
         draftedQuestions,
+        sources,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Chat request failed.';
-      res.status(msg.includes('not configured') ? 503 : 500).json({ error: msg });
+      const formatted = formatGeminiError(error, 'Chat request failed.');
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -652,6 +1765,62 @@ async function startServer() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Maps grounding failed.';
       res.status(msg.includes('not configured') ? 503 : 500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/diagram', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const prompt = String(req.body?.prompt || '').trim();
+      const subject = String(req.body?.subject || 'General').trim();
+      const style = String(req.body?.style || 'Clean crisp academic vector schematic').trim();
+      if (!prompt) {
+        res.status(400).json({ error: 'Describe the diagram or visual concept to draw.' });
+        return;
+      }
+
+      const response = await generateWithFallback(ai, {
+        contents:
+          `Subject: ${subject}\nVisual Style: ${style}\nDiagram specification:\n${prompt.slice(0, 1500)}`,
+        systemInstruction:
+          'Generate a crisp, textbook-grade standalone SVG illustration inside viewBox="0 0 640 360" with high-contrast labels, arrows, axes or schematic boxes, clean typography (font-family sans-serif), light off-white background (#f8fafc), and clear visual hierarchy. ' +
+          'CRITICAL SECURITY: Output strictly valid SVG markup (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">...</svg>) using only safe vector primitives (<rect>, <circle>, <ellipse>, <line>, <polyline>, <polygon>, <path>, <text>, <g>, <defs>, <marker>, <tspan>). NEVER include <script>, <foreignObject>, onclick/onload attributes, or external URLs.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            caption: { type: Type.STRING },
+            svg: { type: Type.STRING },
+          },
+          required: ['title', 'caption', 'svg'],
+        },
+      });
+
+      const raw = JSON.parse(response.text || '{}');
+      let svg = String(raw.svg || '').trim();
+      if (!svg.startsWith('<svg')) {
+        res.status(502).json({ error: 'Diagram synthesis did not produce valid SVG.' });
+        return;
+      }
+      // Strip any disallowed tags/event attributes for safety
+      svg = svg
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '');
+      if (!/xmlns=/.test(svg)) {
+        svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+      }
+      const dataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+      res.json({
+        title: String(raw.title || 'Concept Diagram'),
+        caption: String(raw.caption || ''),
+        dataUrl,
+      });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Diagram generation failed.');
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -845,6 +2014,34 @@ async function startServer() {
     }
   });
 
+  app.get('/api/cloud/seb-status', requireAuth, (_req: AuthedRequest, res) => {
+    const configured = Boolean(String(process.env.SEB_BROWSER_EXAM_KEY || '').trim());
+    res.json({ configured });
+  });
+
+  app.post('/api/cloud/assessments/bulk-export', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean) : [];
+      if (!ids.length) {
+        res.status(400).json({ error: 'Select at least one assessment to export.' });
+        return;
+      }
+      const items = await getAssessmentsForBulkExport(req.uid!, ids);
+      if (!items.length) {
+        res.status(404).json({ error: 'No matching assessments found in your library.' });
+        return;
+      }
+      res.json({
+        items: items.map((entry) => ({
+          paper: toAssessmentDto(entry.paper),
+          questions: entry.questions.map(toQuestionDto),
+        })),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to prepare bulk export.' });
+    }
+  });
+
   app.get('/api/cloud/assessments/:id', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const result = await getAssessmentForEdit(req.uid!, req.params.id);
@@ -884,6 +2081,9 @@ async function startServer() {
       const updated = await updateAssessmentPatch(req.uid!, req.params.id, {
         status: req.body?.status,
         resultsPublished: req.body?.results_published,
+        allowPeerViewing: req.body?.allow_peer_viewing,
+        allowPeerGrading: req.body?.allow_peer_grading,
+        peerAnonymize: req.body?.peer_anonymize,
       });
       if (!updated) {
         res.status(404).json({ error: 'Assessment not found.' });
@@ -920,9 +2120,116 @@ async function startServer() {
           feedback: r.feedback || '',
           updated_at: r.updatedAt,
         })),
+        peer_reviews: (data.peerReviews || []).map(toPeerReviewDto),
+        proctoring_events: (data.proctoringEvents || []).map(toProctorEventDto),
       });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load grading matrix.' });
+    }
+  });
+
+  app.get('/api/cloud/assessments/:id/proctoring', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await getAssessmentProctoringEvents(req.uid!, req.params.id);
+      res.json({ events: rows.map(toProctorEventDto) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to load proctoring log.' });
+    }
+  });
+
+  app.post('/api/cloud/attempts/:id/unlock', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const updated = await unlockProctoredAttempt(req.uid!, req.params.id);
+      res.json({ attempt: toAttemptDto(updated) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not unlock student attempt.' });
+    }
+  });
+
+  /* IB Examiner AI Training Exemplars */
+  app.get('/api/cloud/ai-training', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await listAiTrainingExamples(req.uid!);
+      res.json({ examples: rows.map(toAiTrainingDto) });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load AI training exemplars.' });
+    }
+  });
+
+  app.post('/api/cloud/ai-training', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const created = await createAiTrainingExample(req.uid!, req.body || {});
+      res.json({ example: toAiTrainingDto(created) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to save AI training exemplar.' });
+    }
+  });
+
+  app.delete('/api/cloud/ai-training/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const deleted = await deleteAiTrainingExample(req.uid!, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Training exemplar not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to delete training exemplar.' });
+    }
+  });
+
+  /* Peer Assessment Review & Teacher-Enabled Peer Grading */
+  app.get('/api/cloud/peer-reviews', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await listPeerReviewAssessments(req.uid!);
+      res.json({ assessments: rows.map(toAssessmentDto) });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load peer review assessments.' });
+    }
+  });
+
+  app.get('/api/cloud/peer-reviews/:id/matrix', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const data = await getPeerReviewMatrix(req.uid!, req.params.id);
+      if (!data) {
+        res.status(404).json({ error: 'Assessment not found.' });
+        return;
+      }
+      res.json({
+        assessment: toAssessmentDto(data.assessment),
+        questions: data.questions.map(toQuestionDto),
+        criteria: data.criteria.map(toCriterionDto),
+        attempts: data.attempts.map(toAttemptDto),
+        responses: data.responses.map((r: any) => ({
+          id: r.id,
+          attempt_id: r.attemptId,
+          question_id: r.questionId,
+          answer: r.answerJson,
+          flagged: r.flagged,
+        })),
+        peer_reviews: (data.peerReviews || []).map(toPeerReviewDto),
+      });
+    } catch (error: any) {
+      res.status(error?.message?.includes('enabled peer checking') ? 403 : 500).json({
+        error: error?.message || 'Failed to load peer review matrix.',
+      });
+    }
+  });
+
+  app.put('/api/cloud/peer-reviews/:id/attempts/:attemptId/grades', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
+      const gradesList = Array.isArray(req.body?.grades) ? req.body.grades : [];
+      const result = await savePeerReviewGrades(
+        req.uid!,
+        user.displayName,
+        req.params.id,
+        req.params.attemptId,
+        gradesList,
+      );
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to save peer review grades.' });
     }
   });
 
@@ -932,6 +2239,15 @@ async function startServer() {
       res.json({ attempt: toAttemptDto(updated) });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not add extra time.' });
+    }
+  });
+
+  app.post('/api/cloud/attempts/:id/finalize', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const updated = await forceFinalizeAttempt(req.uid!, req.params.id);
+      res.json({ attempt: toAttemptDto(updated) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not finalize attempt.' });
     }
   });
 
@@ -954,6 +2270,75 @@ async function startServer() {
     }
   });
 
+  /* Saved Grading Prompts */
+  app.get('/api/cloud/grading-prompts', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await listGradingPrompts(req.uid!);
+      res.json({ prompts: rows.map(toGradingPromptDto) });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load grading prompts.' });
+    }
+  });
+
+  app.post('/api/cloud/grading-prompts', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const created = await createGradingPrompt(req.uid!, {
+        title: String(req.body?.title || ''),
+        promptText: String(req.body?.prompt_text || ''),
+      });
+      res.json({ prompt: toGradingPromptDto(created) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to save grading prompt.' });
+    }
+  });
+
+  app.delete('/api/cloud/grading-prompts/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const deleted = await deleteGradingPrompt(req.uid!, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Prompt not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to delete prompt.' });
+    }
+  });
+
+  /* Live Exam Chat Messages (Student <-> Teacher) */
+  app.get('/api/cloud/assessments/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await listTeacherAssessmentMessages(req.uid!, req.params.id);
+      res.json({ messages: rows.map(toExamMessageDto) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to load exam messages.' });
+    }
+  });
+
+  app.get('/api/cloud/attempts/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await listAttemptMessages(req.uid!, req.params.id);
+      res.json({ messages: rows.map(toExamMessageDto) });
+    } catch (error: any) {
+      res.status(403).json({ error: error?.message || 'Could not load messages.' });
+    }
+  });
+
+  app.post('/api/cloud/attempts/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
+      const created = await sendAttemptMessage(
+        req.uid!,
+        user.displayName,
+        req.params.id,
+        String(req.body?.content || ''),
+      );
+      res.json({ message: toExamMessageDto(created) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not send message.' });
+    }
+  });
+
   /* Student Attempts & Exam Delivery */
   app.get('/api/cloud/lookup/:code', requireAuth, async (req: AuthedRequest, res) => {
     try {
@@ -968,13 +2353,57 @@ async function startServer() {
     }
   });
 
+  app.post('/api/cloud/attempts/join', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const code = String(req.body?.code || '');
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
+      const attempt = await joinAssessmentAttempt(req.uid!, user.displayName, code);
+      if (!attempt) {
+        res.status(404).json({ error: 'That assessment code was not found or is not open.' });
+        return;
+      }
+      res.json({ attempt: toAttemptDto(attempt) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not join assessment.' });
+    }
+  });
+
   app.post('/api/cloud/attempts/start', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const code = String(req.body?.code || '');
+      const sebCfg = await lookupAssessmentSebConfig(code);
+      if (sebCfg?.deliveryMode === 'seb') {
+        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        if (!sebCheck.valid) {
+          res.status(403).json({
+            error: sebCheck.reason,
+            code: 'SEB_FORBIDDEN',
+            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+          });
+          return;
+        }
+      }
       const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
-      const attempt = await startOrResumeAttempt(req.uid!, user.displayName, String(req.body?.code || ''));
+      const attempt = await startOrResumeAttempt(req.uid!, user.displayName, code);
       res.json({ attempt: toAttemptDto(attempt) });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not start attempt.' });
+    }
+  });
+
+  app.post('/api/cloud/attempts/:id/proctor-event', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const result = await recordProctorEvent({
+        studentUid: req.uid!,
+        attemptId: req.params.id,
+        eventType: String(req.body?.event_type || 'focus_lost'),
+        durationSeconds: Number(req.body?.duration_seconds || 0),
+        detail: String(req.body?.detail || ''),
+      });
+      res.json({ attempt: toAttemptDto(result.attempt), locked: result.locked });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not log proctor event.' });
     }
   });
 
@@ -1013,6 +2442,19 @@ async function startServer() {
 
   app.get('/api/cloud/attempts/:id/bundle', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      if (sebCfg?.deliveryMode === 'seb') {
+        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        if (!sebCheck.valid) {
+          res.status(403).json({
+            error: sebCheck.reason,
+            code: 'SEB_FORBIDDEN',
+            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+          });
+          return;
+        }
+      }
       const bundle = await getAttemptExamBundle(req.uid!, req.params.id);
       if (!bundle) {
         res.status(404).json({ error: 'Exam bundle not found.' });
@@ -1031,6 +2473,19 @@ async function startServer() {
 
   app.put('/api/cloud/attempts/:id/responses', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      if (sebCfg?.deliveryMode === 'seb') {
+        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        if (!sebCheck.valid) {
+          res.status(403).json({
+            error: sebCheck.reason,
+            code: 'SEB_FORBIDDEN',
+            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+          });
+          return;
+        }
+      }
       const items = Array.isArray(req.body?.items) ? req.body.items : [];
       const result = await upsertAttemptResponses(req.uid!, req.params.id, items);
       res.json(result);
@@ -1041,10 +2496,171 @@ async function startServer() {
 
   app.post('/api/cloud/attempts/:id/submit', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      if (sebCfg?.deliveryMode === 'seb') {
+        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        if (!sebCheck.valid) {
+          res.status(403).json({
+            error: sebCheck.reason,
+            code: 'SEB_FORBIDDEN',
+            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+          });
+          return;
+        }
+      }
       const updated = await submitAttempt(req.uid!, req.params.id);
-      res.json({ attempt: toAttemptDto(updated) });
+      res.json({ attempt: toAttemptDto(updated), submitted: true });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not submit attempt.' });
+    }
+  });
+
+  /* ---------- Cryptographic Safe Exam Browser Routes (/api/exam/*) ---------- */
+
+  app.get('/api/exam/lookup/:code', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await lookupAssessmentSebConfig(req.params.code);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const preview = await lookupAssessmentByCode(req.params.code);
+      if (!preview) {
+        res.status(404).json({ error: 'That assessment code was not found or is not open.' });
+        return;
+      }
+      res.json({ preview });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Lookup failed.' });
+    }
+  });
+
+  app.post('/api/exam/start', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const code = String(req.body?.code || '');
+      const sebCfg = await lookupAssessmentSebConfig(code);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
+      const attempt = await startOrResumeAttempt(req.uid!, user.displayName, code);
+      res.json({ attempt: toAttemptDto(attempt) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not start exam.' });
+    }
+  });
+
+  app.get('/api/exam/:id/status', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const attempt = await getAttemptStatus(req.uid!, req.params.id);
+      if (!attempt) {
+        res.status(404).json({ error: 'Attempt not found.' });
+        return;
+      }
+      res.json({ attempt: toAttemptDto(attempt) });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load exam status.' });
+    }
+  });
+
+  app.get('/api/exam/:id/bundle', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const bundle = await getAttemptExamBundle(req.uid!, req.params.id);
+      if (!bundle) {
+        res.status(404).json({ error: 'Exam bundle not found.' });
+        return;
+      }
+      res.json({
+        attempt: toAttemptDto(bundle.attempt),
+        assessment: bundle.assessment,
+        questions: bundle.questions,
+        responses: bundle.responses,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load exam.' });
+    }
+  });
+
+  app.put('/api/exam/:id/responses', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      const result = await upsertAttemptResponses(req.uid!, req.params.id, items);
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not save responses.' });
+    }
+  });
+
+  app.post('/api/exam/:id/submit', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const updated = await submitAttempt(req.uid!, req.params.id);
+      res.json({ attempt: toAttemptDto(updated), submitted: true });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not submit exam.' });
+    }
+  });
+
+  app.get('/api/exam/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const rows = await listAttemptMessages(req.uid!, req.params.id);
+      res.json({ messages: rows.map(toExamMessageDto) });
+    } catch (error: any) {
+      res.status(403).json({ error: error?.message || 'Could not load messages.' });
+    }
+  });
+
+  app.post('/api/exam/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
+      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
+      if (!sebCheck.valid) {
+        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+        return;
+      }
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
+      const created = await sendAttemptMessage(
+        req.uid!,
+        user.displayName,
+        req.params.id,
+        String(req.body?.content || ''),
+      );
+      res.json({ message: toExamMessageDto(created) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not send message.' });
     }
   });
 
@@ -1178,16 +2794,20 @@ async function startServer() {
       const ai = createGeminiClient();
       const url = new URL(req.url || '/ws/live', 'http://localhost');
       const topic = url.searchParams.get('topic') || 'IB MYP / TEA Humanities & Assessment Practice';
+      const voiceMode = url.searchParams.get('mode') || 'oral_tutor';
       const systemInstruction =
-        `You are an encouraging, crisp oral assessment tutor helping a student practise speaking aloud about: ${topic}. ` +
-        'Ask one focused question at a time, listen to their reasoning, point out one strength and one follow-up probe, and keep spoken turns brief.';
+        voiceMode === 'coffee_debate'
+          ? `You are a warm, witty, calm coffee-shop intellectual sparring partner helping a student unwind and explore ideas on: "${topic}". ` +
+            'Speak as if sitting across a quiet café table — zero judgment, zero exam panic, friendly curiosity. Challenge one assumption gently at a time, invite them to think out loud in short conversational bursts, and nudge them toward sharp evidence and nuance.'
+          : `You are an encouraging, crisp oral assessment tutor helping a student practise speaking aloud about: ${topic}. ` +
+            'Ask one focused question at a time, listen to their reasoning, point out one strength and one follow-up probe, and keep spoken turns brief.';
 
       liveSession = await ai.live.connect({
         model: 'gemini-3.8-live',
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } },
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceMode === 'coffee_debate' ? 'Puck' : 'Zephyr' } },
           },
           inputAudioTranscription: {},
           outputAudioTranscription: {},

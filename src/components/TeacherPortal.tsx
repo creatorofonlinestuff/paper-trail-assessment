@@ -11,6 +11,7 @@ import {
   FilePlus2,
   GraduationCap,
   LayoutDashboard,
+  Link2,
   Plus,
   Printer,
   Save,
@@ -21,9 +22,16 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { WorkspaceClient } from '../lib/cloudClient';
+import { SavedGradingPrompt, WorkspaceClient } from '../lib/cloudClient';
 import { invokeLearningAI } from '../lib/geminiClient';
-import { answerText } from '../lib/paperUtils';
+import {
+  BUILT_IN_GRADING_PRESETS,
+  CURRICULUM_BOARDS,
+  CurriculumBoard,
+  answerText,
+  cleanSingleQuestionFeedback,
+  isGradableQuestion,
+} from '../lib/paperUtils';
 import { messageOf } from '../lib/storageUtils';
 import {
   Button,
@@ -39,7 +47,9 @@ import {
 } from './UI';
 import { Builder } from './Builder';
 import { GradingMatrix } from './GradingMatrix';
+import { MathText } from './MathText';
 import { AccountSettings } from './AccountSettings';
+import { BulkExportModal } from './BulkExportModal';
 
 export function TeacherPortal({
   profile,
@@ -73,6 +83,7 @@ export function TeacherPortal({
   const [builder, setBuilder] = useState<any>(null);
   const [chosenAssessment, setChosenAssessment] = useState('');
   const [activeAttempt, setActiveAttempt] = useState<any>(null);
+  const [quickMakerOpen, setQuickMakerOpen] = useState(false);
   const lastDraftNonceRef = useRef<number>(0);
 
   const showNotice = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
@@ -177,12 +188,30 @@ export function TeacherPortal({
           lockQuestions={Boolean(builder.lockQuestions)}
           subjects={subjects}
           criteria={criteria}
+          teacherName={profile.display_name}
           injectedQuestions={chatbotDraft}
           onCancel={() => setBuilder(null)}
-          onSaved={async (info) => {
+          onOpenGrader={(attempt, paper) => {
+            setChosenAssessment(paper?.id || attempt.assessment_id);
             setBuilder(null);
-            await load();
-            showNotice(info?.message || 'Assessment saved.', 'success');
+            setActiveAttempt(attempt);
+          }}
+          onSaved={async (info) => {
+            if (info?.keepOpen) {
+              if (info.paper) {
+                setBuilder((prev: any) => ({
+                  ...prev,
+                  ...info.paper,
+                  isNew: false,
+                  lockQuestions: prev?.lockQuestions,
+                }));
+              }
+              await load();
+            } else {
+              setBuilder(null);
+              await load();
+              showNotice(info?.message || 'Assessment saved.', 'success');
+            }
             if (info?.schemaWarning) setSchemaNotice(info.schemaWarning);
           }}
         />
@@ -201,14 +230,17 @@ export function TeacherPortal({
               assessments={assessments}
               busy={busy}
               onCreate={() => openBuilder(null)}
+              onQuickCreate={() => setQuickMakerOpen(true)}
               onNavigate={setTab}
             />
           )}
           {tab === 'assessments' && (
             <AssessmentList
+              workspace={workspace}
               assessments={assessments}
               busy={busy}
               onCreate={() => openBuilder(null)}
+              onQuickCreate={() => setQuickMakerOpen(true)}
               onEdit={openBuilder}
               onToggleStatus={toggleStatus}
               onTogglePublish={togglePublish}
@@ -218,6 +250,15 @@ export function TeacherPortal({
                   showNotice('Assessment code copied.', 'success');
                 } catch {
                   showNotice('Share code: ' + code, 'info');
+                }
+              }}
+              onCopyLink={async (code) => {
+                const directUrl = `${window.location.origin}/?code=${encodeURIComponent(code)}`;
+                try {
+                  await navigator.clipboard.writeText(directUrl);
+                  showNotice(`Copied student link for ${code}.`, 'success');
+                } catch {
+                  showNotice('Student link: ' + directUrl, 'info');
                 }
               }}
               onPractice={onPractice}
@@ -246,6 +287,19 @@ export function TeacherPortal({
           )}
         </>
       )}
+      <QuickPaperModal
+        open={quickMakerOpen}
+        onClose={() => setQuickMakerOpen(false)}
+        workspace={workspace}
+        subjects={subjects}
+        onCreated={async (newPaper) => {
+          await load();
+          if (newPaper) {
+            setChosenAssessment(newPaper.id);
+          }
+        }}
+        onNotice={showNotice}
+      />
     </Shell>
   );
 }
@@ -254,11 +308,13 @@ function TeacherOverview({
   assessments,
   busy,
   onCreate,
+  onQuickCreate,
   onNavigate,
 }: {
   assessments: any[];
   busy: boolean;
   onCreate: () => void;
+  onQuickCreate?: () => void;
   onNavigate: (tab: string) => void;
 }) {
   const drafts = assessments.filter((item) => item.status === 'draft').length;
@@ -272,9 +328,16 @@ function TeacherOverview({
           <h1>Your assessment workspace</h1>
           <p>Manage subjects, save drafts, open papers, and review student work question by question.</p>
         </div>
-        <Button onClick={onCreate}>
-          <Plus size={17} /> Create assessment
-        </Button>
+        <div className="ai-key-actions" style={{ marginTop: 0 }}>
+          {onQuickCreate && (
+            <Button variant="secondary" onClick={onQuickCreate}>
+              <Sparkles size={16} /> 1-Click Fast Paper
+            </Button>
+          )}
+          <Button onClick={onCreate}>
+            <Plus size={17} /> Create assessment
+          </Button>
+        </div>
       </div>
       <div className="stat-grid">
         <Stat label="Assessments" value={busy ? '—' : assessments.length} icon={ClipboardList} detail="Your paper library" />
@@ -337,6 +400,10 @@ function AssessmentRow({ item, compact = false }: { item: any; compact?: boolean
         <span>
           {item.topic || item.subject_name || item.grade || 'Assessment'}
           {item.question_count != null ? ' · ' + item.question_count + ' questions' : ''}
+          {item.weight_percent != null && Number(item.weight_percent) !== 100 ? ` · Weight ${item.weight_percent}%` : ''}
+          {item.scheduled_start_at && new Date(item.scheduled_start_at).getTime() > Date.now()
+            ? ` · Starts ${new Date(item.scheduled_start_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+            : ''}
         </span>
       </div>
       <StatusLabel status={item.status} />
@@ -346,30 +413,42 @@ function AssessmentRow({ item, compact = false }: { item: any; compact?: boolean
 }
 
 function AssessmentList({
+  workspace,
   assessments,
   busy,
   onCreate,
+  onQuickCreate,
   onEdit,
   onToggleStatus,
   onTogglePublish,
   onCopy,
+  onCopyLink,
   onPractice,
   onSubmissions,
   onRefresh,
 }: {
+  workspace: WorkspaceClient;
   assessments: any[];
   busy: boolean;
   onCreate: () => void;
+  onQuickCreate?: () => void;
   onEdit: (item: any) => void;
   onToggleStatus: (item: any) => void;
   onTogglePublish: (item: any) => void;
   onCopy: (code: string) => void;
+  onCopyLink: (code: string) => void;
   onPractice: (item: any) => void;
   onSubmissions: (id: string) => void;
   onRefresh: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [exportItems, setExportItems] = useState<Array<{ paper: any; questions: any[] }>>([]);
+
   const visible = assessments.filter((item) => {
     const text = [item.title, item.topic, item.subject_name, item.grade].join(' ').toLowerCase();
     return text.includes(query.trim().toLowerCase()) && (statusFilter === 'all' || item.status === statusFilter);
@@ -385,17 +464,63 @@ function AssessmentList({
       .entries(),
   ).sort(([a], [b]) => a.localeCompare(b));
 
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
+
+  const selectAllVisible = () => {
+    const visibleIds = visible.map((item) => item.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])]);
+    }
+  };
+
+  const openBulkExport = async () => {
+    if (!selectedIds.length) return;
+    setExportOpen(true);
+    setExportLoading(true);
+    setExportError('');
+    try {
+      const items = await workspace.getAssessmentsForBulkExport(selectedIds);
+      setExportItems(items);
+    } catch (error) {
+      setExportError(messageOf(error) || 'Could not load selected assessments for bulk export.');
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
   return (
     <div className="page-stack">
       <div className="page-heading">
         <div>
           <div className="eyebrow">PAPER LIBRARY</div>
           <h1>Assessments</h1>
-          <p>Find a paper by title or subject. Open papers show students a share code.</p>
+          <p>Find a paper by title or subject, or select multiple papers to generate a combined PDF.</p>
         </div>
-        <Button onClick={onCreate}>
-          <Plus size={17} /> New paper
-        </Button>
+        <div className="ai-key-actions" style={{ marginTop: 0 }}>
+          {visible.length > 0 && (
+            <Button type="button" variant="secondary" onClick={selectAllVisible}>
+              {visible.every((item) => selectedIds.includes(item.id)) ? 'Deselect visible' : 'Select all visible'}
+            </Button>
+          )}
+          {selectedIds.length > 0 && (
+            <Button type="button" variant="secondary" onClick={openBulkExport}>
+              <Printer size={16} /> Bulk export PDF ({selectedIds.length})
+            </Button>
+          )}
+          {onQuickCreate && (
+            <Button type="button" variant="secondary" onClick={onQuickCreate}>
+              <Sparkles size={16} /> 1-Click Fast Paper
+            </Button>
+          )}
+          <Button onClick={onCreate}>
+            <Plus size={17} /> New paper
+          </Button>
+        </div>
       </div>
       <div className="library-controls">
         <label className="library-search">
@@ -415,6 +540,7 @@ function AssessmentList({
         </select>
         <span>
           {visible.length} {visible.length === 1 ? 'paper' : 'papers'}
+          {selectedIds.length > 0 ? ` · ${selectedIds.length} selected` : ''}
         </span>
       </div>
       {busy ? (
@@ -433,9 +559,19 @@ function AssessmentList({
                   </small>
                 </div>
                 <div className="assessment-list">
-                  {items.map((item) => (
-                    <article className="assessment-card" key={item.id}>
+                  {items.map((item) => {
+                    const checked = selectedIds.includes(item.id);
+                    return (
+                    <article className={'assessment-card ' + (checked ? 'selected-for-export' : '')} key={item.id}>
                       <div className="assessment-card-top">
+                        <label className="bulk-select-check" title="Select for bulk PDF export">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelected(item.id)}
+                            aria-label={`Select ${item.title} for bulk export`}
+                          />
+                        </label>
                         <div className="paper-mark">
                           <BookOpen size={18} />
                         </div>
@@ -451,7 +587,28 @@ function AssessmentList({
                       <div className="assessment-meta">
                         <span>{item.question_count} questions</span>
                         <span>{item.total_marks} marks</span>
+                        {item.exam_stakes && <span>{item.exam_stakes}</span>}
+                        {item.weight_percent != null && Number(item.weight_percent) !== 100 && (
+                          <span>Weight: {item.weight_percent}%</span>
+                        )}
+                        {item.scheduled_start_at && new Date(item.scheduled_start_at).getTime() > Date.now() && (
+                          <span>
+                            Starts{' '}
+                            {new Date(item.scheduled_start_at).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        )}
                         <span>{item.submission_count} submitted</span>
+                        {item.allow_peer_grading && (
+                          <span className="published-mark">Peer grading enabled</span>
+                        )}
+                        {!item.allow_peer_grading && item.allow_peer_viewing && (
+                          <span className="published-mark">Peer viewing enabled</span>
+                        )}
                         {item.results_published && (
                           <span className="published-mark">
                             <Check size={13} /> Results published
@@ -460,16 +617,27 @@ function AssessmentList({
                       </div>
                       <div className="card-actions">
                         {item.code && (
-                          <button
-                            type="button"
-                            className="code-chip"
-                            onClick={() => onCopy(item.code)}
-                            title="Copy assessment code"
-                          >
-                            <span>CODE</span>
-                            <strong>{item.code}</strong>
-                            <Copy size={14} />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="code-chip"
+                              onClick={() => onCopy(item.code)}
+                              title="Copy assessment code"
+                            >
+                              <span>CODE</span>
+                              <strong>{item.code}</strong>
+                              <Copy size={14} />
+                            </button>
+                            {item.status === 'open' && (
+                              <Button
+                                variant="quiet"
+                                onClick={() => onCopyLink(item.code)}
+                                title="Copy direct student exam link"
+                              >
+                                <Link2 size={14} /> Copy link
+                              </Button>
+                            )}
+                          </>
                         )}
                         <div className="action-spacer" />
                         <Button
@@ -479,7 +647,7 @@ function AssessmentList({
                           title={
                             item.status === 'open' && item.code
                               ? 'Open this paper in student practice mode'
-                              : 'Open access and create a share code before practicing'
+                              : 'Publish paper and create a share code before practicing'
                           }
                         >
                           <GraduationCap size={15} /> Practice
@@ -499,14 +667,14 @@ function AssessmentList({
                           <Settings2 size={15} /> Edit
                         </Button>
                         <Button variant={item.status === 'open' ? 'quiet' : 'secondary'} onClick={() => onToggleStatus(item)}>
-                          {item.status === 'open' ? 'Close access' : 'Open access'}
+                          {item.status === 'open' ? 'Pause access' : 'Publish paper'}
                         </Button>
                         <Button
                           variant={item.results_published ? 'quiet' : 'primary'}
                           onClick={() => onTogglePublish(item)}
                           disabled={!item.submission_count}
                         >
-                          {item.results_published ? 'Unpublish results' : 'Publish results'}
+                          {item.results_published ? 'Unpublish results' : 'Release results'}
                         </Button>
                       </div>
                       {item.attempt_count > 0 && (
@@ -516,7 +684,8 @@ function AssessmentList({
                         </div>
                       )}
                     </article>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             ))}
@@ -555,6 +724,13 @@ function AssessmentList({
           Refresh
         </button>
       </div>
+      <BulkExportModal
+        open={exportOpen}
+        items={exportItems}
+        loading={exportLoading}
+        error={exportError}
+        onClose={() => setExportOpen(false)}
+      />
     </div>
   );
 }
@@ -580,6 +756,38 @@ function SubjectsPanel({
   const [confirmState, setConfirmState] = useState<{ table: string; id: string; label: string; impact: string } | null>(null);
   const [renameTarget, setRenameTarget] = useState<any>(null);
   const [editCriterionTarget, setEditCriterionTarget] = useState<any>(null);
+  const [aiCriteriaBoard, setAiCriteriaBoard] = useState<CurriculumBoard>('IB');
+  const [aiCriteriaBusy, setAiCriteriaBusy] = useState(false);
+
+  const autoPopulateCriteria = async () => {
+    const currentSubj = subjects.find((item) => item.id === editingSubject);
+    if (!currentSubj) return;
+    setAiCriteriaBusy(true);
+    setNotice('');
+    try {
+      const res = await invokeLearningAI(workspace.rawSb, {
+        task: 'suggest_subject_criteria',
+        subjectName: currentSubj.name,
+        board: aiCriteriaBoard,
+      });
+      const suggested = res.criteria || [];
+      if (!suggested.length) throw new Error('No criteria suggested. Try again.');
+      for (const c of suggested) {
+        await workspace.createCriterion({
+          subject_id: editingSubject,
+          name: c.name,
+          max_level: Number(c.max_level) || 8,
+          descriptor: c.descriptor || '',
+        });
+      }
+      setNotice(`Added ${suggested.length} ${aiCriteriaBoard} criteria for ${currentSubj.name}.`);
+      onChanged();
+    } catch (err) {
+      setNotice(messageOf(err) || 'Failed to auto-populate criteria.');
+    } finally {
+      setAiCriteriaBusy(false);
+    }
+  };
 
   const addSubject = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -721,6 +929,41 @@ function SubjectsPanel({
           </div>
           {editingSubject ? (
             <>
+              <div
+                className="ai-criteria-bar"
+                style={{
+                  display: 'flex',
+                  gap: '10px',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  marginBottom: '14px',
+                  background: 'var(--soft)',
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--line)',
+                }}
+              >
+                <Sparkles size={16} />
+                <span style={{ fontSize: '13px', fontWeight: 600 }}>Auto-populate standard criteria:</span>
+                <select
+                  value={aiCriteriaBoard}
+                  onChange={(e) => setAiCriteriaBoard(e.target.value as any)}
+                  disabled={aiCriteriaBusy}
+                  style={{ maxWidth: '200px' }}
+                >
+                  <option value="IB">IB (MYP/DP Criteria A–D)</option>
+                  <option value="Cambridge">Cambridge Assessment</option>
+                  <option value="CBSE">CBSE Board Rubric</option>
+                </select>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={aiCriteriaBusy}
+                  onClick={autoPopulateCriteria}
+                >
+                  {aiCriteriaBusy ? 'Generating criteria…' : 'Generate with AI'}
+                </Button>
+              </div>
               <form className="criterion-form" onSubmit={addCriterion}>
                 <Field label="Criterion name">
                   <input
@@ -881,6 +1124,7 @@ function SubmissionsPanel({
     criteria: any[];
     attempts: any[];
     responses: any[];
+    peer_reviews?: any[];
   } | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -913,8 +1157,7 @@ function SubmissionsPanel({
           <div className="eyebrow">ASSESSPREP GRADING MATRIX</div>
           <h1>Submissions</h1>
           <p>
-            Review student marks, total scores, and individual question cells horizontally. Results stay private until you
-            publish.
+            Edit marks directly in any cell — changes auto-save automatically. Results stay private until you publish.
           </p>
         </div>
       </div>
@@ -941,7 +1184,7 @@ function SubmissionsPanel({
           </div>
         ) : !assessment ? (
           <Empty title="Select a paper" text="Submissions will appear here after students enter a code and submit." />
-        ) : matrixData && matrixData.attempts.length ? (
+        ) : matrixData && matrixData.attempts.some((a: any) => a.status !== 'joined') ? (
           <GradingMatrix
             workspace={workspace}
             assessment={matrixData.assessment || assessment}
@@ -949,9 +1192,15 @@ function SubmissionsPanel({
             criteria={matrixData.criteria || []}
             attempts={matrixData.attempts || []}
             responses={matrixData.responses || []}
+            peerReviews={matrixData.peer_reviews || []}
             onOpenFullPaper={onGrade}
             onReload={loadMatrix}
             onNotice={onNotice}
+          />
+        ) : matrixData && matrixData.attempts.length ? (
+          <Empty
+            title="Waiting for students to start"
+            text={`${matrixData.attempts.length} student${matrixData.attempts.length === 1 ? ' has' : 's have'} joined with the code and will appear in the matrix once they begin the assessment. Open Cell 3 inside the paper studio to chat with joined students.`}
           />
         ) : (
           <Empty
@@ -984,8 +1233,32 @@ function Grader({
   const [saved, setSaved] = useState('Saved');
   const [printGrades, setPrintGrades] = useState(true);
   const [aiBusyId, setAiBusyId] = useState('');
+  const [wholePaperBusy, setWholePaperBusy] = useState(false);
+  const [savedPrompts, setSavedPrompts] = useState<SavedGradingPrompt[]>([]);
+  const [selectedPromptId, setSelectedPromptId] = useState('');
+  const [customPromptText, setCustomPromptText] = useState('');
+  const [curriculumBoard, setCurriculumBoard] = useState<CurriculumBoard>(() => {
+    const prog = String(assessment?.ib_programme || '');
+    if (/cambridge|igcse|a-level/i.test(prog)) return 'Cambridge';
+    if (/cbse/i.test(prog)) return 'CBSE';
+    return 'IB';
+  });
+  const [strictness, setStrictness] = useState<'ultra_strict' | 'brutal_ib' | 'balanced'>('ultra_strict');
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, any>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    let alive = true;
+    workspace
+      .listGradingPrompts?.()
+      .then((list) => {
+        if (alive && Array.isArray(list)) setSavedPrompts(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [workspace]);
 
   useEffect(() => {
     let alive = true;
@@ -1034,11 +1307,22 @@ function Grader({
   const suggestFeedback = async (question: any, response: any) => {
     setAiBusyId(question.id);
     try {
+      const gradableCount = questions.filter(isGradableQuestion).length;
       const data = await invokeLearningAI(workspace.rawSb, {
         task: 'grading_assist',
+        question_label: `Question ${question.label || ''}`,
+        total_questions: gradableCount || questions.length,
+        paper_title: assessment?.title || '',
+        subject: assessment?.subject_name || assessment?.subject_label || '',
         prompt: question.prompt,
         source: question.source || '',
+        answer_key: question.answer_key || '',
         marks: Number(question.marks || 0),
+        custom_prompt: customPromptText.trim(),
+        strictness,
+        board: curriculumBoard,
+        ib_programme: assessment?.ib_programme || '',
+        school_profile: assessment?.school_profile || '',
         criteria: (question.criteria || []).map((link: any) => ({
           criterion_id: link.criterion_id,
           name: link.criterion?.name || 'Criterion',
@@ -1051,6 +1335,88 @@ function Grader({
       onNotice(messageOf(error) || 'Gemini feedback assistant is unavailable right now.');
     } finally {
       setAiBusyId('');
+    }
+  };
+
+  const gradeEntirePaperWithGemini = async () => {
+    const gradables = questions.filter(isGradableQuestion);
+    if (!gradables.length || wholePaperBusy) return;
+    setWholePaperBusy(true);
+    setSaved('Grading whole paper…');
+    try {
+      const items = gradables.map((q) => {
+        const resp = responses.find((r) => r.question_id === q.id);
+        return {
+          question_id: q.id,
+          label: q.label || '',
+          prompt: q.prompt,
+          source: q.source || '',
+          marks: Number(q.marks || 0),
+          answer_key: q.answer_key || '',
+          criteria: (q.criteria || []).map((link: any) => ({
+            criterion_id: link.criterion_id,
+            name: link.criterion?.name || 'Criterion',
+            max_marks: Number(link.max_marks || 0),
+          })),
+          student_answer: answerText(resp?.answer),
+        };
+      });
+      const data = await invokeLearningAI(workspace.rawSb, {
+        task: 'grade_whole_paper',
+        paper_title: assessment?.title || '',
+        student_name: attempt.student?.display_name || 'Student',
+        custom_prompt: customPromptText.trim(),
+        strictness,
+        board: curriculumBoard,
+        ib_programme: assessment?.ib_programme || '',
+        school_profile: assessment?.school_profile || '',
+        items,
+      });
+      const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
+      if (!aiGrades.length) throw new Error('Gemini returned no grades for this script.');
+      const nextMap: Record<string, any> = { ...grades };
+      for (const q of gradables) {
+        const match = aiGrades.find((g: any) => g.question_id === q.id);
+        if (!match) continue;
+        const maxQ = Number(q.marks || 0);
+        const linked = Array.isArray(q.criteria) ? q.criteria : [];
+        const critMarks: Record<string, number> = {};
+        let awarded = Math.max(0, Math.min(maxQ, Number(match.marks_awarded || 0)));
+        if (linked.length && Array.isArray(match.criterion_suggestions) && match.criterion_suggestions.length) {
+          linked.forEach((link: any) => {
+            const cSug = match.criterion_suggestions.find((c: any) => c.criterion_id === link.criterion_id);
+            critMarks[link.criterion_id] = Math.max(
+              0,
+              Math.min(Number(link.max_marks || 0), Number(cSug?.suggested_marks || 0)),
+            );
+          });
+          awarded = Object.values(critMarks).reduce((sum, val) => sum + Number(val || 0), 0);
+        }
+        nextMap[q.id] = {
+          attempt_id: attempt.id,
+          question_id: q.id,
+          marks_awarded: awarded,
+          criterion_marks: critMarks,
+          feedback: cleanSingleQuestionFeedback(String(match.feedback || '')),
+        };
+      }
+      setGrades(nextMap);
+      await workspace.saveGrades(
+        attempt.id,
+        Object.values(nextMap).map((item) => ({
+          question_id: item.question_id,
+          marks_awarded: Number(item.marks_awarded || 0),
+          criterion_marks: item.criterion_marks || {},
+          feedback: item.feedback || '',
+        })),
+      );
+      setSaved('All changes saved');
+      onNotice('Gemini graded the entire paper and auto-saved every question.');
+    } catch (err) {
+      setSaved('Save failed');
+      onNotice(messageOf(err) || 'Could not grade entire paper right now.');
+    } finally {
+      setWholePaperBusy(false);
     }
   };
 
@@ -1119,11 +1485,12 @@ function Grader({
     };
   }, [grades, loading, persistGrades]);
 
-  const maxMarks = questions.reduce((sum, question) => sum + Number(question.marks || 0), 0);
+  const gradableQuestions = questions.filter(isGradableQuestion);
+  const maxMarks = gradableQuestions.reduce((sum, question) => sum + Number(question.marks || 0), 0);
   const awarded = Object.values(grades).reduce((sum, grade) => sum + Number(grade.marks_awarded || 0), 0);
-  const gradedCount = questions.filter((question) => grades[question.id]).length;
+  const gradedCount = gradableQuestions.filter((question) => grades[question.id]).length;
   const criterionTotals: Record<string, { name: string; max: number; awarded: number }> = {};
-  questions.forEach((question) =>
+  gradableQuestions.forEach((question) =>
     (question.criteria || []).forEach((link: any) => {
       const key = link.criterion_id;
       if (!criterionTotals[key]) criterionTotals[key] = { name: link.criterion?.name || 'Criterion', max: 0, awarded: 0 };
@@ -1133,7 +1500,7 @@ function Grader({
   );
 
   return (
-    <div className={'page-stack grader-page ' + (printGrades ? '' : 'print-no-grades')}>
+    <div className={'page-stack grader-page ' + (printGrades ? '' : 'print-no-grades student-print-mode')}>
       <div className="grader-heading">
         <button type="button" className="back-button" onClick={onBack}>
           <ArrowLeft size={17} /> Grading Matrix
@@ -1151,7 +1518,7 @@ function Grader({
             {awarded} <span>/ {maxMarks}</span>
           </strong>
           <small>
-            {gradedCount} of {questions.length} graded · {saved}
+            {gradedCount} of {gradableQuestions.length} graded · {saved}
           </small>
         </div>
       </div>
@@ -1161,9 +1528,124 @@ function Grader({
           <span className="spinner" /> Loading paper…
         </div>
       ) : (
-        <div className="grading-layout">
-          <div className="grading-questions">
+        <>
+          <div className="grading-prompts-bar">
+            <div className="grading-prompts-head">
+              <div className="grading-prompts-select-group">
+                <label htmlFor="full-grader-prompt">Examiner preset / prompt</label>
+                <select
+                  id="full-grader-prompt"
+                  value={selectedPromptId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedPromptId(id);
+                    const builtIn = BUILT_IN_GRADING_PRESETS.find((p) => p.id === id);
+                    if (builtIn) {
+                      setCustomPromptText(builtIn.prompt_text);
+                      if (builtIn.strictness) setStrictness(builtIn.strictness);
+                      if (builtIn.board && builtIn.board !== 'Universal') setCurriculumBoard(builtIn.board);
+                      return;
+                    }
+                    const found = savedPrompts.find((p) => p.id === id);
+                    if (found) setCustomPromptText(found.prompt_text);
+                  }}
+                >
+                  <option value="">Default examiner markscheme</option>
+                  <optgroup label="Built-in Board Examiner Modes">
+                    {BUILT_IN_GRADING_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {savedPrompts.length > 0 && (
+                    <optgroup label="Your Saved Prompts">
+                      {savedPrompts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <select
+                  aria-label="Curriculum Board"
+                  value={curriculumBoard}
+                  onChange={(e) => setCurriculumBoard(e.target.value as CurriculumBoard)}
+                >
+                  {CURRICULUM_BOARDS.map((b) => (
+                    <option key={b} value={b}>
+                      {b === 'IB'
+                        ? 'IB (MYP / DP)'
+                        : b === 'Cambridge'
+                          ? 'Cambridge (IGCSE / A-Level)'
+                          : b === 'CBSE'
+                            ? 'CBSE (Class 10 / 12)'
+                            : 'Universal Exam Board'}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Grading strictness"
+                  value={strictness}
+                  onChange={(e) => setStrictness(e.target.value as 'ultra_strict' | 'brutal_ib' | 'balanced')}
+                >
+                  <option value="ultra_strict">100% Zero-Mercy Chief Examiner</option>
+                  <option value="brutal_ib">Brutal IB Chief Examiner</option>
+                  <option value="balanced">Standard Marker</option>
+                </select>
+              </div>
+              <Button
+                type="button"
+                disabled={wholePaperBusy || !gradableQuestions.length}
+                onClick={gradeEntirePaperWithGemini}
+              >
+                <Sparkles size={15} />
+                {wholePaperBusy ? 'Grading entire paper…' : 'Gemini grade entire paper'}
+              </Button>
+            </div>
+            <textarea
+              rows={2}
+              value={customPromptText}
+              onChange={(e) => setCustomPromptText(e.target.value)}
+              placeholder="Optional AI marking instruction for this paper…"
+              aria-label="Custom AI marking instruction"
+            />
+          </div>
+          <div className="grading-layout">
+            <div className="grading-questions">
             {questions.map((question, index) => {
+              if (question.question_type === 'section') {
+                return (
+                  <div className="grade-section-divider" key={question.id}>
+                    <div className="eyebrow">SECTION</div>
+                    <h2>
+                      <MathText text={question.label || question.prompt || 'Section'} />
+                    </h2>
+                    {question.prompt && question.label && question.prompt !== question.label && (
+                      <MathText as="p" text={question.prompt} />
+                    )}
+                  </div>
+                );
+              }
+              if (question.question_type === 'content') {
+                return (
+                  <div className="grade-content-card" key={question.id}>
+                    {question.label && (
+                      <strong>
+                        <MathText text={question.label} />
+                      </strong>
+                    )}
+                    {question.prompt && <MathText as="p" text={question.prompt} />}
+                    {question.source && <MathText as="p" text={question.source} />}
+                    {question.image_data_url && (
+                      <div className="question-media-preview">
+                        <img src={question.image_data_url} alt={question.label || 'Stimulus graphic'} />
+                      </div>
+                    )}
+                  </div>
+                );
+              }
               const response = responses.find((item) => item.question_id === question.id);
               const grade = grades[question.id] || { marks_awarded: 0, criterion_marks: {}, feedback: '' };
               const suggestion = aiSuggestions[question.id];
@@ -1191,8 +1673,7 @@ function Grader({
                   </div>
                   {question.source && (
                     <div className="source-block">
-                      <span>SOURCE</span>
-                      {question.source}
+                      <MathText text={question.source} />
                     </div>
                   )}
                   {question.image_data_url && (
@@ -1200,10 +1681,12 @@ function Grader({
                       <img src={question.image_data_url} alt={`Diagram for question ${question.label || index + 1}`} />
                     </div>
                   )}
-                  <div className="question-prompt">{question.prompt}</div>
+                  <div className="question-prompt">
+                    <MathText text={question.prompt} />
+                  </div>
                   <div className="student-answer">
                     <span>STUDENT RESPONSE</span>
-                    <p>{answerText(response?.answer)}</p>
+                    <MathText as="p" text={answerText(response?.answer)} />
                   </div>
                   <div className="grader-ai-toolbar">
                     <Button
@@ -1213,14 +1696,14 @@ function Grader({
                       onClick={() => suggestFeedback(question, response)}
                     >
                       <Sparkles size={14} />
-                      {aiBusyId === question.id ? 'Drafting feedback…' : 'Draft formative feedback with Gemini'}
+                      {aiBusyId === question.id ? 'Drafting feedback…' : 'Draft strict feedback with Gemini'}
                     </Button>
                     <small className="muted">Advisory draft only — you decide all marks and comments.</small>
                   </div>
                   {suggestion && (
                     <div className="grader-ai-box">
-                      <strong>Gemini formative feedback draft (Hattie &amp; Timperley)</strong>
-                      <p>{suggestion.feedback}</p>
+                      <strong>Strict Examiner Draft</strong>
+                      <MathText as="p" text={suggestion.feedback} />
                       {suggestion.suggested_marks != null && (
                         <small>
                           Suggested total: {suggestion.suggested_marks} / {question.marks}
@@ -1297,10 +1780,10 @@ function Grader({
             <section className="section-card">
               <h2>Marking progress</h2>
               <div className="progress-line">
-                <span style={{ width: (questions.length ? (gradedCount / questions.length) * 100 : 0) + '%' }} />
+                <span style={{ width: (gradableQuestions.length ? (gradedCount / gradableQuestions.length) * 100 : 0) + '%' }} />
               </div>
               <p>
-                {gradedCount} of {questions.length} questions have a saved grade.
+                {gradedCount} of {gradableQuestions.length} questions have a saved grade.
               </p>
               <div className="grade-total-row">
                 <span>Total so far</span>
@@ -1330,7 +1813,7 @@ function Grader({
               <p>Publish results from the Matrix or Assessments page when you are ready.</p>
               <label className="checkline print-controls">
                 <input type="checkbox" checked={printGrades} onChange={(e) => setPrintGrades(e.target.checked)} /> Include
-                marks and feedback in print/PDF
+                marks &amp; feedback in print (uncheck for Student mode)
               </label>
               <Button variant="secondary" onClick={persistGrades}>
                 <Save size={15} /> Save grades
@@ -1341,7 +1824,292 @@ function Grader({
             </section>
           </aside>
         </div>
+        </>
       )}
     </div>
   );
 }
+
+function QuickPaperModal({
+  open,
+  onClose,
+  workspace,
+  subjects,
+  onCreated,
+  onNotice,
+}: {
+  open: boolean;
+  onClose: () => void;
+  workspace: WorkspaceClient;
+  subjects: any[];
+  onCreated: (assessment: any) => void;
+  onNotice: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}) {
+  const [topic, setTopic] = useState('Photosynthesis & Cellular Respiration');
+  const [subjectName, setSubjectName] = useState(subjects[0]?.name || 'Biology');
+  const [board, setBoard] = useState<CurriculumBoard>('IB');
+  const [stakes, setStakes] = useState('SA');
+  const [difficulty, setDifficulty] = useState('rigorous');
+  const [questionCount, setQuestionCount] = useState(8);
+  const [busy, setBusy] = useState(false);
+  const [errorNotice, setErrorNotice] = useState('');
+
+  if (!open) return null;
+
+  const applyPreset = (preset: {
+    topic: string;
+    subjectName: string;
+    board: CurriculumBoard;
+    stakes: string;
+    difficulty: string;
+    count: number;
+  }) => {
+    setTopic(preset.topic);
+    setSubjectName(preset.subjectName);
+    setBoard(preset.board);
+    setStakes(preset.stakes);
+    setDifficulty(preset.difficulty);
+    setQuestionCount(preset.count);
+  };
+
+  const generateAndCreate = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!topic.trim()) {
+      setErrorNotice('Please enter a topic or concept.');
+      return;
+    }
+    setBusy(true);
+    setErrorNotice('');
+    try {
+      let subjectId = subjects.find(
+        (s) => s.name.toLowerCase() === subjectName.trim().toLowerCase(),
+      )?.id;
+
+      if (!subjectId && subjectName.trim()) {
+        try {
+          const createdSubj = await workspace.createSubject(subjectName.trim());
+          subjectId = (createdSubj as any)?.subject?.id || (createdSubj as any)?.id;
+        } catch {
+          // Subject may already exist
+        }
+      }
+
+      const aiRes = await invokeLearningAI(workspace.rawSb, {
+        task: 'paper',
+        topic: topic.trim(),
+        subject: subjectName.trim(),
+        board,
+        exam_stakes: stakes,
+        difficulty,
+        count: questionCount,
+        include_sections: true,
+      });
+
+      const paperData = aiRes?.paper || aiRes;
+      const questionsData = aiRes?.questions || paperData?.questions || [];
+
+      if (!questionsData.length) {
+        throw new Error('AI could not generate questions. Try a different topic or board.');
+      }
+
+      const title = paperData.title || `${subjectName}: ${topic}`;
+      const duration = Number(paperData.duration_minutes) || Math.max(20, questionCount * 8);
+
+      const saved = await workspace.saveAssessment({
+        practiceOnly: false,
+        lockQuestions: false,
+        form: {
+          title,
+          topic: topic.trim(),
+          subject_id: subjectId,
+          duration_minutes: duration,
+          exam_stakes: stakes,
+          ib_programme:
+            board === 'Cambridge'
+              ? 'Cambridge IGCSE'
+              : board === 'CBSE'
+                ? 'CBSE Class 10/12'
+                : 'IB MYP/DP',
+          status: 'open',
+          results_published: false,
+        },
+        questions: questionsData,
+      });
+
+      onNotice(
+        `Generated ${board} assessment "${title}" with ${questionsData.length} questions! Share code: ${saved.paper?.code || 'ready'}.`,
+        'success',
+      );
+      onCreated(saved.paper);
+      onClose();
+    } catch (err) {
+      setErrorNotice(messageOf(err) || 'Failed to generate assessment. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="dialog-scrim" onClick={onClose} role="dialog" aria-modal="true">
+      <div
+        className="dialog-card quick-paper-modal"
+        style={{ maxWidth: '640px', width: '90%' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="dialog-heading">
+          <div>
+            <div className="eyebrow">1-CLICK GUIDED TEST MAKER · BEAT THE BLANK PAGE</div>
+            <h2>Generate complete paper from scratch</h2>
+            <p>
+              AI writes curriculum-aligned questions, section dividers, stimulus blocks, and uncompromising step markschemes in seconds.
+            </p>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+
+        <div className="quick-presets-strip" style={{ marginBottom: '16px' }}>
+          <small style={{ fontWeight: 600, color: 'var(--ink-muted)', display: 'block', marginBottom: '6px' }}>
+            Instant Presets (1-Click)
+          </small>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+            {[
+              {
+                label: 'Olympiad/Toughest IB Physics HL',
+                topic: 'Wave Phenomena, Doppler Effect & Gravitational Fields',
+                subjectName: 'Physics',
+                board: 'IB' as CurriculumBoard,
+                stakes: 'Final Exam',
+                difficulty: 'toughest',
+                count: 8,
+              },
+              {
+                label: 'Cambridge IGCSE Bio Paper 4',
+                topic: 'Enzymes, Diffusion & Gas Exchange Mechanisms',
+                subjectName: 'Biology',
+                board: 'Cambridge' as CurriculumBoard,
+                stakes: 'SA',
+                difficulty: 'rigorous',
+                count: 8,
+              },
+              {
+                label: 'CBSE Class 10 Math Competency',
+                topic: 'Quadratic Equations & Arithmetic Progressions',
+                subjectName: 'Mathematics',
+                board: 'CBSE' as CurriculumBoard,
+                stakes: 'SA',
+                difficulty: 'rigorous',
+                count: 10,
+              },
+              {
+                label: 'IB Economics Market Failure',
+                topic: 'Negative Externalities, Carbon Tax & Deadweight Loss',
+                subjectName: 'Economics',
+                board: 'IB' as CurriculumBoard,
+                stakes: 'FA',
+                difficulty: 'rigorous',
+                count: 6,
+              },
+            ].map((preset, idx) => (
+              <button
+                key={idx}
+                type="button"
+                className="text-button"
+                style={{
+                  fontSize: '12px',
+                  padding: '4px 8px',
+                  background: 'var(--soft)',
+                  borderRadius: '6px',
+                  border: '1px solid var(--line)',
+                }}
+                onClick={() => applyPreset(preset)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {errorNotice && <Notice tone="error">{errorNotice}</Notice>}
+
+        <form onSubmit={generateAndCreate} className="stack-form">
+          <Field label="Assessment Topic or Unit">
+            <input
+              required
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder="e.g. Plate Tectonics & Continental Drift"
+              maxLength={120}
+              disabled={busy}
+            />
+          </Field>
+
+          <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
+            <Field label="Subject">
+              <input
+                value={subjectName}
+                onChange={(e) => setSubjectName(e.target.value)}
+                placeholder="e.g. Science, Economics, History"
+                maxLength={80}
+                disabled={busy}
+              />
+            </Field>
+
+            <Field label="Curriculum Board">
+              <select value={board} onChange={(e) => setBoard(e.target.value as any)} disabled={busy}>
+                <option value="IB">International Baccalaureate (IB MYP/DP)</option>
+                <option value="Cambridge">Cambridge (CAIE IGCSE / A-Level)</option>
+                <option value="CBSE">CBSE (Class 10/12 Board Standards)</option>
+                <option value="Universal">Universal / Standard</option>
+              </select>
+            </Field>
+          </div>
+
+          <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+            <Field label="Stakes">
+              <select value={stakes} onChange={(e) => setStakes(e.target.value)} disabled={busy}>
+                <option value="FA">Formative (FA)</option>
+                <option value="SA">Summative (SA)</option>
+                <option value="Final Exam">Final Exam</option>
+                <option value="Term End">Term End Assessment</option>
+              </select>
+            </Field>
+
+            <Field label="Target Rigor">
+              <select value={difficulty} onChange={(e) => setDifficulty(e.target.value)} disabled={busy}>
+                <option value="balanced">Balanced Standard</option>
+                <option value="rigorous">Rigorous Upper-Band</option>
+                <option value="toughest">Toughest / Olympiad Level</option>
+              </select>
+            </Field>
+
+            <Field label="Question Count">
+              <select
+                value={questionCount}
+                onChange={(e) => setQuestionCount(Number(e.target.value))}
+                disabled={busy}
+              >
+                <option value={4}>4 Questions (Quick quiz)</option>
+                <option value={8}>8 Questions (Standard paper)</option>
+                <option value={12}>12 Questions (Full exam)</option>
+                <option value={16}>16 Questions (Extended exam)</option>
+              </select>
+            </Field>
+          </div>
+
+          <div className="dialog-actions" style={{ marginTop: '16px' }}>
+            <Button type="button" variant="quiet" onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !topic.trim()}>
+              <Sparkles size={16} />
+              {busy ? 'Synthesizing Full Paper with AI…' : '1-Click Synthesize & Publish Paper'}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+

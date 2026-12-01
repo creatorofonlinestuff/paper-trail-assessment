@@ -1,16 +1,28 @@
 import crypto from 'crypto';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
+  aiTrainingExamples,
   assessments,
   attempts,
   chatMessages,
   criteria,
+  examMessages,
+  gradingPrompts,
+  peerReviews,
+  proctoringEvents,
   questions,
   responses,
   studyCards,
   subjects,
 } from './schema.ts';
+import {
+  computeExtendedDeadline,
+  gradeObjectiveResponse,
+  isGradableQuestion,
+  redactPreviewForScheduledTest,
+} from '../lib/paperUtils.ts';
+import { hashSebQuitPassword } from '../lib/sebHash.ts';
 
 function generateShareCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -167,14 +179,15 @@ export async function listTeacherAssessments(ownerUid: string) {
     ]);
 
     return paperRows.map((paper) => {
-      const paperQs = qRows.filter((q) => q.assessmentId === paper.id);
+      const paperQs = qRows.filter((q) => q.assessmentId === paper.id && isGradableQuestion({ question_type: q.questionType }));
       const paperAttempts = aRows.filter((a) => a.assessmentId === paper.id);
       return {
         ...paper,
         subjectName: subjRows.find((s) => s.id === paper.subjectId)?.name || paper.subjectLabel || 'No subject',
         questionCount: paperQs.length,
         totalMarks: paperQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
-        attemptCount: paperAttempts.filter((a) => a.studentUid !== paper.ownerUid).length,
+        attemptCount: paperAttempts.filter((a) => a.studentUid !== paper.ownerUid && a.status !== 'joined').length,
+        joinedCount: paperAttempts.filter((a) => a.status === 'joined').length,
         submissionCount: paperAttempts.filter((a) => a.status === 'submitted').length,
       };
     });
@@ -202,6 +215,135 @@ export async function getAssessmentForEdit(ownerUid: string, assessmentId: strin
   }
 }
 
+export async function getAssessmentsForBulkExport(ownerUid: string, assessmentIds: string[]) {
+  try {
+    const cleanIds = [...new Set(assessmentIds.map(String).filter(Boolean))].slice(0, 25);
+    if (!cleanIds.length) return [];
+
+    const paperRows = await db
+      .select()
+      .from(assessments)
+      .where(and(eq(assessments.ownerUid, ownerUid), inArray(assessments.id, cleanIds)));
+    if (!paperRows.length) return [];
+
+    const ownedIds = paperRows.map((p) => p.id);
+    const [qRows, subjRows] = await Promise.all([
+      db
+        .select()
+        .from(questions)
+        .where(inArray(questions.assessmentId, ownedIds))
+        .orderBy(asc(questions.position)),
+      db.select().from(subjects).where(eq(subjects.ownerUid, ownerUid)),
+    ]);
+
+    const paperMap = new Map(paperRows.map((p) => [p.id, p]));
+    return cleanIds
+      .map((id) => paperMap.get(id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+      .map((paper) => ({
+        paper: {
+          ...paper,
+          subjectName: subjRows.find((s) => s.id === paper.subjectId)?.name || paper.subjectLabel || 'No subject',
+        },
+        questions: qRows.filter((q) => q.assessmentId === paper.id),
+      }));
+  } catch (error) {
+    throw wrapDbError('bulk export assessments', error);
+  }
+}
+
+export async function lookupAssessmentSebConfig(code: string): Promise<{
+  ownerUid: string;
+  title: string;
+  code: string;
+  status: string;
+  deliveryMode: string;
+  browserExamKey: string;
+  configKeyHash: string;
+  requireHash: boolean;
+  quitPasswordHash: string;
+  lockdownUrl: string | null;
+} | null> {
+  try {
+    const cleanCode = code.trim().toUpperCase();
+    const [row] = await db
+      .select({
+        ownerUid: assessments.ownerUid,
+        title: assessments.title,
+        code: assessments.code,
+        status: assessments.status,
+        deliveryMode: assessments.deliveryMode,
+        browserExamKey: assessments.sebBrowserExamKey,
+        configKeyHash: assessments.sebConfigKeyHash,
+        requireHash: assessments.sebRequireHash,
+        quitPasswordHash: assessments.sebQuitPasswordHash,
+        lockdownUrl: assessments.lockdownUrl,
+      })
+      .from(assessments)
+      .where(eq(assessments.code, cleanCode))
+      .limit(1);
+    if (!row) return null;
+    return {
+      ownerUid: row.ownerUid,
+      title: row.title,
+      code: row.code,
+      status: row.status,
+      deliveryMode: row.deliveryMode || 'browser',
+      browserExamKey: row.browserExamKey || '',
+      configKeyHash: row.configKeyHash || '',
+      requireHash: Boolean(row.requireHash),
+      quitPasswordHash: row.quitPasswordHash || '',
+      lockdownUrl: row.lockdownUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getAttemptSebConfig(
+  studentUid: string,
+  attemptId: string,
+): Promise<{
+  ownerUid: string;
+  code: string;
+  deliveryMode: string;
+  browserExamKey: string;
+  configKeyHash: string;
+  requireHash: boolean;
+} | null> {
+  try {
+    const [row] = await db
+      .select({
+        ownerUid: assessments.ownerUid,
+        code: assessments.code,
+        deliveryMode: assessments.deliveryMode,
+        browserExamKey: assessments.sebBrowserExamKey,
+        configKeyHash: assessments.sebConfigKeyHash,
+        requireHash: assessments.sebRequireHash,
+      })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, attemptId), eq(attempts.studentUid, studentUid)))
+      .limit(1);
+    if (!row) return null;
+    return {
+      ownerUid: row.ownerUid,
+      code: row.code,
+      deliveryMode: row.deliveryMode || 'browser',
+      browserExamKey: row.browserExamKey || '',
+      configKeyHash: row.configKeyHash || '',
+      requireHash: Boolean(row.requireHash),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getAttemptDeliveryMode(studentUid: string, attemptId: string): Promise<string | null> {
+  const cfg = await getAttemptSebConfig(studentUid, attemptId);
+  return cfg?.deliveryMode || null;
+}
+
 export async function saveAssessmentWithQuestions(
   ownerUid: string,
   input: {
@@ -221,7 +363,8 @@ export async function saveAssessmentWithQuestions(
         ? Math.max(0, Number(input.paper.attempt_limit ?? 0))
         : 1;
 
-    const values = {
+    const rawQuitPwd = String(input.paper.seb_quit_password || '').trim();
+    const values: Omit<typeof assessments.$inferInsert, 'code'> = {
       ownerUid,
       subjectId: practiceOnly ? null : input.paper.subject_id || null,
       subjectLabel: practiceOnly ? String(input.paper.subject_label || '').trim() : '',
@@ -235,15 +378,46 @@ export async function saveAssessmentWithQuestions(
       multipleAttempts,
       attemptLimit,
       resumeAllowed: practiceOnly ? true : Boolean(input.paper.resume_allowed ?? true),
-      autoSubmit: Boolean(input.paper.auto_submit ?? true),
+      autoSubmit: Boolean(input.paper.auto_submit ?? false),
       resultsPublished: practiceOnly ? false : Boolean(input.paper.results_published),
       revealResponses: practiceOnly ? false : Boolean(input.paper.reveal_responses),
       revealMarks: practiceOnly ? false : Boolean(input.paper.reveal_marks ?? true),
       revealFeedback: practiceOnly ? false : Boolean(input.paper.reveal_feedback ?? true),
+      allowPeerViewing: Boolean(input.paper.allow_peer_viewing),
+      allowPeerGrading: Boolean(input.paper.allow_peer_grading),
+      peerAnonymize: Boolean(input.paper.peer_anonymize ?? true),
       deliveryMode: practiceOnly ? 'browser' : String(input.paper.delivery_mode || 'browser'),
       lockdownUrl: practiceOnly ? null : input.paper.lockdown_url || null,
+      sebBrowserExamKey: practiceOnly ? '' : String(input.paper.seb_browser_exam_key || '').trim(),
+      sebConfigKeyHash: practiceOnly ? '' : String(input.paper.seb_config_key_hash || '').trim(),
+      sebRequireHash: practiceOnly ? false : Boolean(input.paper.seb_require_hash),
+      examStakes: String(input.paper.exam_stakes || 'FA'),
+      weightPercent: Math.max(0, Math.min(100, Number(input.paper.weight_percent ?? 100))),
+      scheduledStartAt: input.paper.scheduled_start_at ? new Date(String(input.paper.scheduled_start_at)) : null,
+      referenceFilesJson: Array.isArray(input.paper.reference_files) ? input.paper.reference_files.slice(0, 12) : [],
+      globalContext: String(input.paper.global_context || '').trim(),
+      ibProgramme: String(input.paper.ib_programme || 'MYP 4–5'),
+      schoolProfile: String(input.paper.school_profile || '').trim(),
+      focusLockEnabled: practiceOnly
+        ? false
+        : input.paper.focus_lock_enabled === undefined
+          ? true
+          : Boolean(input.paper.focus_lock_enabled),
+      maxFocusWarnings: Math.max(1, Math.min(20, Number(input.paper.max_focus_warnings ?? 3))),
+      blockClipboard: practiceOnly
+        ? false
+        : input.paper.block_clipboard === undefined
+          ? true
+          : Boolean(input.paper.block_clipboard),
       updatedAt: new Date(),
     };
+    if (practiceOnly) {
+      values.sebQuitPasswordHash = '';
+    } else if (rawQuitPwd) {
+      values.sebQuitPasswordHash = hashSebQuitPassword(rawQuitPwd);
+    } else if (input.paper.clear_quit_password) {
+      values.sebQuitPasswordHash = '';
+    }
 
     let savedPaper;
     if (input.id) {
@@ -292,25 +466,32 @@ export async function saveAssessmentWithQuestions(
         const q = input.questions[i];
         const qId = q.id && existingIds.has(q.id) ? String(q.id) : crypto.randomUUID();
         incomingIds.add(qId);
+        const qType = String(q.question_type || 'long');
+        const gradable = isGradableQuestion({ question_type: qType });
+        const defaultLabel = qType === 'section' ? `Section ${i + 1}` : qType === 'content' ? '' : String(i + 1);
         const qRow = {
           id: qId,
           assessmentId: savedPaper.id,
           position: i,
-          label: String(q.label || i + 1),
+          label: q.label !== undefined ? String(q.label) : defaultLabel,
           prompt: String(q.prompt || '').trim(),
           source: String(q.source || ''),
           imageDataUrl: String(q.image_data_url || ''),
-          questionType: String(q.question_type || 'long'),
-          options: Array.isArray(q.options) ? q.options.map(String) : [],
-          marks: Math.max(0, Number(q.marks ?? 1)),
-          criteriaJson: Array.isArray(q.criteria)
-            ? q.criteria.map((c: any) => ({
-                criterion_id: String(c.criterion_id),
-                max_marks: Number(c.max_marks || 0),
-              }))
-            : [],
-          answerKey: String(q.answer_key || ''),
-          explanation: String(q.explanation || ''),
+          videoDataUrl: String(q.video_data_url || ''),
+          geogebraConfig: String(q.geogebra_config || ''),
+          referenceFilesJson: Array.isArray(q.reference_files) ? q.reference_files.slice(0, 8) : [],
+          questionType: qType,
+          options: gradable && Array.isArray(q.options) ? q.options.map(String) : [],
+          marks: gradable ? Math.max(0, Number(q.marks ?? 1)) : 0,
+          criteriaJson:
+            gradable && Array.isArray(q.criteria)
+              ? q.criteria.map((c: any) => ({
+                  criterion_id: String(c.criterion_id),
+                  max_marks: Number(c.max_marks || 0),
+                }))
+              : [],
+          answerKey: gradable ? String(q.answer_key || '') : '',
+          explanation: gradable ? String(q.explanation || '') : '',
         };
 
         await db
@@ -344,12 +525,21 @@ export async function saveAssessmentWithQuestions(
 export async function updateAssessmentPatch(
   ownerUid: string,
   assessmentId: string,
-  patch: { status?: string; resultsPublished?: boolean },
+  patch: {
+    status?: string;
+    resultsPublished?: boolean;
+    allowPeerViewing?: boolean;
+    allowPeerGrading?: boolean;
+    peerAnonymize?: boolean;
+  },
 ) {
   try {
     const setValues: Record<string, unknown> = { updatedAt: new Date() };
     if (patch.status !== undefined) setValues.status = patch.status;
     if (patch.resultsPublished !== undefined) setValues.resultsPublished = patch.resultsPublished;
+    if (patch.allowPeerViewing !== undefined) setValues.allowPeerViewing = patch.allowPeerViewing;
+    if (patch.allowPeerGrading !== undefined) setValues.allowPeerGrading = patch.allowPeerGrading;
+    if (patch.peerAnonymize !== undefined) setValues.peerAnonymize = patch.peerAnonymize;
 
     const [updated] = await db
       .update(assessments)
@@ -373,8 +563,11 @@ export async function lookupAssessmentByCode(code: string) {
       ? await db.select().from(subjects).where(eq(subjects.id, paper.subjectId)).limit(1)
       : [null];
     const qRows = await db.select().from(questions).where(eq(questions.assessmentId, paper.id));
-    return {
+    const gradableQs = qRows.filter((q) => isGradableQuestion({ question_type: q.questionType }));
+    const rawPreview = {
       id: paper.id,
+      owner_uid: paper.ownerUid,
+      code: paper.code,
       title: paper.title,
       topic: paper.topic,
       grade: paper.grade,
@@ -384,11 +577,74 @@ export async function lookupAssessmentByCode(code: string) {
       subject: subj?.name || paper.subjectLabel || null,
       delivery_mode: paper.deliveryMode,
       lockdown_url: paper.lockdownUrl,
-      question_count: qRows.length,
-      total_marks: qRows.reduce((sum, q) => sum + Number(q.marks || 0), 0),
+      seb_require_hash: paper.sebRequireHash,
+      exam_stakes: paper.examStakes,
+      weight_percent: Number(paper.weightPercent ?? 100),
+      scheduled_start_at: paper.scheduledStartAt ? paper.scheduledStartAt.toISOString() : null,
+      global_context: paper.globalContext,
+      ib_programme: paper.ibProgramme,
+      focus_lock_enabled: paper.focusLockEnabled,
+      max_focus_warnings: paper.maxFocusWarnings,
+      block_clipboard: paper.blockClipboard,
+      allow_peer_viewing: paper.allowPeerViewing,
+      allow_peer_grading: paper.allowPeerGrading,
+      question_count: gradableQs.length,
+      total_marks: gradableQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
     };
+    return redactPreviewForScheduledTest(rawPreview);
   } catch (error) {
     throw wrapDbError('lookup assessment', error);
+  }
+}
+
+export async function joinAssessmentAttempt(studentUid: string, studentName: string, code: string) {
+  try {
+    const cleanCode = code.trim().toUpperCase();
+    const [paper] = await db.select().from(assessments).where(eq(assessments.code, cleanCode)).limit(1);
+    if (!paper || paper.status !== 'open') return null;
+
+    const existing = await db
+      .select()
+      .from(attempts)
+      .where(and(eq(attempts.assessmentId, paper.id), eq(attempts.studentUid, studentUid)))
+      .orderBy(desc(attempts.joinedAt));
+
+    const existingJoined = existing.find((a) => a.status === 'joined');
+    if (existingJoined) {
+      const [updated] = await db
+        .update(attempts)
+        .set({
+          joinedAt: new Date(),
+          studentName: studentName || existingJoined.studentName || 'Student',
+        })
+        .where(eq(attempts.id, existingJoined.id))
+        .returning();
+      return updated;
+    }
+
+    if (existing.length > 0) {
+      return existing[0];
+    }
+
+    const now = new Date();
+    const [created] = await db
+      .insert(attempts)
+      .values({
+        assessmentId: paper.id,
+        studentUid,
+        studentName: studentName || 'Student',
+        joinedAt: now,
+        startedAt: now,
+        endsAt: new Date(now.getTime() + paper.durationMinutes * 60000),
+        status: 'joined',
+        extraTimeMinutes: 0,
+        questionIds: null,
+        resultVisibilityOverride: 'inherit',
+      })
+      .returning();
+    return created;
+  } catch (error) {
+    throw wrapDbError('join assessment', error);
   }
 }
 
@@ -399,6 +655,9 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
     if (!paper || paper.status !== 'open') {
       throw new Error('That assessment code was not found or is not open.');
     }
+    if (paper.scheduledStartAt && paper.scheduledStartAt.getTime() > Date.now() && paper.ownerUid !== studentUid) {
+      throw new Error('This scheduled assessment has not reached its start time yet.');
+    }
 
     const previous = await db
       .select()
@@ -408,10 +667,14 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
     const active = previous.find((a) => a.status === 'in_progress');
     if (active) {
       if (active.endsAt <= new Date()) {
-        await db
-          .update(attempts)
-          .set({ status: 'submitted', submittedAt: active.endsAt })
-          .where(eq(attempts.id, active.id));
+        if (paper.autoSubmit) {
+          await db
+            .update(attempts)
+            .set({ status: 'submitted', submittedAt: active.endsAt })
+            .where(eq(attempts.id, active.id));
+        } else {
+          return active;
+        }
       } else {
         if (!paper.resumeAllowed) {
           throw new Error('An attempt is already in progress and resuming is disabled.');
@@ -420,7 +683,8 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
       }
     }
 
-    const used = previous.length;
+    const startedAttempts = previous.filter((a) => a.status !== 'joined');
+    const used = startedAttempts.length;
     if (
       paper.ownerUid !== studentUid &&
       ((!paper.multipleAttempts && used >= 1) ||
@@ -429,13 +693,32 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
       throw new Error('The allowed number of attempts has been used.');
     }
 
-    const endsAt = new Date(Date.now() + paper.durationMinutes * 60000);
+    const now = new Date();
+    const endsAt = new Date(now.getTime() + paper.durationMinutes * 60000);
+    const joinedRow = previous.find((a) => a.status === 'joined');
+    if (joinedRow) {
+      const [promoted] = await db
+        .update(attempts)
+        .set({
+          studentName: studentName || joinedRow.studentName || 'Student',
+          startedAt: now,
+          endsAt,
+          status: 'in_progress',
+          extraTimeMinutes: 0,
+        })
+        .where(eq(attempts.id, joinedRow.id))
+        .returning();
+      return promoted;
+    }
+
     const [created] = await db
       .insert(attempts)
       .values({
         assessmentId: paper.id,
         studentUid,
         studentName: studentName || 'Student',
+        joinedAt: now,
+        startedAt: now,
         endsAt,
         status: 'in_progress',
         extraTimeMinutes: 0,
@@ -448,7 +731,8 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
     if (
       error?.message?.includes('not found') ||
       error?.message?.includes('resuming') ||
-      error?.message?.includes('allowed number')
+      error?.message?.includes('allowed number') ||
+      error?.message?.includes('scheduled')
     ) {
       throw error;
     }
@@ -519,13 +803,21 @@ export async function listPracticePapers(ownerUid: string) {
       .where(and(eq(assessments.ownerUid, ownerUid), eq(assessments.practiceOnly, true)))
       .orderBy(desc(assessments.updatedAt));
     const ids = paperRows.map((p) => p.id);
-    const qRows = ids.length ? await db.select().from(questions).where(inArray(questions.assessmentId, ids)) : [];
+    const [qRows, aRows] = ids.length
+      ? await Promise.all([
+          db.select().from(questions).where(inArray(questions.assessmentId, ids)),
+          db.select().from(attempts).where(inArray(attempts.assessmentId, ids)),
+        ])
+      : [[], []];
     return paperRows.map((paper) => {
-      const pQs = qRows.filter((q) => q.assessmentId === paper.id);
+      const pQs = qRows.filter((q) => q.assessmentId === paper.id && isGradableQuestion({ question_type: q.questionType }));
+      const pAttempts = aRows.filter((a) => a.assessmentId === paper.id);
       return {
         ...paper,
         questionCount: pQs.length,
         totalMarks: pQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
+        attemptCount: pAttempts.filter((a) => a.status !== 'joined').length,
+        submissionCount: pAttempts.filter((a) => a.status === 'submitted').length,
       };
     });
   } catch (error) {
@@ -563,6 +855,9 @@ export async function getAttemptExamBundle(studentUid: string, attemptId: string
       prompt: q.prompt,
       source: q.source,
       image_data_url: q.imageDataUrl,
+      video_data_url: q.videoDataUrl || '',
+      geogebra_config: q.geogebraConfig || '',
+      reference_files: Array.isArray(q.referenceFilesJson) ? q.referenceFilesJson : [],
       question_type: q.questionType,
       options: q.options,
       marks: q.marks,
@@ -578,6 +873,15 @@ export async function getAttemptExamBundle(studentUid: string, attemptId: string
         auto_submit: paper.autoSubmit,
         delivery_mode: paper.deliveryMode,
         lockdown_url: paper.lockdownUrl,
+        exam_stakes: paper.examStakes,
+        weight_percent: Number(paper.weightPercent ?? 100),
+        scheduled_start_at: paper.scheduledStartAt ? paper.scheduledStartAt.toISOString() : null,
+        reference_files: Array.isArray(paper.referenceFilesJson) ? paper.referenceFilesJson : [],
+        global_context: paper.globalContext,
+        ib_programme: paper.ibProgramme,
+        focus_lock_enabled: paper.focusLockEnabled,
+        max_focus_warnings: paper.maxFocusWarnings,
+        block_clipboard: paper.blockClipboard,
       },
       questions: sanitizedQs,
       responses: respRows.map((r) => ({
@@ -602,8 +906,8 @@ export async function upsertAttemptResponses(
       .from(attempts)
       .where(and(eq(attempts.id, attemptId), eq(attempts.studentUid, studentUid)))
       .limit(1);
-    if (!attempt || attempt.status !== 'in_progress' || attempt.endsAt <= new Date()) {
-      throw new Error('This attempt is no longer accepting changes.');
+    if (!attempt || attempt.status !== 'in_progress' || attempt.endsAt.getTime() <= Date.now()) {
+      throw new Error('This attempt deadline has passed or it is no longer accepting changes.');
     }
 
     for (const item of items) {
@@ -628,10 +932,12 @@ export async function upsertAttemptResponses(
     }
     return { saved: items.length };
   } catch (error: any) {
-    if (error?.message?.includes('longer accepting')) throw error;
+    if (error?.message?.includes('longer accepting') || error?.message?.includes('deadline')) throw error;
     throw wrapDbError('save responses', error);
   }
 }
+
+const SERVER_SUBMIT_GRACE_MS = 30_000;
 
 export async function submitAttempt(studentUid: string, attemptId: string) {
   try {
@@ -643,12 +949,63 @@ export async function submitAttempt(studentUid: string, attemptId: string) {
     if (!attempt) throw new Error('Attempt not found.');
     if (attempt.status === 'submitted') return attempt;
 
-    const submittedAt = new Date(Math.min(Date.now(), attempt.endsAt.getTime()));
+    const nowMs = Date.now();
+    const deadlineMs = attempt.endsAt.getTime();
+    const isPastGrace = nowMs > deadlineMs + SERVER_SUBMIT_GRACE_MS;
+
+    // Server-side grading for objective questions (answer keys never leave the server)
+    const [paperQuestions, existingResponses] = await Promise.all([
+      db.select().from(questions).where(eq(questions.assessmentId, attempt.assessmentId)).orderBy(asc(questions.position)),
+      db.select().from(responses).where(eq(responses.attemptId, attempt.id)),
+    ]);
+
+    const visibleQuestions = Array.isArray(attempt.questionIds)
+      ? paperQuestions.filter((q) => attempt.questionIds!.includes(q.id))
+      : paperQuestions;
+
+    const respByQ = new Map(existingResponses.map((r) => [r.questionId, r]));
+
+    for (const q of visibleQuestions) {
+      if (!isGradableQuestion({ question_type: q.questionType })) continue;
+      const existing = respByQ.get(q.id);
+      const graded = gradeObjectiveResponse({
+        questionType: q.questionType,
+        answerKey: q.answerKey,
+        answer: existing?.answerJson ?? '',
+        maxMarks: Number(q.marks || 0),
+      });
+      if (!graded.autoGraded || graded.marksAwarded === null) continue;
+
+      if (existing) {
+        if (existing.marksAwarded == null) {
+          await db
+            .update(responses)
+            .set({ marksAwarded: graded.marksAwarded })
+            .where(eq(responses.id, existing.id));
+        }
+      } else {
+        await db
+          .insert(responses)
+          .values({
+            attemptId: attempt.id,
+            questionId: q.id,
+            studentUid,
+            answerJson: '',
+            flagged: false,
+            marksAwarded: graded.marksAwarded,
+            updatedAt: new Date(),
+          })
+          .onConflictDoNothing();
+      }
+    }
+
+    const submittedAt = new Date(Math.min(nowMs, deadlineMs));
     const [updated] = await db
       .update(attempts)
       .set({ status: 'submitted', submittedAt })
       .where(eq(attempts.id, attempt.id))
       .returning();
+
     return updated;
   } catch (error: any) {
     if (error?.message === 'Attempt not found.') throw error;
@@ -661,29 +1018,126 @@ export async function listStudentAttempts(studentUid: string) {
     const rows = await db
       .select({
         attempt: attempts,
+        assessmentCode: assessments.code,
         assessmentTitle: assessments.title,
         assessmentTopic: assessments.topic,
         assessmentGrade: assessments.grade,
+        assessmentStatus: assessments.status,
+        durationMinutes: assessments.durationMinutes,
+        examStakes: assessments.examStakes,
+        weightPercent: assessments.weightPercent,
+        scheduledStartAt: assessments.scheduledStartAt,
+        ibProgramme: assessments.ibProgramme,
+        subjectLabel: assessments.subjectLabel,
+        subjectName: subjects.name,
         resultsPublished: assessments.resultsPublished,
+        revealMarks: assessments.revealMarks,
+        practiceOnly: assessments.practiceOnly,
         resumeAllowed: assessments.resumeAllowed,
         deliveryMode: assessments.deliveryMode,
       })
       .from(attempts)
       .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .leftJoin(subjects, eq(assessments.subjectId, subjects.id))
       .where(eq(attempts.studentUid, studentUid))
-      .orderBy(desc(attempts.startedAt));
+      .orderBy(desc(attempts.joinedAt));
 
-    return rows.map((r) => ({
-      ...r.attempt,
-      assessment: {
-        title: r.assessmentTitle,
-        topic: r.assessmentTopic,
-        grade: r.assessmentGrade,
-        results_published: r.resultsPublished,
-        resume_allowed: r.resumeAllowed,
-        delivery_mode: r.deliveryMode,
-      },
-    }));
+    const visibleSubmittedRows = rows.filter((r) => {
+      if (r.attempt.status !== 'submitted') return false;
+      const isVisible =
+        Boolean(r.practiceOnly) ||
+        r.attempt.resultVisibilityOverride === 'published' ||
+        (r.attempt.resultVisibilityOverride !== 'hidden' && Boolean(r.resultsPublished));
+      return isVisible && r.revealMarks !== false;
+    });
+
+    const visibleAssessmentIds = Array.from(new Set(visibleSubmittedRows.map((r) => r.attempt.assessmentId)));
+    const visibleAttemptIds = visibleSubmittedRows.map((r) => r.attempt.id);
+
+    const [questionRows, responseRows] =
+      visibleAssessmentIds.length > 0 && visibleAttemptIds.length > 0
+        ? await Promise.all([
+            db.select().from(questions).where(inArray(questions.assessmentId, visibleAssessmentIds)),
+            db.select().from(responses).where(inArray(responses.attemptId, visibleAttemptIds)),
+          ])
+        : [[], []];
+
+    const questionsByAssessment = new Map<string, typeof questionRows>();
+    for (const q of questionRows) {
+      const list = questionsByAssessment.get(q.assessmentId) || [];
+      list.push(q);
+      questionsByAssessment.set(q.assessmentId, list);
+    }
+
+    const responsesByAttempt = new Map<string, typeof responseRows>();
+    for (const resp of responseRows) {
+      const list = responsesByAttempt.get(resp.attemptId) || [];
+      list.push(resp);
+      responsesByAttempt.set(resp.attemptId, list);
+    }
+
+    return rows.map((r) => {
+      const isVisible =
+        r.attempt.status === 'submitted' &&
+        (Boolean(r.practiceOnly) ||
+          r.attempt.resultVisibilityOverride === 'published' ||
+          (r.attempt.resultVisibilityOverride !== 'hidden' && Boolean(r.resultsPublished))) &&
+        r.revealMarks !== false;
+
+      let earnedMarks: number | null = null;
+      let totalMarks: number | null = null;
+      let scorePercent: number | null = null;
+
+      if (isVisible) {
+        const paperQs = (questionsByAssessment.get(r.attempt.assessmentId) || []).filter((q) =>
+          isGradableQuestion(q.questionType),
+        );
+        const activeQs = Array.isArray(r.attempt.questionIds)
+          ? paperQs.filter((q) => r.attempt.questionIds!.includes(q.id))
+          : paperQs;
+        const attemptResps = responsesByAttempt.get(r.attempt.id) || [];
+        totalMarks = Number(
+          activeQs.reduce((acc, q) => acc + Math.max(0, Number(q.marks || 0)), 0).toFixed(2),
+        );
+        let sumEarned = 0;
+        let hasAnyMark = false;
+        for (const q of activeQs) {
+          const resp = attemptResps.find((item) => item.questionId === q.id);
+          if (resp && typeof resp.marksAwarded === 'number') {
+            sumEarned += Number(resp.marksAwarded);
+            hasAnyMark = true;
+          }
+        }
+        earnedMarks = hasAnyMark || totalMarks > 0 ? Number(sumEarned.toFixed(2)) : 0;
+        scorePercent =
+          totalMarks > 0 ? Math.min(100, Math.max(0, Math.round((earnedMarks / totalMarks) * 100))) : null;
+      }
+
+      return {
+        ...r.attempt,
+        earned_marks: earnedMarks,
+        total_marks: totalMarks,
+        score_percent: scorePercent,
+        scores_visible: isVisible,
+        assessment: {
+          code: r.assessmentCode,
+          title: r.assessmentTitle,
+          topic: r.assessmentTopic,
+          grade: r.assessmentGrade,
+          status: r.assessmentStatus,
+          duration_minutes: r.durationMinutes,
+          exam_stakes: r.examStakes,
+          weight_percent: Number(r.weightPercent ?? 100),
+          scheduled_start_at: r.scheduledStartAt ? r.scheduledStartAt.toISOString() : null,
+          ib_programme: r.ibProgramme,
+          subject: r.subjectName || r.subjectLabel || null,
+          results_published: r.resultsPublished,
+          practice_only: r.practiceOnly,
+          resume_allowed: r.resumeAllowed,
+          delivery_mode: r.deliveryMode,
+        },
+      };
+    });
   } catch (error) {
     throw wrapDbError('list student attempts', error);
   }
@@ -723,11 +1177,13 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
     const subjCriteria = paper.subjectId
       ? await db.select().from(criteria).where(eq(criteria.subjectId, paper.subjectId))
       : [];
+    const peerRows = await db.select().from(peerReviews).where(eq(peerReviews.attemptId, attempt.id));
 
     const visibleQs = (
       Array.isArray(attempt.questionIds) ? allQs.filter((q) => attempt.questionIds!.includes(q.id)) : allQs
     ).map((q) => {
       const resp = respRows.find((r) => r.questionId === q.id);
+      const qPeers = peerRows.filter((p) => p.questionId === q.id);
       const allocations = (q.criteriaJson || []).map((link) => {
         const crit = subjCriteria.find((c) => c.id === link.criterion_id);
         return {
@@ -742,12 +1198,19 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
         prompt: q.prompt,
         source: q.source,
         image_data_url: q.imageDataUrl,
+        video_data_url: q.videoDataUrl,
+        geogebra_config: q.geogebraConfig,
         question_type: q.questionType,
         options: q.options,
         marks: q.marks,
         answer: isPractice || paper.revealResponses ? resp?.answerJson ?? null : null,
         marks_awarded: paper.revealMarks ? resp?.marksAwarded ?? null : null,
         feedback: paper.revealFeedback ? resp?.feedback ?? null : null,
+        peer_reviews: qPeers.map((p, idx) => ({
+          reviewer: paper.peerAnonymize && p.reviewerUid !== paper.ownerUid ? `Peer Reviewer ${idx + 1}` : p.reviewerName || 'Peer',
+          marks_awarded: p.marksAwarded,
+          feedback: p.feedback,
+        })),
         answer_key: isPractice ? q.answerKey : '',
         explanation: isPractice ? q.explanation : '',
         criteria: allocations,
@@ -786,30 +1249,23 @@ export async function getTeacherAssessmentMatrix(ownerUid: string, assessmentId:
       .limit(1);
     if (!paper) return null;
 
-    // Auto-finalize any expired attempts cleanly on read
-    await db
-      .update(attempts)
-      .set({
-        status: 'submitted',
-        submittedAt: sql`${attempts.endsAt}`,
-      })
-      .where(
-        and(
-          eq(attempts.assessmentId, assessmentId),
-          eq(attempts.status, 'in_progress'),
-          sql`${attempts.endsAt} <= NOW()`,
-        ),
-      );
-
     const [qRows, attemptRows] = await Promise.all([
       db.select().from(questions).where(eq(questions.assessmentId, assessmentId)).orderBy(asc(questions.position)),
-      db.select().from(attempts).where(eq(attempts.assessmentId, assessmentId)).orderBy(desc(attempts.startedAt)),
+      db.select().from(attempts).where(eq(attempts.assessmentId, assessmentId)).orderBy(desc(attempts.joinedAt)),
     ]);
 
     const attemptIds = attemptRows.map((a) => a.id);
-    const respRows = attemptIds.length
-      ? await db.select().from(responses).where(inArray(responses.attemptId, attemptIds))
-      : [];
+    const [respRows, peerRows, proctorRows] = attemptIds.length
+      ? await Promise.all([
+          db.select().from(responses).where(inArray(responses.attemptId, attemptIds)),
+          db.select().from(peerReviews).where(inArray(peerReviews.attemptId, attemptIds)),
+          db
+            .select()
+            .from(proctoringEvents)
+            .where(inArray(proctoringEvents.attemptId, attemptIds))
+            .orderBy(desc(proctoringEvents.createdAt)),
+        ])
+      : [[], [], []];
 
     const subjCriteria = paper.subjectId
       ? await db.select().from(criteria).where(eq(criteria.subjectId, paper.subjectId))
@@ -821,9 +1277,193 @@ export async function getTeacherAssessmentMatrix(ownerUid: string, assessmentId:
       criteria: subjCriteria,
       attempts: attemptRows,
       responses: respRows,
+      peerReviews: peerRows,
+      proctoringEvents: proctorRows,
     };
   } catch (error) {
     throw wrapDbError('load grading matrix', error);
+  }
+}
+
+/* ---------- Peer Assessment Review & Teacher-Enabled Peer Grading ---------- */
+
+export async function listPeerReviewAssessments(uid: string) {
+  try {
+    const myAttempts = await db
+      .select({ assessmentId: attempts.assessmentId })
+      .from(attempts)
+      .where(eq(attempts.studentUid, uid));
+    const attemptedIds = [...new Set(myAttempts.map((a) => a.assessmentId))];
+
+    const rows = await db
+      .select()
+      .from(assessments)
+      .where(
+        or(
+          eq(assessments.ownerUid, uid),
+          and(
+            or(eq(assessments.allowPeerGrading, true), eq(assessments.allowPeerViewing, true)),
+            attemptedIds.length ? inArray(assessments.id, attemptedIds) : eq(assessments.status, 'open'),
+          ),
+        ),
+      )
+      .orderBy(desc(assessments.updatedAt));
+
+    const ids = rows.map((r) => r.id);
+    if (!ids.length) return [];
+
+    const [qRows, allAttempts] = await Promise.all([
+      db.select().from(questions).where(inArray(questions.assessmentId, ids)),
+      db.select().from(attempts).where(inArray(attempts.assessmentId, ids)),
+    ]);
+
+    return rows
+      .filter((paper) => paper.ownerUid === uid || paper.allowPeerGrading || paper.allowPeerViewing)
+      .map((paper) => {
+        const isCreator = paper.ownerUid === uid;
+        const pQs = qRows.filter((q) => q.assessmentId === paper.id && isGradableQuestion({ question_type: q.questionType }));
+        const submittedAttempts = allAttempts.filter(
+          (a) => a.assessmentId === paper.id && a.status === 'submitted' && (isCreator || a.studentUid !== uid),
+        );
+        return {
+          ...paper,
+          isCreator,
+          questionCount: pQs.length,
+          totalMarks: pQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
+          submissionCount: submittedAttempts.length,
+        };
+      });
+  } catch (error) {
+    throw wrapDbError('list peer review papers', error);
+  }
+}
+
+export async function getPeerReviewMatrix(requesterUid: string, assessmentId: string) {
+  try {
+    const [paper] = await db.select().from(assessments).where(eq(assessments.id, assessmentId)).limit(1);
+    if (!paper) return null;
+
+    const isCreator = paper.ownerUid === requesterUid;
+    if (!isCreator && !paper.allowPeerGrading && !paper.allowPeerViewing) {
+      throw new Error('The teacher or paper creator has not enabled peer checking for this assessment.');
+    }
+
+    const [qRows, rawAttempts] = await Promise.all([
+      db.select().from(questions).where(eq(questions.assessmentId, assessmentId)).orderBy(asc(questions.position)),
+      db
+        .select()
+        .from(attempts)
+        .where(and(eq(attempts.assessmentId, assessmentId), eq(attempts.status, 'submitted')))
+        .orderBy(desc(attempts.submittedAt)),
+    ]);
+
+    const visibleAttempts = isCreator
+      ? rawAttempts
+      : rawAttempts.filter((a) => a.studentUid !== requesterUid);
+
+    const attemptIds = visibleAttempts.map((a) => a.id);
+    const [respRows, reviewRows] = attemptIds.length
+      ? await Promise.all([
+          db.select().from(responses).where(inArray(responses.attemptId, attemptIds)),
+          isCreator
+            ? db.select().from(peerReviews).where(inArray(peerReviews.attemptId, attemptIds))
+            : db
+                .select()
+                .from(peerReviews)
+                .where(and(inArray(peerReviews.attemptId, attemptIds), eq(peerReviews.reviewerUid, requesterUid))),
+        ])
+      : [[], []];
+
+    const subjCriteria = paper.subjectId
+      ? await db.select().from(criteria).where(eq(criteria.subjectId, paper.subjectId))
+      : [];
+
+    const maskedAttempts = visibleAttempts.map((a, idx) => ({
+      ...a,
+      studentName: !isCreator && paper.peerAnonymize ? `Peer Script #${idx + 1}` : a.studentName,
+    }));
+
+    return {
+      assessment: { ...paper, isCreator },
+      questions: qRows,
+      criteria: subjCriteria,
+      attempts: maskedAttempts,
+      responses: respRows.map((r) => ({
+        id: r.id,
+        attemptId: r.attemptId,
+        questionId: r.questionId,
+        answerJson: r.answerJson,
+        flagged: r.flagged,
+      })),
+      peerReviews: reviewRows,
+    };
+  } catch (error: any) {
+    if (error?.message?.includes('enabled peer checking')) throw error;
+    throw wrapDbError('load peer review matrix', error);
+  }
+}
+
+export async function savePeerReviewGrades(
+  reviewerUid: string,
+  reviewerName: string,
+  assessmentId: string,
+  attemptId: string,
+  grades: Array<{
+    question_id: string;
+    marks_awarded: number;
+    criterion_marks: Record<string, number>;
+    feedback: string;
+  }>,
+) {
+  try {
+    const [paper] = await db.select().from(assessments).where(eq(assessments.id, assessmentId)).limit(1);
+    if (!paper) throw new Error('Assessment not found.');
+    const isCreator = paper.ownerUid === reviewerUid;
+    if (!isCreator && !paper.allowPeerGrading) {
+      throw new Error('Peer grading is disabled for this assessment.');
+    }
+
+    const [attempt] = await db
+      .select()
+      .from(attempts)
+      .where(and(eq(attempts.id, attemptId), eq(attempts.assessmentId, assessmentId)))
+      .limit(1);
+    if (!attempt) throw new Error('Submission not found.');
+    if (!isCreator && attempt.studentUid === reviewerUid) {
+      throw new Error('You cannot peer-grade your own submission.');
+    }
+
+    for (const item of grades) {
+      await db
+        .insert(peerReviews)
+        .values({
+          assessmentId,
+          attemptId,
+          questionId: item.question_id,
+          reviewerUid,
+          reviewerName: reviewerName || 'Peer',
+          marksAwarded: Number(item.marks_awarded || 0),
+          criterionMarks: item.criterion_marks || {},
+          feedback: String(item.feedback || ''),
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: [peerReviews.attemptId, peerReviews.questionId, peerReviews.reviewerUid],
+          set: {
+            reviewerName: reviewerName || 'Peer',
+            marksAwarded: Number(item.marks_awarded || 0),
+            criterionMarks: item.criterion_marks || {},
+            feedback: String(item.feedback || ''),
+            updatedAt: new Date(),
+          },
+        });
+    }
+    return { saved: grades.length };
+  } catch (error: any) {
+    if (error?.message?.includes('Peer') || error?.message?.includes('not found') || error?.message?.includes('own submission')) {
+      throw error;
+    }
+    throw wrapDbError('save peer review grades', error);
   }
 }
 
@@ -842,11 +1482,11 @@ export async function addExtraTimeToAttempt(ownerUid: string, attemptId: string,
 
     if (!joined) throw new Error('Attempt not found.');
     const attempt = joined.attempt;
-    if (attempt.status !== 'in_progress' || attempt.endsAt <= new Date()) {
-      throw new Error('Extra time can only be added while the attempt is still active.');
+    if (attempt.status === 'submitted') {
+      throw new Error('Extra time cannot be added after a paper is already submitted.');
     }
 
-    const newEndsAt = new Date(attempt.endsAt.getTime() + mins * 60000);
+    const newEndsAt = computeExtendedDeadline(attempt.endsAt, Date.now(), mins);
     const [updated] = await db
       .update(attempts)
       .set({
@@ -858,8 +1498,164 @@ export async function addExtraTimeToAttempt(ownerUid: string, attemptId: string,
 
     return updated;
   } catch (error: any) {
-    if (error?.message?.includes('extra') || error?.message?.includes('not found')) throw error;
+    if (error?.message?.includes('extra') || error?.message?.includes('Extra') || error?.message?.includes('not found')) {
+      throw error;
+    }
     throw wrapDbError('add extra time', error);
+  }
+}
+
+export async function forceFinalizeAttempt(ownerUid: string, attemptId: string) {
+  try {
+    const [joined] = await db
+      .select({ attempt: attempts })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, attemptId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!joined) throw new Error('Attempt not found.');
+    return await submitAttempt(joined.attempt.studentUid, joined.attempt.id);
+  } catch (error: any) {
+    if (error?.message === 'Attempt not found.') throw error;
+    throw wrapDbError('finalize attempt', error);
+  }
+}
+
+/* ---------- Student <-> Teacher Live Exam Chat ---------- */
+
+export async function listAttemptMessages(requesterUid: string, attemptId: string) {
+  try {
+    const [row] = await db
+      .select({ attempt: attempts, ownerUid: assessments.ownerUid })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(eq(attempts.id, attemptId))
+      .limit(1);
+    if (!row) throw new Error('Attempt not found.');
+    if (row.attempt.studentUid !== requesterUid && row.ownerUid !== requesterUid) {
+      throw new Error('Access denied.');
+    }
+    return await db
+      .select()
+      .from(examMessages)
+      .where(eq(examMessages.attemptId, attemptId))
+      .orderBy(asc(examMessages.createdAt));
+  } catch (error: any) {
+    if (error?.message === 'Attempt not found.' || error?.message === 'Access denied.') throw error;
+    throw wrapDbError('list exam messages', error);
+  }
+}
+
+export async function sendAttemptMessage(
+  requesterUid: string,
+  senderName: string,
+  attemptId: string,
+  content: string,
+) {
+  try {
+    const clean = String(content || '').trim();
+    if (!clean) throw new Error('Enter a message first.');
+    const [row] = await db
+      .select({ attempt: attempts, ownerUid: assessments.ownerUid })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(eq(attempts.id, attemptId))
+      .limit(1);
+    if (!row) throw new Error('Attempt not found.');
+
+    const isTeacher = row.ownerUid === requesterUid;
+    if (!isTeacher && row.attempt.studentUid !== requesterUid) {
+      throw new Error('Access denied.');
+    }
+
+    const [created] = await db
+      .insert(examMessages)
+      .values({
+        assessmentId: row.attempt.assessmentId,
+        attemptId: row.attempt.id,
+        senderUid: requesterUid,
+        senderName: senderName || (isTeacher ? 'Teacher' : row.attempt.studentName || 'Student'),
+        senderRole: isTeacher ? 'teacher' : 'student',
+        content: clean.slice(0, 2000),
+      })
+      .returning();
+    return created;
+  } catch (error: any) {
+    if (
+      error?.message === 'Attempt not found.' ||
+      error?.message === 'Access denied.' ||
+      error?.message?.includes('message')
+    ) {
+      throw error;
+    }
+    throw wrapDbError('send exam message', error);
+  }
+}
+
+export async function listTeacherAssessmentMessages(ownerUid: string, assessmentId: string) {
+  try {
+    const [paper] = await db
+      .select({ id: assessments.id })
+      .from(assessments)
+      .where(and(eq(assessments.id, assessmentId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!paper) throw new Error('Assessment not found.');
+    return await db
+      .select()
+      .from(examMessages)
+      .where(eq(examMessages.assessmentId, assessmentId))
+      .orderBy(asc(examMessages.createdAt));
+  } catch (error: any) {
+    if (error?.message === 'Assessment not found.') throw error;
+    throw wrapDbError('list assessment messages', error);
+  }
+}
+
+/* ---------- Saved Grading Prompts ---------- */
+
+export async function listGradingPrompts(ownerUid: string) {
+  try {
+    return await db
+      .select()
+      .from(gradingPrompts)
+      .where(eq(gradingPrompts.ownerUid, ownerUid))
+      .orderBy(desc(gradingPrompts.createdAt));
+  } catch (error) {
+    throw wrapDbError('list grading prompts', error);
+  }
+}
+
+export async function createGradingPrompt(ownerUid: string, input: { title: string; promptText: string }) {
+  try {
+    const title = String(input.title || '').trim();
+    const promptText = String(input.promptText || '').trim();
+    if (!title || !promptText) {
+      throw new Error('Both a prompt title and grading instruction are required.');
+    }
+    const [created] = await db
+      .insert(gradingPrompts)
+      .values({
+        ownerUid,
+        title: title.slice(0, 120),
+        promptText: promptText.slice(0, 4000),
+      })
+      .returning();
+    return created;
+  } catch (error: any) {
+    if (error?.message?.includes('required')) throw error;
+    throw wrapDbError('save grading prompt', error);
+  }
+}
+
+export async function deleteGradingPrompt(ownerUid: string, id: string) {
+  try {
+    const [deleted] = await db
+      .delete(gradingPrompts)
+      .where(and(eq(gradingPrompts.id, id), eq(gradingPrompts.ownerUid, ownerUid)))
+      .returning();
+    return deleted || null;
+  } catch (error) {
+    throw wrapDbError('delete grading prompt', error);
   }
 }
 
@@ -1047,3 +1843,224 @@ export async function clearChatHistory(ownerUid: string) {
     throw wrapDbError('clear chat history', error);
   }
 }
+
+/* ---------- Live Proctoring Telemetry & Teacher Unlock ---------- */
+
+export async function recordProctorEvent(params: {
+  studentUid: string;
+  attemptId: string;
+  eventType: string;
+  durationSeconds?: number;
+  detail?: string;
+}) {
+  try {
+    const [joined] = await db
+      .select({ attempt: attempts, assessment: assessments })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, params.attemptId), eq(attempts.studentUid, params.studentUid)))
+      .limit(1);
+
+    if (!joined) throw new Error('Attempt not found.');
+    const { attempt, assessment } = joined;
+    if (attempt.status === 'submitted') {
+      return { attempt, locked: attempt.proctorLocked };
+    }
+
+    const eventType = String(params.eventType || 'focus_lost').slice(0, 64);
+    const durationSeconds = Math.max(0, Math.min(86400, Math.round(Number(params.durationSeconds || 0))));
+    const detail = String(params.detail || '').slice(0, 500);
+
+    await db.insert(proctoringEvents).values({
+      assessmentId: assessment.id,
+      attemptId: attempt.id,
+      studentUid: params.studentUid,
+      eventType,
+      durationSeconds,
+      detail,
+    });
+
+    const isFocusEvent =
+      eventType === 'focus_lost' ||
+      eventType === 'fullscreen_exit' ||
+      eventType === 'seb_exit' ||
+      eventType === 'seb_exit_rejoin';
+    const nextCount = attempt.focusLossCount + (isFocusEvent ? 1 : 0);
+    const nextAway = attempt.focusAwaySeconds + durationSeconds;
+    const shouldLock =
+      attempt.proctorLocked ||
+      (assessment.focusLockEnabled &&
+        Math.max(1, assessment.maxFocusWarnings || 3) > 0 &&
+        nextCount >= Math.max(1, assessment.maxFocusWarnings || 3) &&
+        assessment.ownerUid !== params.studentUid);
+
+    const [updated] = await db
+      .update(attempts)
+      .set({
+        focusLossCount: nextCount,
+        focusAwaySeconds: nextAway,
+        proctorLocked: shouldLock,
+      })
+      .where(eq(attempts.id, attempt.id))
+      .returning();
+
+    return { attempt: updated, locked: shouldLock };
+  } catch (error: any) {
+    if (error?.message === 'Attempt not found.') throw error;
+    throw wrapDbError('record proctor event', error);
+  }
+}
+
+export async function unlockProctoredAttempt(ownerUid: string, attemptId: string) {
+  try {
+    const [joined] = await db
+      .select({ attempt: attempts, assessment: assessments })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, attemptId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+
+    if (!joined) throw new Error('Attempt not found.');
+
+    const [updated] = await db
+      .update(attempts)
+      .set({ proctorLocked: false })
+      .where(eq(attempts.id, attemptId))
+      .returning();
+
+    await db.insert(proctoringEvents).values({
+      assessmentId: joined.assessment.id,
+      attemptId: joined.attempt.id,
+      studentUid: joined.attempt.studentUid,
+      eventType: 'teacher_unlock',
+      durationSeconds: 0,
+      detail: 'Teacher cleared focus lockdown gate.',
+    });
+
+    return updated;
+  } catch (error: any) {
+    if (error?.message === 'Attempt not found.') throw error;
+    throw wrapDbError('unlock attempt', error);
+  }
+}
+
+export async function getAssessmentProctoringEvents(ownerUid: string, assessmentId: string) {
+  try {
+    const [paper] = await db
+      .select({ id: assessments.id })
+      .from(assessments)
+      .where(and(eq(assessments.id, assessmentId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!paper) throw new Error('Assessment not found.');
+
+    return await db
+      .select()
+      .from(proctoringEvents)
+      .where(eq(proctoringEvents.assessmentId, assessmentId))
+      .orderBy(desc(proctoringEvents.createdAt))
+      .limit(200);
+  } catch (error: any) {
+    if (error?.message === 'Assessment not found.') throw error;
+    throw wrapDbError('list proctoring events', error);
+  }
+}
+
+export async function getAttemptIntegrityContext(ownerUid: string, attemptId: string) {
+  try {
+    const [joined] = await db
+      .select({ attempt: attempts, assessment: assessments })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, attemptId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!joined) return null;
+
+    const [events, respRows, qRows] = await Promise.all([
+      db
+        .select()
+        .from(proctoringEvents)
+        .where(eq(proctoringEvents.attemptId, attemptId))
+        .orderBy(asc(proctoringEvents.createdAt)),
+      db.select().from(responses).where(eq(responses.attemptId, attemptId)),
+      db.select().from(questions).where(eq(questions.assessmentId, joined.assessment.id)).orderBy(asc(questions.position)),
+    ]);
+
+    return {
+      attempt: joined.attempt,
+      assessment: joined.assessment,
+      events,
+      responses: respRows,
+      questions: qRows,
+    };
+  } catch (error) {
+    throw wrapDbError('load integrity audit context', error);
+  }
+}
+
+/* ---------- IB Past-Paper AI Training Exemplars ---------- */
+
+export async function listAiTrainingExamples(ownerUid: string) {
+  try {
+    return await db
+      .select()
+      .from(aiTrainingExamples)
+      .where(eq(aiTrainingExamples.ownerUid, ownerUid))
+      .orderBy(desc(aiTrainingExamples.createdAt));
+  } catch (error) {
+    throw wrapDbError('list ai training examples', error);
+  }
+}
+
+export async function createAiTrainingExample(
+  ownerUid: string,
+  input: {
+    subject?: string;
+    programme?: string;
+    command_term?: string;
+    question_prompt: string;
+    markscheme?: string;
+    student_sample: string;
+    awarded_score: string;
+    examiner_notes?: string;
+  },
+) {
+  try {
+    const questionPrompt = String(input.question_prompt || '').trim();
+    const studentSample = String(input.student_sample || '').trim();
+    const awardedScore = String(input.awarded_score || '').trim();
+    if (!questionPrompt || !studentSample || !awardedScore) {
+      throw new Error('Question prompt, student script sample, and awarded IB score are required.');
+    }
+    const [created] = await db
+      .insert(aiTrainingExamples)
+      .values({
+        ownerUid,
+        subject: String(input.subject || '').slice(0, 120),
+        programme: String(input.programme || 'MYP 4–5').slice(0, 60),
+        commandTerm: String(input.command_term || '').slice(0, 80),
+        questionPrompt: questionPrompt.slice(0, 3000),
+        markscheme: String(input.markscheme || '').slice(0, 3000),
+        studentSample: studentSample.slice(0, 4000),
+        awardedScore: awardedScore.slice(0, 60),
+        examinerNotes: String(input.examiner_notes || '').slice(0, 2000),
+      })
+      .returning();
+    return created;
+  } catch (error: any) {
+    if (error?.message?.includes('required')) throw error;
+    throw wrapDbError('save ai training example', error);
+  }
+}
+
+export async function deleteAiTrainingExample(ownerUid: string, id: string) {
+  try {
+    const [deleted] = await db
+      .delete(aiTrainingExamples)
+      .where(and(eq(aiTrainingExamples.id, id), eq(aiTrainingExamples.ownerUid, ownerUid)))
+      .returning();
+    return deleted || null;
+  } catch (error) {
+    throw wrapDbError('delete ai training example', error);
+  }
+}
+

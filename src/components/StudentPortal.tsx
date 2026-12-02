@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
@@ -10,6 +11,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock3,
+  Coins,
   Copy,
   Download,
   ExternalLink,
@@ -19,6 +21,7 @@ import {
   Heading2,
   HelpCircle,
   Hourglass,
+  Languages,
   LayoutDashboard,
   LineChart,
   Link2,
@@ -43,11 +46,15 @@ import {
   Wifi,
   WifiOff,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import * as d3 from 'd3';
 import { ExamMessageRecord, WorkspaceClient } from '../lib/cloudClient';
-import { invokeLearningAI } from '../lib/geminiClient';
+import { invokeLearningAI, translateStudyText } from '../lib/geminiClient';
+import { PROOF_JUSTIFICATIONS } from '../lib/mathFormat';
 import {
+  CONFIDENCE_BET_TIERS,
+  QuestionTelemetry,
   ReferenceFileItem,
   TIMED_ALERT_THRESHOLDS,
   USER_PALETTES,
@@ -55,14 +62,20 @@ import {
   answerText,
   buildRecentProgressPoints,
   computeAttemptLifecycleState,
+  computeConfidenceBettingOutcome,
   computeExamConnectivityState,
   computeProctorLockState,
   extractPaperSections,
   formatCountdownHms,
   isGradableQuestion,
+  normalizeConfidenceWager,
+  normalizeQuestionTelemetry,
+  parseYouTubeEmbed,
   redactPreviewForScheduledTest,
   safeLockdownUrl,
   shouldShowStrictTimeUpScreen,
+  summarizeConfidenceBetting,
+  summarizeHesitationHeatmap,
 } from '../lib/paperUtils';
 import { buildSebLaunchUrl } from '../lib/sebUtils';
 import {
@@ -82,6 +95,7 @@ import {
   Button,
   ConfirmDialog,
   Empty,
+  MathGuideModal,
   MicTranscribeButton,
   Notice,
   Shell,
@@ -90,6 +104,7 @@ import {
   Toggle,
 } from './UI';
 import { Builder } from './Builder';
+import { FunctionPlotter } from './FunctionPlotter';
 import { GeoGebraPanel } from './GeoGebraPanel';
 import { GradingMatrix } from './GradingMatrix';
 import { MathText, MathToolbar } from './MathText';
@@ -140,14 +155,16 @@ export function StudentPortal({
 
   useEffect(() => {
     let alive = true;
+    console.log('[StudentPortal] Mounting student portal for profile:', profile?.id);
     const restoreAttempt = async () => {
-      const storedAttempt = readLocalJson(activeAttemptKey(profile.id));
-      const storedAttemptId = typeof storedAttempt === 'string' ? storedAttempt : storedAttempt?.id;
-      if (!storedAttemptId) {
-        if (alive) setRestoring(false);
-        return;
-      }
       try {
+        const storedAttempt = readLocalJson(activeAttemptKey(profile.id));
+        const storedAttemptId = typeof storedAttempt === 'string' ? storedAttempt : storedAttempt?.id;
+        if (!storedAttemptId) {
+          if (alive) setRestoring(false);
+          return;
+        }
+        console.log('[StudentPortal] Restoring active attempt from cache:', storedAttemptId);
         const data = await workspace.getAttemptStatus(storedAttemptId);
         if (!alive) return;
         if (data?.status === 'in_progress') {
@@ -158,8 +175,14 @@ export function StudentPortal({
         } else {
           removeLocalValue(activeAttemptKey(profile.id));
         }
-      } catch {}
-      if (alive) setRestoring(false);
+      } catch (err) {
+        console.error('[StudentPortal] Error restoring attempt cache, clearing stale state:', err);
+        try {
+          removeLocalValue(activeAttemptKey(profile.id));
+        } catch {}
+      } finally {
+        if (alive) setRestoring(false);
+      }
     };
     restoreAttempt();
     return () => {
@@ -448,6 +471,9 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
               onSaveAttemptGrades={(attemptId, grades) =>
                 workspace.savePeerReviewGrades(inspectPaper.id, attemptId, grades)
               }
+              onPublishPeerAttempt={(attemptId, publish) =>
+                workspace.publishPeerReview(inspectPaper.id, attemptId, publish)
+              }
               onReload={() => openSubmissions(inspectPaper)}
               onNotice={(text) => setNotice(text)}
             />
@@ -683,6 +709,9 @@ function PeerGradingPage({ workspace }: { workspace: WorkspaceClient }) {
               hideRowControls
               onSaveAttemptGrades={(attemptId, grades) =>
                 workspace.savePeerReviewGrades(selected.id, attemptId, grades)
+              }
+              onPublishPeerAttempt={(attemptId, publish) =>
+                workspace.publishPeerReview(selected.id, attemptId, publish)
               }
               onReload={() => openPaper(selected)}
               onNotice={(text) => setNotice(text)}
@@ -1407,6 +1436,7 @@ function StudentHome({
               const published =
                 attempt.result_visibility_override === 'published' ||
                 (attempt.result_visibility_override !== 'hidden' && attempt.assessment?.results_published);
+              const canOpenResults = published || Boolean(attempt.peer_review_published);
               return (
                 <div className="submission-row" key={attempt.id}>
                   <div className="paper-mark">
@@ -1419,9 +1449,9 @@ function StudentHome({
                     </span>
                   </div>
                   <StatusLabel status={computeAttemptLifecycleState(attempt, nowMs)} />
-                  {published ? (
+                  {canOpenResults ? (
                     <Button variant="secondary" onClick={() => onResults(attempt)}>
-                      View results
+                      {published ? 'View results' : 'View peer feedback'}
                     </Button>
                   ) : (
                     <span className="muted small-note">Hidden until published</span>
@@ -1536,6 +1566,7 @@ function MyAttempts({
               const published =
                 attempt.result_visibility_override === 'published' ||
                 (attempt.result_visibility_override !== 'hidden' && attempt.assessment?.results_published);
+              const canOpenResults = published || Boolean(attempt.peer_review_published);
               return (
                 <div className="submission-row" key={attempt.id}>
                   <div className="paper-mark">
@@ -1566,9 +1597,9 @@ function MyAttempts({
                     </Button>
                   ) : attempt.status === 'in_progress' ? (
                     <span className="muted small-note">Resume disabled by teacher</span>
-                  ) : published ? (
+                  ) : canOpenResults ? (
                     <Button variant="secondary" onClick={() => onResults(attempt)}>
-                      View results
+                      {published ? 'View results' : 'View peer feedback'}
                     </Button>
                   ) : (
                     <span className="muted small-note">Hidden until published</span>
@@ -1669,8 +1700,21 @@ function ExamAttempt({
   const [notice, setNotice] = useState('');
   const [endsAt, setEndsAt] = useState(attempt.ends_at);
   const [extraTime, setExtraTime] = useState(Number(attempt.extra_time_minutes || 0));
+  const [lightboxMedia, setLightboxMedia] = useState<{ src: string; caption?: string } | null>(null);
+  const [splitLayoutMode, setSplitLayoutMode] = useState<'auto' | 'split' | 'stack'>('auto');
+  const [splitRatio, setSplitRatio] = useState(46);
+  const splitDraggingRef = useRef(false);
+  const splitShellRef = useRef<HTMLDivElement | null>(null);
+  const [translateLang, setTranslateLang] = useState('es');
+  const [translatedByQid, setTranslatedByQid] = useState<
+    Record<string, { lang: string; text: string; busy?: boolean; error?: string }>
+  >({});
+  const [mathGuideOpen, setMathGuideOpen] = useState(false);
 
   const answersRef = useRef<Record<string, any>>({});
+  const telemetryRef = useRef<Record<string, QuestionTelemetry>>({});
+  const telemetryDirtyRef = useRef<Set<string>>(new Set());
+  const hoverStartRef = useRef<Record<string, number>>({});
   const dirty = useRef<Set<string>>(new Set());
   const dirtyVersions = useRef<Record<string, number>>({});
   const versionCounter = useRef(0);
@@ -1714,14 +1758,22 @@ function ExamAttempt({
         setAssessment(bundle.assessment);
         const attemptQuestions = bundle.questions || [];
         setQuestions(attemptQuestions);
-        const nextAnswers = Object.fromEntries(
-          (bundle.responses || []).map((row: any) => [row.question_id, { answer: row.answer, flagged: row.flagged }]),
-        );
+        const nextAnswers: Record<string, any> = {};
+        const nextTelemetry: Record<string, QuestionTelemetry> = {};
+        (bundle.responses || []).forEach((row: any) => {
+          nextAnswers[row.question_id] = {
+            answer: row.answer,
+            flagged: row.flagged,
+            confidence_wager: normalizeConfidenceWager(row.confidence_wager),
+          };
+          nextTelemetry[row.question_id] = normalizeQuestionTelemetry(row.telemetry);
+        });
         const pendingIds = Array.isArray(savedDraft?.pendingQuestionIds) ? savedDraft.pendingQuestionIds : [];
         pendingIds.forEach((questionId: string) => {
           if (savedDraft?.answers?.[questionId]) nextAnswers[questionId] = savedDraft.answers[questionId];
         });
         answersRef.current = nextAnswers;
+        telemetryRef.current = nextTelemetry;
         dirty.current = new Set(pendingIds);
         pendingIds.forEach((questionId: string) => {
           dirtyVersions.current[questionId] = versionCounter.current;
@@ -1803,6 +1855,8 @@ function ExamAttempt({
       question_id: questionId,
       answer: answersRef.current[questionId]?.answer ?? '',
       flagged: Boolean(answersRef.current[questionId]?.flagged),
+      confidence_wager: normalizeConfidenceWager(answersRef.current[questionId]?.confidence_wager),
+      telemetry: normalizeQuestionTelemetry(telemetryRef.current[questionId]),
     }));
     setSaving(true);
     setSyncState('saving');
@@ -1815,6 +1869,7 @@ function ExamAttempt({
             dirty.current.delete(questionId);
             delete dirtyVersions.current[questionId];
           }
+          telemetryDirtyRef.current.delete(questionId);
         });
         saved = true;
         setNotice('');
@@ -1852,11 +1907,33 @@ function ExamAttempt({
     };
   }, [answers, submitted]);
 
+  const flushTelemetryDirty = () => {
+    telemetryDirtyRef.current.forEach((qId) => {
+      if (!dirty.current.has(qId)) {
+        versionCounter.current += 1;
+        dirtyVersions.current[qId] = versionCounter.current;
+        dirty.current.add(qId);
+      }
+    });
+  };
+
   const executeSubmit = useCallback(
     async (automatic: boolean) => {
       if (submitted) return;
       setConfirmSubmitOpen(false);
       if (saveTimer.current) clearTimeout(saveTimer.current);
+      // Commit active hover duration before submitting
+      const activeQ = questions[current];
+      if (activeQ && hoverStartRef.current[activeQ.id]) {
+        const elapsed = Date.now() - hoverStartRef.current[activeQ.id];
+        hoverStartRef.current[activeQ.id] = Date.now();
+        if (elapsed > 0) {
+          const prevTel = normalizeQuestionTelemetry(telemetryRef.current[activeQ.id]);
+          telemetryRef.current[activeQ.id] = { ...prevTel, hoverMs: prevTel.hoverMs + elapsed };
+          telemetryDirtyRef.current.add(activeQ.id);
+        }
+      }
+      flushTelemetryDirty();
       const allSaved = await saveDirtyRef.current?.();
       if (!allSaved && !automatic) {
         setNotice('Your latest answer has not synced yet. Reconnect and try submitting again; your draft is saved on this device.');
@@ -1867,6 +1944,7 @@ function ExamAttempt({
         setSubmitted(true);
         onSubmitted?.();
         dirty.current.clear();
+        telemetryDirtyRef.current.clear();
         removeLocalValue(attemptDraftKey(attempt.id));
         removeLocalValue(activeAttemptKey(studentId || attempt.student_id));
         setSyncState('saved');
@@ -1875,7 +1953,18 @@ function ExamAttempt({
         setNotice(messageOf(error));
       }
     },
-    [submitted, workspace, attempt.id, attempt.student_id, studentId, onSubmitted, assessment?.delivery_mode, ownerPreview],
+    [
+      submitted,
+      workspace,
+      attempt.id,
+      attempt.student_id,
+      studentId,
+      onSubmitted,
+      assessment?.delivery_mode,
+      ownerPreview,
+      questions,
+      current,
+    ],
   );
 
   useEffect(() => {
@@ -2190,6 +2279,17 @@ function ExamAttempt({
   };
 
   const setCurrentQuestion = (index: number) => {
+    const prevQ = questions[current];
+    if (prevQ && hoverStartRef.current[prevQ.id]) {
+      const elapsed = Date.now() - hoverStartRef.current[prevQ.id];
+      delete hoverStartRef.current[prevQ.id];
+      if (elapsed > 0) {
+        const prevTel = normalizeQuestionTelemetry(telemetryRef.current[prevQ.id]);
+        telemetryRef.current[prevQ.id] = { ...prevTel, hoverMs: prevTel.hoverMs + elapsed };
+        telemetryDirtyRef.current.add(prevQ.id);
+      }
+    }
+    flushTelemetryDirty();
     const safeIndex = Math.max(0, Math.min(questions.length - 1, index));
     setCurrent(safeIndex);
     scrollTopRef.current = 0;
@@ -2210,8 +2310,48 @@ function ExamAttempt({
 
   const isFrozen = (seconds <= 0 && !submitted) || isProctorBlocked;
 
+  // Panic & Hesitation telemetry: track active dwell seconds per gradable question without forcing re-renders
+  useEffect(() => {
+    if (busy || submitted || isFrozen || !isActive) return;
+    const activeQ = questions[current];
+    if (!activeQ || !isGradableQuestion(activeQ)) return;
+    const tickId = setInterval(() => {
+      const prevTel = normalizeQuestionTelemetry(telemetryRef.current[activeQ.id]);
+      telemetryRef.current[activeQ.id] = { ...prevTel, focusMs: prevTel.focusMs + 1000 };
+      telemetryDirtyRef.current.add(activeQ.id);
+    }, 1000);
+    return () => clearInterval(tickId);
+  }, [busy, submitted, isFrozen, isActive, current, questions]);
+
+  const recordBackspace = (questionId: string) => {
+    if (isFrozen) return;
+    const prevTel = normalizeQuestionTelemetry(telemetryRef.current[questionId]);
+    telemetryRef.current[questionId] = { ...prevTel, backspaces: prevTel.backspaces + 1 };
+    telemetryDirtyRef.current.add(questionId);
+  };
+
+  const handleQuestionHoverEnter = (questionId: string) => {
+    if (isFrozen) return;
+    hoverStartRef.current[questionId] = Date.now();
+  };
+
+  const handleQuestionHoverLeave = (questionId: string) => {
+    const start = hoverStartRef.current[questionId];
+    if (!start) return;
+    delete hoverStartRef.current[questionId];
+    const elapsed = Date.now() - start;
+    if (elapsed > 0) {
+      const prevTel = normalizeQuestionTelemetry(telemetryRef.current[questionId]);
+      telemetryRef.current[questionId] = { ...prevTel, hoverMs: prevTel.hoverMs + elapsed };
+      telemetryDirtyRef.current.add(questionId);
+    }
+  };
+
   const setAnswer = (questionId: string, answer: any) => {
     if (isFrozen) return;
+    const prevTel = normalizeQuestionTelemetry(telemetryRef.current[questionId]);
+    telemetryRef.current[questionId] = { ...prevTel, edits: prevTel.edits + 1 };
+    telemetryDirtyRef.current.add(questionId);
     versionCounter.current += 1;
     dirtyVersions.current[questionId] = versionCounter.current;
     dirty.current.add(questionId);
@@ -2220,6 +2360,23 @@ function ExamAttempt({
     setAnswers(nextAnswers);
     setSyncState(navigator.onLine ? 'queued' : 'offline');
     persistDraftRef.current?.();
+  };
+
+  const setConfidenceWager = (questionId: string, wager: number | null) => {
+    if (isFrozen) return;
+    versionCounter.current += 1;
+    dirtyVersions.current[questionId] = versionCounter.current;
+    dirty.current.add(questionId);
+    const normalized = normalizeConfidenceWager(wager);
+    const nextAnswers = {
+      ...answersRef.current,
+      [questionId]: { ...(answersRef.current[questionId] || {}), confidence_wager: normalized },
+    };
+    answersRef.current = nextAnswers;
+    setAnswers(nextAnswers);
+    setSyncState(navigator.onLine ? 'queued' : 'offline');
+    persistDraftRef.current?.();
+    saveDirtyRef.current?.();
   };
 
   const setFlag = (questionId: string) => {
@@ -2358,6 +2515,9 @@ function ExamAttempt({
   const gradableQuestions = questions.filter(isGradableQuestion);
   const completed = gradableQuestions.filter((item) => {
     const answer = answers[item.id]?.answer;
+    if (item.question_type === 'socratic_interrogation') {
+      return Boolean(answer && typeof answer === 'object' && answer.finalAssessment);
+    }
     return Array.isArray(answer) ? answer.length > 0 : answer != null && String(answer).trim() !== '';
   }).length;
   const textScale =
@@ -2386,12 +2546,33 @@ function ExamAttempt({
     ? assessment.reference_files
     : [];
 
+  const ttsRate = Number(displayPrefs.ttsRate || 0.95);
+
+  const handleTranslateQuestion = async (q: any) => {
+    if (!q?.id) return;
+    const combined = [q.source, q.prompt].filter(Boolean).join('\n\n').trim();
+    if (!combined) return;
+    setTranslatedByQid((prev) => ({ ...prev, [q.id]: { lang: translateLang, text: '', busy: true } }));
+    try {
+      const res = await translateStudyText({ text: combined, targetLanguage: translateLang });
+      setTranslatedByQid((prev) => ({
+        ...prev,
+        [q.id]: { lang: translateLang, text: res.translated, busy: false },
+      }));
+    } catch (err) {
+      setTranslatedByQid((prev) => ({
+        ...prev,
+        [q.id]: { lang: translateLang, text: '', busy: false, error: messageOf(err) },
+      }));
+    }
+  };
+
   return (
     <div
       className={
         'exam-screen student-print-mode print-no-grades ' +
         (displayPrefs.contrast === 'high' ? 'high-contrast ' : '') +
-        (displayPrefs.typeface === 'serif' ? 'exam-serif ' : '') +
+        (displayPrefs.typeface === 'serif' ? 'exam-serif ' : displayPrefs.typeface === 'dyslexic' ? 'exam-dyslexic ' : '') +
         (isFrozen ? 'exam-frozen ' : '')
       }
       style={{ '--exam-text-scale': textScale, '--exam-line-height': lineHeight } as React.CSSProperties}
@@ -2592,8 +2773,25 @@ function ExamAttempt({
               >
                 <option value="sans">Plus Jakarta Sans</option>
                 <option value="serif">Lora Serif</option>
+                <option value="dyslexic">Dyslexia-Friendly Spacing</option>
               </select>
             </label>
+            <label className="display-setting">
+              Read-Aloud Speech Speed
+              <select
+                value={String(displayPrefs.ttsRate || 0.95)}
+                onChange={(event) => setDisplayPrefs({ ...displayPrefs, ttsRate: Number(event.target.value) })}
+              >
+                <option value="0.75">0.75× Slower (clear)</option>
+                <option value="0.95">0.95× Natural</option>
+                <option value="1.2">1.2× Faster</option>
+              </select>
+            </label>
+            <Toggle
+              label="Reading ruler band (follows pointer)"
+              checked={Boolean(displayPrefs.readingRuler)}
+              onChange={(value) => setDisplayPrefs({ ...displayPrefs, readingRuler: value })}
+            />
             <Toggle
               label="High contrast"
               checked={displayPrefs.contrast === 'high'}
@@ -2899,77 +3097,11 @@ function ExamAttempt({
                       ))}
                     </div>
                   )}
-                  <SpeechButton text={[question.label, question.prompt, question.source].filter(Boolean).join('. ')} />
-                </div>
-                <div className="exam-footer">
-                  <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
-                    <ArrowLeft size={15} /> Previous
-                  </Button>
-                  <span>
-                    Item {current + 1} of {questions.length}
-                  </span>
-                  <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
-                    Next <ArrowRight size={15} />
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="exam-question-meta">
-                  <span>QUESTION {question.label || current + 1}</span>
-                  <span>{question.marks} marks</span>
-                  <SpeechButton text={[question.source, question.prompt].filter(Boolean).join('. ')} />
-                </div>
-                {question.source && (
-                  <div className="exam-source">
-                    <MathText as="p" text={question.source} />
-                  </div>
-                )}
-                {question.image_data_url && (
-                  <div className="question-media-preview">
-                    <img src={question.image_data_url} alt={`Diagram for question ${question.label || current + 1}`} />
-                  </div>
-                )}
-                {question.video_data_url && (
-                  <div className="question-media-preview">
-                    <video controls className="exam-video-player" src={question.video_data_url} />
-                  </div>
-                )}
-                {Array.isArray(question.reference_files) && question.reference_files.length > 0 && (
-                  <div className="ref-files-list">
-                    <strong>Question Files:</strong>
-                    {question.reference_files.map((rf: ReferenceFileItem, rfIdx: number) => (
-                      <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
-                        <Download size={12} /> {rf.name}
-                      </a>
-                    ))}
-                  </div>
-                )}
-                <h1>
-                  <MathText text={question.prompt} />
-                </h1>
-                <div
-                  className="answer-area"
-                  onBlur={(event) => {
-                    if (!isFrozen && !event.currentTarget.contains(event.relatedTarget as Node)) saveDirtyRef.current?.();
-                  }}
-                >
-                  <ExamAnswer
-                    question={question}
-                    value={answers[question.id]?.answer}
-                    disabled={isFrozen}
-                    onChange={(value) => setAnswer(question.id, value)}
+                  <SpeechButton
+                    text={[question.label, question.prompt, question.source].filter(Boolean).join('. ')}
+                    rate={ttsRate}
                   />
                 </div>
-                <button
-                  type="button"
-                  disabled={isFrozen}
-                  className={'flag-button ' + (answers[question.id]?.flagged ? 'selected' : '')}
-                  onClick={() => setFlag(question.id)}
-                >
-                  <Flag size={15} fill={answers[question.id]?.flagged ? 'currentColor' : 'none'} />
-                  {answers[question.id]?.flagged ? 'Flagged to revisit' : 'Flag for review'}
-                </button>
                 <div className="exam-footer">
                   <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
                     <ArrowLeft size={15} /> Previous
@@ -2982,7 +3114,305 @@ function ExamAttempt({
                   </Button>
                 </div>
               </>
-            )
+            ) : (() => {
+              const youtubeSpec = parseYouTubeEmbed(
+                question.youtube_url || '',
+                question.youtube_start || 0,
+                question.youtube_end || 0,
+              );
+              const hasStimulus = Boolean(
+                question.source?.trim() ||
+                  question.image_data_url ||
+                  question.video_data_url ||
+                  youtubeSpec ||
+                  question.graph_config ||
+                  (Array.isArray(question.reference_files) && question.reference_files.length > 0),
+              );
+              const defaultSplit = Boolean(
+                question.split_stimulus ||
+                  (question.source && String(question.source).length >= 240) ||
+                  youtubeSpec ||
+                  question.graph_config,
+              );
+              const useSplit =
+                hasStimulus &&
+                (splitLayoutMode === 'split' || (splitLayoutMode === 'auto' && defaultSplit));
+              const translationEntry = translatedByQid[question.id];
+              const isSubpart = Boolean(question.parent_id);
+
+              const stimulusBlock = hasStimulus ? (
+                <div className="exam-stimulus-stack">
+                  {question.source && (
+                    <div className="exam-source">
+                      <MathText as="p" text={question.source} />
+                    </div>
+                  )}
+                  {question.graph_config && (
+                    <div className="exam-stimulus-graph">
+                      <FunctionPlotter graphConfig={question.graph_config} height={240} />
+                    </div>
+                  )}
+                  {question.image_data_url && (
+                    <div className="question-media-preview exam-diagram-zoomable">
+                      <button
+                        type="button"
+                        className="diagram-zoom-trigger"
+                        onClick={() =>
+                          setLightboxMedia({
+                            src: question.image_data_url,
+                            caption: question.media_caption || `Diagram for Question ${question.label || current + 1}`,
+                          })
+                        }
+                        title="Click to inspect diagram full size"
+                      >
+                        <img
+                          src={question.image_data_url}
+                          alt={question.media_caption || `Diagram for question ${question.label || current + 1}`}
+                        />
+                        <span className="diagram-zoom-pill">
+                          <ZoomIn size={13} /> Zoom
+                        </span>
+                      </button>
+                      {question.media_caption && (
+                        <small className="media-figure-caption">{question.media_caption}</small>
+                      )}
+                    </div>
+                  )}
+                  {youtubeSpec && (
+                    <div className="exam-youtube-card">
+                      <div className="eyebrow">VIDEO STIMULUS</div>
+                      <div className="exam-youtube-frame-wrap">
+                        <iframe
+                          src={youtubeSpec.embedUrl}
+                          title={`Video stimulus for Q${question.label || current + 1}`}
+                          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                          referrerPolicy="strict-origin-when-cross-origin"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {question.video_data_url && (
+                    <div className="question-media-preview">
+                      <video controls className="exam-video-player" src={question.video_data_url} />
+                    </div>
+                  )}
+                  {Array.isArray(question.reference_files) && question.reference_files.length > 0 && (
+                    <div className="ref-files-list">
+                      <strong>Question Files:</strong>
+                      {question.reference_files.map((rf: ReferenceFileItem, rfIdx: number) => (
+                        <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
+                          <Download size={12} /> {rf.name}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null;
+
+              const answerWorkspaceBlock = (
+                <div className="exam-response-column">
+                  <div className="exam-prompt-heading">
+                    <h1>
+                      <MathText text={question.prompt} />
+                    </h1>
+                    {translationEntry?.text && (
+                      <div className="translated-prompt-box" role="region" aria-label="Translated question">
+                        <div className="translated-prompt-head">
+                          <Languages size={13} />
+                          <strong>Translated ({translationEntry.lang.toUpperCase()})</strong>
+                          <SpeechButton text={translationEntry.text} rate={ttsRate} />
+                        </div>
+                        <MathText as="p" text={translationEntry.text} />
+                      </div>
+                    )}
+                    {translationEntry?.error && (
+                      <small className="inline-error">{translationEntry.error}</small>
+                    )}
+                  </div>
+                  <div className="confidence-bet-bar" role="group" aria-label="Confidence wager points">
+                    <div className="confidence-bet-head">
+                      <Coins size={14} />
+                      <strong>Confidence Bet</strong>
+                      <span>Wager points before results: ≥75% score doubles (+Wager) · 50–74% push · &lt;50% loses −Wager</span>
+                    </div>
+                    <div className="confidence-bet-options">
+                      <button
+                        type="button"
+                        disabled={isFrozen}
+                        className={'confidence-bet-chip ' + (!answers[question.id]?.confidence_wager ? 'selected' : '')}
+                        onClick={() => setConfidenceWager(question.id, null)}
+                      >
+                        Off
+                      </button>
+                      {CONFIDENCE_BET_TIERS.map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          disabled={isFrozen}
+                          className={
+                            'confidence-bet-chip ' +
+                            (answers[question.id]?.confidence_wager === tier ? 'selected' : '')
+                          }
+                          onClick={() => setConfidenceWager(question.id, tier)}
+                        >
+                          {tier} pts
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div
+                    className="answer-area"
+                    onMouseEnter={() => handleQuestionHoverEnter(question.id)}
+                    onMouseLeave={() => handleQuestionHoverLeave(question.id)}
+                    onKeyDown={(event) => {
+                      if (!isFrozen && (event.key === 'Backspace' || event.key === 'Delete')) {
+                        recordBackspace(question.id);
+                      }
+                    }}
+                    onBlur={(event) => {
+                      if (!isFrozen && !event.currentTarget.contains(event.relatedTarget as Node)) {
+                        flushTelemetryDirty();
+                        saveDirtyRef.current?.();
+                      }
+                    }}
+                  >
+                    <ExamAnswer
+                      workspace={workspace}
+                      question={question}
+                      value={answers[question.id]?.answer}
+                      disabled={isFrozen}
+                      canSelfCheckProof={ownerPreview || Boolean(assessment?.practice_only)}
+                      onOpenMathGuide={() => setMathGuideOpen(true)}
+                      onChange={(value) => setAnswer(question.id, value)}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isFrozen}
+                    className={'flag-button ' + (answers[question.id]?.flagged ? 'selected' : '')}
+                    onClick={() => setFlag(question.id)}
+                  >
+                    <Flag size={15} fill={answers[question.id]?.flagged ? 'currentColor' : 'none'} />
+                    {answers[question.id]?.flagged ? 'Flagged to revisit' : 'Flag for review'}
+                  </button>
+                </div>
+              );
+
+              return (
+                <>
+                  {paperSections[activeSectionIdx] && (paperSections.length > 1 || paperSections[activeSectionIdx].tba) && (
+                    <div className="exam-section-tba-banner">
+                      <strong>
+                        {paperSections[activeSectionIdx].label}
+                        {paperSections[activeSectionIdx].title &&
+                        paperSections[activeSectionIdx].title !== paperSections[activeSectionIdx].label
+                          ? ` · ${paperSections[activeSectionIdx].title}`
+                          : ''}
+                      </strong>
+                      {paperSections[activeSectionIdx].tba && (
+                        <span>{paperSections[activeSectionIdx].tba}</span>
+                      )}
+                    </div>
+                  )}
+                  <div className="exam-question-meta">
+                    <span>
+                      {isSubpart ? 'SUBPART' : 'QUESTION'} {question.label || current + 1}
+                    </span>
+                    <span>{question.marks} marks</span>
+                    <SpeechButton
+                      text={[question.source, question.prompt].filter(Boolean).join('. ')}
+                      rate={ttsRate}
+                    />
+                    <div className="exam-translate-inline">
+                      <select
+                        aria-label="Translation language"
+                        value={translateLang}
+                        onChange={(e) => setTranslateLang(e.target.value)}
+                      >
+                        <option value="es">Spanish</option>
+                        <option value="fr">French</option>
+                        <option value="hi">Hindi</option>
+                        <option value="zh">Chinese</option>
+                        <option value="ar">Arabic</option>
+                        <option value="de">German</option>
+                        <option value="ja">Japanese</option>
+                        <option value="pt">Portuguese</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        disabled={Boolean(translationEntry?.busy)}
+                        onClick={() => handleTranslateQuestion(question)}
+                      >
+                        <Languages size={13} />
+                        {translationEntry?.busy ? 'Translating…' : 'Translate'}
+                      </button>
+                    </div>
+                    {hasStimulus && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() =>
+                          setSplitLayoutMode(useSplit ? 'stack' : 'split')
+                        }
+                        title="Switch between side-by-side split view and stacked view"
+                      >
+                        {useSplit ? 'Stacked View' : 'Split Stimulus View'}
+                      </button>
+                    )}
+                  </div>
+
+                  {useSplit ? (
+                    <div
+                      ref={splitShellRef}
+                      className="split-exam-shell"
+                      style={{ '--split-left': `${splitRatio}%` } as React.CSSProperties}
+                      onPointerMove={(e) => {
+                        if (!splitDraggingRef.current || !splitShellRef.current) return;
+                        const rect = splitShellRef.current.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const pct = Math.max(30, Math.min(68, ((e.clientX - rect.left) / rect.width) * 100));
+                        setSplitRatio(Math.round(pct));
+                      }}
+                      onPointerUp={() => {
+                        splitDraggingRef.current = false;
+                      }}
+                    >
+                      <aside className="split-stimulus-pane">{stimulusBlock}</aside>
+                      <div
+                        className="split-divider-handle"
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize stimulus and answer panes"
+                        onPointerDown={(e) => {
+                          (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                          splitDraggingRef.current = true;
+                        }}
+                      />
+                      <div className="split-answer-pane">{answerWorkspaceBlock}</div>
+                    </div>
+                  ) : (
+                    <>
+                      {stimulusBlock}
+                      {answerWorkspaceBlock}
+                    </>
+                  )}
+
+                  <div className="exam-footer">
+                    <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                      <ArrowLeft size={15} /> Previous
+                    </Button>
+                    <span>
+                      Item {current + 1} of {questions.length}
+                    </span>
+                    <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                      Next <ArrowRight size={15} />
+                    </Button>
+                  </div>
+                </>
+              );
+            })()
           ) : (
             <Empty title="This paper has no questions" text="Let your teacher know that the assessment needs questions." />
           )}
@@ -3125,22 +3555,391 @@ function ExamAttempt({
         onCancel={() => setConfirmSubmitOpen(false)}
         onConfirm={() => executeSubmit(false)}
       />
+
+      <MathGuideModal open={mathGuideOpen} onClose={() => setMathGuideOpen(false)} />
+
+      {lightboxMedia && (
+        <div
+          className="modal-backdrop diagram-lightbox-backdrop"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div
+            className="diagram-lightbox-card"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="Full size diagram viewer"
+          >
+            <div className="diagram-lightbox-head">
+              <strong>{lightboxMedia.caption || 'Diagram inspection'}</strong>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close diagram viewer"
+                onClick={() => setLightboxMedia(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <img src={lightboxMedia.src} alt={lightboxMedia.caption || 'Enlarged diagram'} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
+interface ProofStepItem {
+  id: string;
+  statement: string;
+  justification: string;
+}
+
+function parseProofSteps(raw: unknown): ProofStepItem[] {
+  const txt = typeof raw === 'string' ? raw : raw == null ? '' : String(raw);
+  if (!txt.trim()) {
+    return [{ id: 's-1', statement: '', justification: PROOF_JUSTIFICATIONS[0] }];
+  }
+  if (txt.trim().startsWith('[')) {
+    try {
+      const arr = JSON.parse(txt);
+      if (Array.isArray(arr) && arr.length) {
+        return arr.map((it, idx) => ({
+          id: `s-${idx + 1}`,
+          statement: String(it?.statement || ''),
+          justification: String(it?.justification || PROOF_JUSTIFICATIONS[0]),
+        }));
+      }
+    } catch {}
+  }
+  const lines = txt.split('\n').map((l) => l.trim()).filter(Boolean);
+  const parsedSteps = lines.map((line, idx) => {
+    const match = line.match(/^Step\s+\d+\s*:\s*(.+?)(?:\s+—\s+\[([^\]]+)\])?$/i);
+    if (match) {
+      return {
+        id: `s-${idx + 1}`,
+        statement: match[1].trim(),
+        justification: (match[2] || PROOF_JUSTIFICATIONS[0]).trim(),
+      };
+    }
+    return {
+      id: `s-${idx + 1}`,
+      statement: line,
+      justification: PROOF_JUSTIFICATIONS[0],
+    };
+  });
+  return parsedSteps.length ? parsedSteps : [{ id: 's-1', statement: '', justification: PROOF_JUSTIFICATIONS[0] }];
+}
+
+function serializeProofSteps(steps: ProofStepItem[]): string {
+  return steps
+    .map((s, idx) => `Step ${idx + 1}: ${s.statement.trim()} — [${s.justification || 'Given'}]`)
+    .join('\n');
+}
+
 function ExamAnswer({
+  workspace,
   question,
   value,
   disabled = false,
+  canSelfCheckProof = false,
+  onOpenMathGuide,
   onChange,
 }: {
+  workspace?: WorkspaceClient;
   question: any;
   value: any;
   disabled?: boolean;
+  canSelfCheckProof?: boolean;
+  onOpenMathGuide?: () => void;
   onChange: (value: any) => void;
 }) {
   const [showMathPad, setShowMathPad] = useState(false);
+  const [proofModeActive, setProofModeActive] = useState(Boolean(question.proof_mode));
+  const [proofSteps, setProofSteps] = useState<ProofStepItem[]>(() => parseProofSteps(value));
+  const [proofCheckBusy, setProofCheckBusy] = useState(false);
+  const [proofCheckResult, setProofCheckResult] = useState<string>('');
+
+  useEffect(() => {
+    setProofModeActive(Boolean(question.proof_mode));
+    if (question.proof_mode) {
+      setProofSteps(parseProofSteps(value));
+    }
+    setProofCheckResult('');
+  }, [question.id, question.proof_mode]);
+
+  const updateProofSteps = (next: ProofStepItem[]) => {
+    setProofSteps(next);
+    onChange(serializeProofSteps(next));
+  };
+
+  const handleCheckProofSteps = async () => {
+    setProofCheckBusy(true);
+    setProofCheckResult('');
+    try {
+      const res = await invokeLearningAI(null, {
+        task: 'proof_step_check',
+        prompt: question.prompt || '',
+        steps: proofSteps.map((s, i) => ({ step: i + 1, statement: s.statement, justification: s.justification })),
+      });
+      setProofCheckResult(
+        String(res?.feedback || res?.text || 'Every step looks coherent so far. Double-check boundary cases.'),
+      );
+    } catch (err) {
+      setProofCheckResult(messageOf(err) || 'Logical step check is unavailable right now.');
+    } finally {
+      setProofCheckBusy(false);
+    }
+  };
+
+  if (proofModeActive) {
+    return (
+      <div className="proof-scratchpad">
+        <div className="proof-scratchpad-head">
+          <div>
+            <strong>Step-by-Step Proof Scratchpad</strong>
+            <small>Write one mathematical line per step using $LaTeX$ and pick the rule that justifies it.</small>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {onOpenMathGuide && (
+              <Button type="button" variant="quiet" onClick={onOpenMathGuide}>
+                <HelpCircle size={13} /> Math Guide
+              </Button>
+            )}
+            {canSelfCheckProof && !disabled && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={proofCheckBusy}
+                onClick={handleCheckProofSteps}
+              >
+                <Sparkles size={13} /> {proofCheckBusy ? 'Checking…' : 'Check Logical Step'}
+              </Button>
+            )}
+            {!question.proof_mode && (
+              <Button type="button" variant="quiet" onClick={() => setProofModeActive(false)}>
+                Plain Editor
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="proof-quick-logic">
+          {[
+            ['∀', '$\\forall$'],
+            ['∃', '$\\exists$'],
+            ['⇒', '$\\implies$'],
+            ['⇔', '$\\iff$'],
+            ['∈', '$\\in$'],
+            ['∴', '$\\therefore$'],
+            ['√x', '$\\sqrt{x}$'],
+            ['a/b', '$\\frac{a}{b}$'],
+          ].map(([sym, latex]) => (
+            <button
+              key={sym}
+              type="button"
+              disabled={disabled}
+              className="math-toolbar-btn"
+              onClick={() => {
+                const lastIdx = Math.max(0, proofSteps.length - 1);
+                const next = proofSteps.map((st, idx) =>
+                  idx === lastIdx ? { ...st, statement: st.statement ? `${st.statement} ${latex}` : latex } : st,
+                );
+                updateProofSteps(next);
+              }}
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+
+        <div className="proof-step-list">
+          {proofSteps.map((step, sIdx) => (
+            <div key={step.id} className="proof-step-row">
+              <span className="proof-step-num">{sIdx + 1}</span>
+              <div className="proof-step-main">
+                <input
+                  disabled={disabled}
+                  value={step.statement}
+                  onChange={(e) => {
+                    const next = proofSteps.map((it, idx) =>
+                      idx === sIdx ? { ...it, statement: e.target.value } : it,
+                    );
+                    updateProofSteps(next);
+                  }}
+                  placeholder={`Step ${sIdx + 1} statement (e.g. $\\forall x \\in \\mathbb{R}, x^2 \\ge 0$)`}
+                />
+                {step.statement.trim() && (
+                  <div className="proof-step-preview">
+                    <MathText text={step.statement} />
+                  </div>
+                )}
+              </div>
+              <select
+                aria-label={`Justification for step ${sIdx + 1}`}
+                disabled={disabled}
+                value={step.justification}
+                onChange={(e) => {
+                  const next = proofSteps.map((it, idx) =>
+                    idx === sIdx ? { ...it, justification: e.target.value } : it,
+                  );
+                  updateProofSteps(next);
+                }}
+              >
+                {PROOF_JUSTIFICATIONS.map((j) => (
+                  <option key={j} value={j}>
+                    {j}
+                  </option>
+                ))}
+              </select>
+              {!disabled && proofSteps.length > 1 && (
+                <button
+                  type="button"
+                  className="icon-button danger-ink"
+                  aria-label={`Remove step ${sIdx + 1}`}
+                  onClick={() => updateProofSteps(proofSteps.filter((_, idx) => idx !== sIdx))}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {!disabled && (
+          <div className="proof-scratchpad-foot">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() =>
+                updateProofSteps([
+                  ...proofSteps,
+                  {
+                    id: `s-${Date.now()}`,
+                    statement: '',
+                    justification: 'Algebraic simplification',
+                  },
+                ])
+              }
+            >
+              <Plus size={14} /> Add Proof Step
+            </Button>
+          </div>
+        )}
+
+        {proofCheckResult && (
+          <div className="proof-check-feedback">
+            <strong>Socratic Proof Check</strong>
+            <MathText as="p" text={proofCheckResult} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (question.question_type === 'socratic_interrogation') {
+    const thread = typeof value === 'object' && value !== null ? value : { turns: [{ role: 'ai', text: question.prompt || 'Welcome to Socratic Interrogation. Let us discuss your initial thoughts on this topic.' }], finalAssessment: '' };
+    const [socraticInput, setSocraticInput] = useState('');
+    const [socraticBusy, setSocraticBusy] = useState(false);
+
+    const handleSendTurn = async () => {
+      const text = socraticInput.trim();
+      if (!text || socraticBusy) return;
+      setSocraticBusy(true);
+      const nextTurns = [...(thread.turns || []), { role: 'student', text }];
+      setSocraticInput('');
+      try {
+        const aiRes = workspace?.rawSb
+          ? await invokeLearningAI(workspace.rawSb, {
+              task: 'socratic_turn',
+              prompt: question.prompt,
+              turns: nextTurns,
+            })
+          : {
+              reply: 'That is a thoughtful argument. What evidence supports this claim?',
+              concluding: nextTurns.length >= 4,
+              assessment: 'Socratic dialogue successfully concluded.',
+            };
+        const reply = aiRes?.reply || 'That is an interesting perspective. How would you justify that assumption with evidence?';
+        const isConcluding = Boolean(aiRes?.concluding || nextTurns.length >= 5);
+        const finalAssessment = isConcluding ? (aiRes?.assessment || 'Socratic thread successfully completed and verified.') : '';
+        onChange({
+          turns: [...nextTurns, { role: 'ai', text: reply }],
+          finalAssessment,
+        });
+      } catch (err) {
+        onChange({
+          ...thread,
+          turns: [...nextTurns, { role: 'ai', text: 'Could you elaborate further on how that addresses the core premise?' }],
+        });
+      } finally {
+        setSocraticBusy(false);
+      }
+    };
+
+    const hasFinal = Boolean(thread.finalAssessment);
+
+    return (
+      <div className="socratic-exam-container">
+        <div className="focus-mode-note">
+          <Brain size={15} /> Socratic Interrogation: Engage in back-and-forth dialogue with the AI examiner. The final answer is unlocked once the AI provides its final assessment thread.
+        </div>
+        <div className="socratic-chat-thread">
+          {(thread.turns || []).map((t: any, idx: number) => (
+            <div key={idx} className={`socratic-message ${t.role}`}>
+              <strong>{t.role === 'ai' ? 'AI Examiner' : 'You'}</strong>
+              <MathText as="p" text={t.text} />
+            </div>
+          ))}
+          {socraticBusy && (
+            <div className="socratic-message ai loading">
+              <span className="spinner" /> AI Examiner is formulating a challenge…
+            </div>
+          )}
+        </div>
+        {hasFinal ? (
+          <div className="socratic-final-box">
+            <strong>Final Assessment &amp; Grading Thread</strong>
+            <MathText as="p" text={thread.finalAssessment} />
+            <span className="badge success">Socratic thread completed &amp; ready to submit!</span>
+          </div>
+        ) : (
+          !disabled && (
+            <div className="socratic-input-bar">
+              <textarea
+                rows={3}
+                value={socraticInput}
+                onChange={(e) => setSocraticInput(e.target.value)}
+                placeholder="Reply to the AI examiner's challenge or question…"
+              />
+              <div className="socratic-actions">
+                <Button type="button" disabled={socraticBusy || !socraticInput.trim()} onClick={handleSendTurn}>
+                  <Send size={14} /> Send to AI Examiner
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={socraticBusy}
+                  onClick={() => {
+                    onChange({
+                      ...thread,
+                      finalAssessment: 'Student concluded Socratic dialogue session.',
+                    });
+                  }}
+                >
+                  Conclude &amp; Lock Thread
+                </Button>
+              </div>
+            </div>
+          )
+        )}
+        {!hasFinal && (
+          <div className="notice warning">
+            <AlertTriangle size={14} /> <strong>Submit locked:</strong> You must complete the Socratic dialogue and receive the AI examiner's final assessment before this question can be submitted.
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (question.question_type === 'multiple_choice') {
     return (
@@ -3305,11 +4104,26 @@ function ExamAnswer({
           >
             {showMathPad ? 'Hide Math Keys' : 'Insert Math (√, x², a/b)'}
           </button>
+          <button
+            type="button"
+            className="button secondary math-pad-toggle"
+            onClick={() => {
+              setProofModeActive(true);
+              setProofSteps(parseProofSteps(value));
+            }}
+          >
+            Proof Steps Mode
+          </button>
+          {onOpenMathGuide && (
+            <button type="button" className="button secondary math-pad-toggle" onClick={onOpenMathGuide}>
+              <HelpCircle size={13} /> Math &amp; Table Help
+            </button>
+          )}
         </div>
       )}
       {!disabled && showMathPad && (
         <MathToolbar
-          compact
+          compact={false}
           label="Math Keys"
           onInsert={(snippet) => onChange((value ? String(value) + ' ' : '') + snippet + ' ')}
         />
@@ -3321,13 +4135,13 @@ function ExamAnswer({
         onChange={(event) => onChange(event.target.value)}
         placeholder={
           question.question_type === 'short'
-            ? 'Write your answer… (supports $LaTeX$ math)'
-            : 'Write your response here… (use Insert Math above for equations)'
+            ? 'Write your answer… (supports $LaTeX$ math and | Tables |)'
+            : 'Write your response here… (use Insert Math above for equations or | Col | for tables)'
         }
       />
-      {hasMath && (
+      {typeof value === 'string' && (/[$\\]/.test(value) || value.includes('|')) && (
         <div className="math-live-preview">
-          <span>Formatted Math Preview</span>
+          <span>Formatted Math &amp; Table Preview</span>
           <MathText as="div" text={value} />
         </div>
       )}
@@ -3489,6 +4303,10 @@ function PublishedResults({
     }
   };
 
+  const betSummary = summarizeConfidenceBetting(gradableItems);
+  const heatmap = summarizeHesitationHeatmap(gradableItems);
+  const peerPublishedOnly = Boolean(results.assessment.peer_published_only);
+
   return (
     <div className={'page-stack results-page ' + (cleanStudentPrint ? 'student-print-mode print-no-grades' : '')}>
       <button type="button" className="back-button" onClick={onBack}>
@@ -3496,7 +4314,9 @@ function PublishedResults({
       </button>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">{practiceReview ? 'PRACTICE REVIEW' : 'PUBLISHED RESULTS'}</div>
+          <div className="eyebrow">
+            {practiceReview ? 'PRACTICE REVIEW' : peerPublishedOnly ? 'PEER REVIEW FEEDBACK' : 'PUBLISHED RESULTS'}
+          </div>
           <h1>{results.assessment.title}</h1>
           <p>
             {results.assessment.subject || 'Assessment'} · submitted{' '}
@@ -3513,6 +4333,7 @@ function PublishedResults({
             </div>
           ) : null
         ) : (
+          !peerPublishedOnly &&
           results.assessment.reveal_marks && (
             <div className="result-score">
               <strong>
@@ -3602,6 +4423,69 @@ function PublishedResults({
           </div>
         </section>
       )}
+      {betSummary.totalWagered > 0 && (
+        <section className="section-card confidence-bet-scorecard">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">
+                <Coins size={13} /> CONFIDENCE BETTING SCORECARD
+              </div>
+              <h2>Wager outcomes</h2>
+              <p>
+                Total wagered: <strong>{betSummary.totalWagered} pts</strong> · {betSummary.wins} won ·{' '}
+                {betSummary.pushes} push · {betSummary.losses} lost
+                {betSummary.pending ? ` · ${betSummary.pending} awaiting grading` : ''}
+              </p>
+            </div>
+            <div className={'confidence-net-pill ' + (betSummary.netPoints > 0 ? 'won' : betSummary.netPoints < 0 ? 'lost' : 'push')}>
+              <strong>
+                {betSummary.netPoints > 0 ? `+${betSummary.netPoints}` : betSummary.netPoints} pts
+              </strong>
+              <span>net multiplier score</span>
+            </div>
+          </div>
+        </section>
+      )}
+      {heatmap.items.length > 0 &&
+        (heatmap.totalFocusSeconds > 0 ||
+          heatmap.totalBackspaces > 0 ||
+          heatmap.items.some((item) => item.hoverSeconds > 0)) && (
+          <section className="section-card hesitation-heatmap-card">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">
+                  <Activity size={13} /> PANIC &amp; HESITATION HEATMAP
+                </div>
+                <h2>Where you hesitated most</h2>
+                <p>
+                  Tracks cursor hover duration, backspaces, and active focus time per question.
+                  {heatmap.hottest
+                    ? ` Highest friction on Q${heatmap.hottest.label} (${heatmap.hottest.panicScore}% index · ${heatmap.hottest.backspaces} backspaces · ${heatmap.hottest.focusSeconds}s).`
+                    : ''}
+                </p>
+              </div>
+              <div className="hesitation-totals">
+                <span>{heatmap.totalFocusSeconds}s focus</span>
+                <span>{heatmap.totalBackspaces} backspaces</span>
+              </div>
+            </div>
+            <div className="hesitation-heatmap-grid">
+              {heatmap.items.map((cell) => (
+                <div key={cell.questionId} className={'hesitation-tile heat-' + cell.level}>
+                  <div className="hesitation-tile-top">
+                    <strong>Q{cell.label}</strong>
+                    <span>{cell.panicScore}%</span>
+                  </div>
+                  <div className="hesitation-tile-meta">
+                    <span>Focus {cell.focusSeconds}s</span>
+                    <span>Hover {cell.hoverSeconds}s</span>
+                    <span>{cell.backspaces} del</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       {results.assessment.reveal_marks && Object.keys(criterionTotals).length > 0 && (
         <section className="section-card result-criteria">
           <h2>Criterion totals</h2>
@@ -3642,26 +4526,46 @@ function PublishedResults({
             </div>
           );
         }
+        const betOutcome = computeConfidenceBettingOutcome({
+          wager: question.confidence_wager,
+          marksAwarded:
+            practiceReview && question.practice_correct !== null
+              ? question.practice_correct
+                ? question.marks
+                : 0
+              : results.assessment.reveal_marks
+                ? question.marks_awarded
+                : null,
+          maxMarks: question.marks,
+        });
         return (
         <article className="result-question" key={question.id}>
           <div className="result-q-title">
             <strong>Question {question.label || index + 1}</strong>
-            {practiceReview ? (
-              question.practice_correct === null ? (
-                <span>Self-check</span>
+            <div className="result-q-badges">
+              {betOutcome.wager > 0 && (
+                <span className={'confidence-outcome-pill outcome-' + betOutcome.outcome}>
+                  <Coins size={12} /> {betOutcome.badgeText}
+                </span>
+              )}
+              {practiceReview ? (
+                question.practice_correct === null ? (
+                  <span>Self-check</span>
+                ) : (
+                  <span>
+                    {question.practice_correct ? 'Matched' : 'Revisit'} ·{' '}
+                    {question.practice_correct ? question.marks : 0}/{question.marks}
+                  </span>
+                )
               ) : (
-                <span>
-                  {question.practice_correct ? 'Matched' : 'Revisit'} ·{' '}
-                  {question.practice_correct ? question.marks : 0}/{question.marks}
-                </span>
-              )
-            ) : (
-              results.assessment.reveal_marks && (
-                <span>
-                  {question.marks_awarded ?? '—'} / {question.marks}
-                </span>
-              )
-            )}
+                !peerPublishedOnly &&
+                results.assessment.reveal_marks && (
+                  <span>
+                    {question.marks_awarded ?? '—'} / {question.marks}
+                  </span>
+                )
+              )}
+            </div>
           </div>
           {question.source && (
             <div className="exam-source result-source">
@@ -3669,9 +4573,15 @@ function PublishedResults({
               <SpeechButton text={question.source} />
             </div>
           )}
+          {question.graph_config && (
+            <div style={{ margin: '10px 0' }}>
+              <FunctionPlotter graphConfig={question.graph_config} height={210} compact />
+            </div>
+          )}
           {question.image_data_url && (
             <div className="question-media-preview">
-              <img src={question.image_data_url} alt={`Diagram for question ${question.label || index + 1}`} />
+              <img src={question.image_data_url} alt={question.media_caption || `Diagram for question ${question.label || index + 1}`} />
+              {question.media_caption && <small className="media-figure-caption">{question.media_caption}</small>}
             </div>
           )}
           <MathText as="p" text={question.prompt} />
@@ -3716,6 +4626,7 @@ function PublishedResults({
             <div className="feedback-box">
               <strong>Teacher feedback</strong>
               <MathText as="p" text={question.feedback} />
+              <SpeechButton text={question.feedback} />
             </div>
           )}
           {Array.isArray(question.peer_reviews) && question.peer_reviews.length > 0 && (
@@ -3728,6 +4639,7 @@ function PublishedResults({
                       <strong>{pr.reviewer_name || `Peer Reviewer ${pIdx + 1}`}</strong>
                       <span>
                         {pr.marks_awarded} / {question.marks} marks
+                        {pr.published_at ? ` · Published ${new Date(pr.published_at).toLocaleDateString()}` : ''}
                       </span>
                     </div>
                     {pr.feedback && <MathText as="p" text={pr.feedback} />}

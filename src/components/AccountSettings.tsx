@@ -152,9 +152,9 @@ function DisplayPreferences({
     saveDisplayPreferences(profile.id, preferences);
   }, [profile.id, preferences]);
 
-  const update = (key: keyof DisplayPrefs, value: string) => {
+  const update = (key: keyof DisplayPrefs, value: string | boolean | number) => {
     setPreferences((current) => ({ ...current, [key]: value }));
-    if (key === 'palette') {
+    if (key === 'palette' && typeof value === 'string') {
       const normalized = normalizePalette(value);
       onPaletteChange?.(normalized);
       workspace.updateProfile({ palette: normalized }).catch(() => {});
@@ -165,8 +165,8 @@ function DisplayPreferences({
     <section className="section-card display-preferences-card">
       <div className="section-heading">
         <div>
-          <h2>Theme palette &amp; reading preferences</h2>
-          <p>Switch between the four TEA workspace palettes and adjust typography scale.</p>
+          <h2>Theme palette &amp; inclusive reading preferences</h2>
+          <p>Switch workspace palettes, dyslexia-friendly typography, speech speed, and focus reading ruler.</p>
         </div>
       </div>
 
@@ -216,6 +216,17 @@ function DisplayPreferences({
           <select value={preferences.typeface} onChange={(event) => update('typeface', event.target.value)}>
             <option value="sans">Plus Jakarta Sans</option>
             <option value="serif">Lora Serif</option>
+            <option value="dyslexic">Dyslexia-Friendly Spacing</option>
+          </select>
+        </Field>
+        <Field label="Read-aloud speech speed">
+          <select
+            value={String(preferences.ttsRate ?? 0.95)}
+            onChange={(event) => update('ttsRate', Number(event.target.value))}
+          >
+            <option value="0.75">Calm &amp; Slow (0.75x)</option>
+            <option value="0.95">Standard (0.95x)</option>
+            <option value="1.2">Brisk (1.2x)</option>
           </select>
         </Field>
         <div className="display-contrast-setting">
@@ -227,6 +238,17 @@ function DisplayPreferences({
             label="High contrast"
             checked={preferences.contrast === 'high'}
             onChange={(value) => update('contrast', value ? 'high' : 'standard')}
+          />
+        </div>
+        <div className="display-contrast-setting">
+          <span>
+            <strong>Reading ruler</strong>
+            <small>Highlight the active reading line softly as you move across long passages.</small>
+          </span>
+          <Toggle
+            label="Reading ruler"
+            checked={Boolean(preferences.readingRuler)}
+            onChange={(value) => update('readingRuler', value)}
           />
         </div>
       </div>

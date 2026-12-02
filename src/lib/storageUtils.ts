@@ -83,6 +83,8 @@ export interface DisplayPrefs {
   contrast: string;
   typeface: string;
   palette: string;
+  readingRuler?: boolean;
+  ttsRate?: number;
 }
 
 export const DISPLAY_DEFAULTS: DisplayPrefs = {
@@ -91,6 +93,8 @@ export const DISPLAY_DEFAULTS: DisplayPrefs = {
   contrast: 'standard',
   typeface: 'sans',
   palette: 'roseberry-mint',
+  readingRuler: false,
+  ttsRate: 0.95,
 };
 
 const LEGACY_PALETTE_MAP: Record<string, string> = {
@@ -128,7 +132,11 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
   root.dataset.appSpacing = cleanPrefs.lineSpacing || 'comfortable';
   root.dataset.appContrast = cleanPrefs.contrast || 'standard';
   root.dataset.appTypeface = cleanPrefs.typeface || 'sans';
+  root.dataset.appReadingRuler = cleanPrefs.readingRuler ? 'on' : 'off';
   root.dataset.appPalette = normalizedPalette;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('papertrail:display-prefs', { detail: cleanPrefs }));
+  }
 }
 
 export async function compressImageToDataUrl(file: File): Promise<string> {

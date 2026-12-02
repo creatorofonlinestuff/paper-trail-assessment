@@ -173,3 +173,62 @@ export async function searchMapsGrounding(params: {
   }
   return payload;
 }
+
+export async function analyzeWorkspaceFile(params: {
+  filename: string;
+  mimeType: string;
+  dataBase64?: string;
+  textContent?: string;
+  mode: 'analyze' | 'draft_paper';
+  subject?: string;
+  programme?: string;
+  difficulty?: string;
+  includeDiagrams?: boolean;
+}): Promise<any> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/analyze-file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not process the uploaded file.');
+  }
+  return payload;
+}
+
+export async function runGeminiDecision(params: {
+  input: string;
+  questions: Record<string, any>;
+}): Promise<{ answers: Record<string, any>; model: string }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/decisions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Decisions API evaluation failed.');
+  }
+  return payload;
+}
+
+export async function translateStudyText(params: {
+  text: string;
+  targetLanguage: string;
+}): Promise<{ translated: string; targetLanguage: string }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/translate-text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Translation failed.');
+  }
+  return payload;
+}
+

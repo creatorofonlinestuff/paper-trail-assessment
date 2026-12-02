@@ -57,19 +57,24 @@ export async function getOrCreateUser(uid: string, email: string, displayName = 
     const [existingSelf] = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (existingSelf) {
       let current = await ensureStudentCodeOnUser(existingSelf);
-      if (displayName && displayName !== current.displayName && current.authType === 'firebase') {
+      const shouldPromoteToDual = !uid.startsWith('guest_') && current.role !== 'teacher';
+      const shouldSyncName = Boolean(displayName && displayName !== current.displayName && current.authType === 'firebase');
+      if (shouldPromoteToDual || shouldSyncName) {
         const [updated] = await db
           .update(users)
-          .set({ displayName, email: safeEmail })
+          .set({
+            ...(shouldPromoteToDual ? { role: 'teacher' } : {}),
+            ...(shouldSyncName ? { displayName, email: safeEmail } : {}),
+          })
           .where(eq(users.uid, uid))
           .returning();
-        current = updated;
+        current = updated || current;
       }
       return current;
     }
 
-    const existingCount = await db.select({ id: users.id }).from(users).limit(1);
-    const defaultRole = existingCount.length === 0 ? 'teacher' : 'student';
+    const isGuestUid = uid.startsWith('guest_');
+    const defaultRole = isGuestUid ? 'student' : 'teacher';
     const studentCode = await allocateUniqueStudentCode();
 
     const result = await db
@@ -78,14 +83,16 @@ export async function getOrCreateUser(uid: string, email: string, displayName = 
         uid,
         email: safeEmail,
         displayName: safeName,
-        authType: uid.startsWith('guest_') ? 'guest' : uid.startsWith('local_') ? 'credentials' : 'firebase',
+        authType: isGuestUid ? 'guest' : uid.startsWith('local_') ? 'credentials' : 'firebase',
         role: defaultRole,
+        activeView: defaultRole,
         studentCode,
       })
       .onConflictDoUpdate({
         target: users.uid,
         set: {
           email: safeEmail,
+          ...(!isGuestUid ? { role: 'teacher' } : {}),
           ...(displayName ? { displayName } : {}),
         },
       })
@@ -126,8 +133,7 @@ export async function registerLocalUser(input: {
       throw new Error('An account with that email already exists. Try signing in instead.');
     }
 
-    const existingTeacher = await db.select({ id: users.id }).from(users).where(eq(users.role, 'teacher')).limit(1);
-    const role = existingTeacher.length === 0 ? 'teacher' : 'student';
+    const role = 'teacher';
     const uid = `local_${crypto.randomUUID()}`;
     const studentCode = await allocateUniqueStudentCode();
     const [created] = await db
@@ -140,6 +146,7 @@ export async function registerLocalUser(input: {
         passwordHash: hashPassword(input.password),
         authType: 'credentials',
         role,
+        activeView: 'teacher',
         palette: 'roseberry-mint',
         studentCode,
       })
@@ -164,7 +171,16 @@ export async function authenticateLocalUser(identifier: string, password: string
     if (!found || !found.passwordHash || !verifyPassword(password, found.passwordHash)) {
       throw new Error('Username/email or password is incorrect.');
     }
-    return await ensureStudentCodeOnUser(found);
+    let current = await ensureStudentCodeOnUser(found);
+    if (current && !String(current.uid || '').startsWith('guest_') && current.role !== 'teacher') {
+      const [promoted] = await db
+        .update(users)
+        .set({ role: 'teacher' })
+        .where(eq(users.uid, current.uid))
+        .returning();
+      if (promoted) current = promoted;
+    }
+    return current;
   } catch (error: any) {
     if (error?.message?.includes('incorrect') || error?.message?.includes('Enter your')) throw error;
     console.error('Database query failed in authenticateLocalUser:', error);
@@ -200,6 +216,7 @@ export async function createGuestUser(displayName: string, preferredStudentCode?
         displayName: cleanName.slice(0, 60),
         authType: 'guest',
         role: 'student',
+        activeView: 'student',
         palette: 'roseberry-mint',
         studentCode,
       })
@@ -234,14 +251,28 @@ export async function findOrCreateStudentByCode(studentCode: string, displayName
 
 export async function updateUserProfile(
   uid: string,
-  patch: { username?: string | null; displayName?: string; role?: string; palette?: string },
+  patch: {
+    username?: string | null;
+    displayName?: string;
+    role?: string;
+    activeView?: 'teacher' | 'student';
+    palette?: string;
+  },
 ) {
   try {
     const setValues: Record<string, unknown> = {};
     if (patch.username !== undefined) setValues.username = patch.username;
     if (patch.displayName !== undefined) setValues.displayName = patch.displayName;
     if (patch.role !== undefined) setValues.role = patch.role;
+    if (patch.activeView !== undefined && !uid.startsWith('guest_')) {
+      setValues.activeView = patch.activeView === 'student' ? 'student' : 'teacher';
+    }
     if (patch.palette !== undefined) setValues.palette = patch.palette;
+
+    if (Object.keys(setValues).length === 0) {
+      const [existing] = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+      return existing || null;
+    }
 
     const result = await db.update(users).set(setValues).where(eq(users.uid, uid)).returning();
     return result[0] || null;
@@ -268,14 +299,13 @@ export async function hasTeacherAccount() {
 
 export async function claimTeacherRole(uid: string) {
   try {
-    const existing = await db.select({ uid: users.uid }).from(users).where(eq(users.role, 'teacher')).limit(1);
-    if (existing.length > 0 && existing[0].uid !== uid) {
-      throw new Error('A teacher account is already configured in this workspace.');
+    if (uid.startsWith('guest_')) {
+      throw new Error('Guest code sessions cannot claim a teacher workspace. Sign in or register an account.');
     }
     const updated = await db.update(users).set({ role: 'teacher' }).where(eq(users.uid, uid)).returning();
     return updated[0];
   } catch (error: any) {
-    if (error?.message?.includes('already configured')) throw error;
+    if (error?.message?.includes('Guest code')) throw error;
     console.error('Database query failed in claimTeacherRole:', error);
     throw new Error('Could not assign teacher role.', { cause: error });
   }

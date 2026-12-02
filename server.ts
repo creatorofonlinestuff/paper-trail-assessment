@@ -4,6 +4,8 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import JSZip from 'jszip';
+import mammoth from 'mammoth';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
 import { requireAuth, signPapertrailToken, verifyPapertrailToken, type AuthedRequest } from './src/middleware/auth.ts';
@@ -69,6 +71,7 @@ import {
   listTeacherSubjectsAndCriteria,
   lookupAssessmentByCode,
   lookupAssessmentSebConfig,
+  publishPeerReviewAttempt,
   recordProctorEvent,
   renameSubject,
   saveAssessmentWithQuestions,
@@ -98,6 +101,32 @@ function createGeminiClient() {
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+function createDecisionsClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('Server GEMINI_API_KEY is not configured. Add it in Secrets to enable Decisions API.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function sanitizeInlineSvg(rawSvg = ''): string {
+  let svg = String(rawSvg || '').trim();
+  if (!svg.startsWith('<svg')) return '';
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '');
+  if (!/xmlns=/.test(svg)) {
+    svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
 /* ---------- Cloud SQL DTO Mappers (snake_case for UI parity) ---------- */
@@ -187,6 +216,8 @@ function toPeerReviewDto(p: any) {
     marks_awarded: Number(p.marksAwarded ?? 0),
     criterion_marks: p.criterionMarks || {},
     feedback: p.feedback || '',
+    is_published: Boolean(p.isPublished),
+    published_at: p.publishedAt ? new Date(p.publishedAt).toISOString() : null,
     updated_at: p.updatedAt,
   };
 }
@@ -196,12 +227,22 @@ function toQuestionDto(q: any) {
     id: q.id,
     assessment_id: q.assessmentId,
     position: q.position,
+    parent_id: q.parentId || '',
+    subpart_style: q.subpartStyle || 'alpha',
     label: q.label,
     prompt: q.prompt,
     source: q.source || '',
     image_data_url: q.imageDataUrl || '',
+    media_caption: q.mediaCaption || '',
     video_data_url: q.videoDataUrl || '',
+    youtube_url: q.youtubeUrl || '',
+    youtube_start: Number(q.youtubeStart ?? 0),
+    youtube_end: Number(q.youtubeEnd ?? 0),
     geogebra_config: q.geogebraConfig || '',
+    graph_config: q.graphConfig || '',
+    split_stimulus: Boolean(q.splitStimulus),
+    proof_mode: Boolean(q.proofMode),
+    bloom_level: q.bloomLevel || '',
     reference_files: Array.isArray(q.referenceFilesJson) ? q.referenceFilesJson : [],
     question_type: q.questionType || 'long',
     options: Array.isArray(q.options) ? q.options : [],
@@ -230,6 +271,11 @@ function toAttemptDto(a: any) {
     focus_loss_count: Number(a.focusLossCount ?? 0),
     focus_away_seconds: Number(a.focusAwaySeconds ?? 0),
     proctor_locked: Boolean(a.proctorLocked),
+    earned_marks: a.earned_marks ?? null,
+    total_marks: a.total_marks ?? null,
+    score_percent: a.score_percent ?? null,
+    scores_visible: Boolean(a.scores_visible),
+    peer_review_published: Boolean(a.peer_review_published),
     assessment: a.assessment || undefined,
   };
 }
@@ -373,6 +419,23 @@ function boardExaminerRules(board: 'IB' | 'Cambridge' | 'CBSE' | 'Universal'): s
   return 'UNIVERSAL STRICT CHIEF-EXAMINER DISCIPLINE: Award marks strictly for verified conceptual steps, accurate evidence, and explicit technical precision. Never award points for vague prose or restating the question.';
 }
 
+function programmeCalibrationRules(programme = '', board: 'IB' | 'Cambridge' | 'CBSE' | 'Universal' = 'Universal'): string {
+  const p = String(programme || '').toLowerCase();
+  if (p.includes('kindergarten') || p.includes('early years')) {
+    return 'AGE CALIBRATION (Kindergarten / Early Years, ages 4–6): Keep prompts playful, concrete, sensory/visual, and joyful. Do NOT fail answers for adult spelling, grammar, or formal jargon — reward genuine understanding and effort warmly with clear 1-sentence encouragement.';
+  }
+  if (p.includes('pyp')) {
+    return 'AGE CALIBRATION (IB PYP, ages 6–11): Frame around inquiry concepts, plain child-friendly vocabulary, and clear "I wonder / because" reasoning. Assess conceptual clarity honestly without DP-level penalization.';
+  }
+  if (p.includes('myp 1') || p.includes('myp 2') || p.includes('myp 3')) {
+    return 'LEVEL CALIBRATION (IB MYP 1–3): Enforce clear command terms ("Describe", "Explain", "Compare") and foundational evidence without expecting DP university rigor.';
+  }
+  if (p.includes('dp hl') || p.includes('a-level') || p.includes('class 12')) {
+    return `MAXIMUM RIGOR CALIBRATION (${programme} / ${board}): Zero leniency. Require formal proofs/derivations, exact technical terminology, edge-case evaluation, explicit units/3 s.f., and multi-perspective critique where applicable.`;
+  }
+  return `STANDARD LEVEL CALIBRATION (${programme || 'Secondary'} / ${board}): Enforce explicit markscheme points, command terms, accurate terminology, and complete working steps.`;
+}
+
 function buildLearningTask(
   body: Record<string, unknown>,
   trainingExamples: any[] = [],
@@ -391,6 +454,19 @@ function buildLearningTask(
     const schoolProfile = String(body.school_profile || '').trim();
     const statementOfInquiry = String(body.statement_of_inquiry || '').trim();
     const includeSections = body.include_sections !== false;
+    const authorMode = String(body.author_mode || 'standard');
+    const levelCalib = programmeCalibrationRules(ibProgramme, board);
+
+    const authorModeDirective =
+      authorMode === 'apostol_proof'
+        ? 'AUTHOR MODE — APOSTOL PROOF & DERIVATION: Craft rigorous, multi-step proof, derivation, invariance, and edge-case questions ("Show that", "Prove by induction or contradiction", "Deduce whether...") paired with `proof_mode: true` on formal proof items and complete lemma-by-lemma answer keys.'
+        : authorMode === 'ib_examiner'
+          ? 'AUTHOR MODE — IB CRITERION A–D EXAMINER: Balance command terms strictly across Knowledge (Criterion A), Investigation/Patterns (Criterion B), Reasoning/Communication (Criterion C), and Real-World Application (Criterion D), specifying rubric bands cleanly in `answer_key`.'
+          : authorMode === 'socratic_counterexample'
+            ? 'AUTHOR MODE — SOCRATIC COUNTEREXAMPLE MODE: Include false claims to refute, boundary edge cases, and "Find a counterexample or repair the statement" prompts that expose shallow heuristics.'
+            : authorMode === 'trap_auditor'
+              ? 'AUTHOR MODE — TRAP & EDGE-CASE AUDITOR: Pair every concept with high-discrimination distractors, missing-unit or sign-flip traps, and diagnostic explanations noting common misconceptions.'
+              : '';
 
     const difficultyGuidance =
       difficulty === 'toughest'
@@ -405,7 +481,7 @@ function buildLearningTask(
         : board === 'CBSE'
           ? 'Format in authentic CBSE Board Sample/Board Question Paper style: clear Competency-Based / Assertion-Reasoning / Case-Study Source-Based Sections + Short Answer & Long Answer questions with step-by-step NCERT value-point markschemes and S.I. units in answer_key.'
           : board === 'IB'
-            ? 'Format in authentic International Baccalaureate (IB MYP/DP) assessment style aligned with Bloom’s Taxonomy, Global Context stimuli, command terms ("Outline", "Explain", "Analyse", "Evaluate", "To what extent"), and criterion-level rubric points in answer_key.'
+            ? 'Format in authentic International Baccalaureate (IB PYP/MYP/DP) assessment style aligned with Bloom’s Taxonomy, Global Context stimuli, command terms ("Outline", "Explain", "Analyse", "Evaluate", "To what extent"), and criterion-level rubric points in answer_key.'
             : 'Format cleanly with logical Sections, stimulus Data/Text Content blocks, varied question types, and airtight step-by-step markschemes in answer_key.';
 
     const stakesGuidance =
@@ -415,16 +491,25 @@ function buildLearningTask(
           ? 'Summative Assessment (SA): include structured sections, unseen stimulus material (`content` or question `source`), and steep progression to top-band evaluation.'
           : 'Formative / Practice check: crisp progression checking exact conceptual mastery, terminology, and multi-step reasoning.';
 
+    const sectionNumberingSpec = includeSections
+      ? 'STRUCTURE & HIERARCHICAL NUMBERING (MANDATORY):\n' +
+        '- Organize the paper into 2–3 logical `section` headers (`question_type: "section"`, `marks: 0`, `label: "Section 1"`, `"Section 2"`, etc.). Put concise TBA / timing & section instructions inside each section\'s `source` field (e.g. `"TBA · 20 mins · Answer all questions cleanly"`).\n' +
+        '- Immediately below each Section, number EVERY gradable question using `SectionNumber.QuestionNumber` format: `1.1`, `1.2`, `1.3` under Section 1, then `2.1`, `2.2`, `2.3` under Section 2.\n' +
+        '- Where quantitative data, comparative evidence, or step markschemes help clarity, include properly formatted GitHub-flavored Markdown tables (`| Column A | Column B |` followed by `|---|---|`).\n' +
+        '- Mix question types purposefully across sections (`multiple_choice`, `fill_blank`, `short`, `numeric`, `calculation_sci`, `long`, and `geogebra_graph` when geometry/functions apply) so the paper feels authentic and engaging rather than repetitive essays.\n'
+      : '';
+
     return {
       systemInstruction:
-        `You are an elite Chief Examination Paper Setter across IB, Cambridge (CAIE), and CBSE boards. ` +
-        `${boardArchitecture} ${stakesGuidance} ${difficultyGuidance} ` +
-        'You MAY include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
-        'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed. Never invent fake references.',
+        `You are an elite Chief Examination Paper Setter across Kindergarten/Early Years, IB (PYP/MYP/DP), Cambridge (CAIE), and CBSE boards. ` +
+        `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${sectionNumberingSpec}` +
+        'Include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
+        'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed, and use clean Markdown tables (`| ... |`) whenever tables appear. For `geogebra_graph` or function questions, optionally fill `graph_config` (e.g. `f(x)=x^2 - 4; g(x)=2x`). Set `proof_mode: true` when a step-by-step mathematical proof scratchpad fits best. Never invent fake references.',
       prompt:
         `Curriculum Board: ${board}\n` +
         `Programme / Level: ${ibProgramme}\n` +
         `Exam Stakes: ${examStakes}\n` +
+        `Authoring Mode: ${authorMode}\n` +
         `Target Difficulty: ${difficulty.toUpperCase()}\n` +
         `Subject: ${body.subject || 'General'}\n` +
         `Grade/Year: ${body.grade || 'Not specified'}\n` +
@@ -432,7 +517,7 @@ function buildLearningTask(
         (globalContext ? `IB Global Context: ${globalContext}\n` : '') +
         (statementOfInquiry ? `Statement of Inquiry / Focus: ${statementOfInquiry}\n` : '') +
         (schoolProfile ? `School Profile & Pedagogical Style: ${schoolProfile}\n` : '') +
-        `Target gradable question count: ${count} (${includeSections ? 'include Section headers & rich Content stimuli' : 'questions only'})\n` +
+        `Target gradable question count: ${count} (${includeSections ? 'include Section headers with TBA timing & nested 1.1, 1.2, 2.1 numbering' : 'questions only'})\n` +
         (criteriaList.length
           ? `Available rubric criteria: ${criteriaList
               .map((c: { name?: string; max_level?: number }) => `${c.name} (max ${c.max_level})`)
@@ -481,6 +566,8 @@ function buildLearningTask(
                     answer_key: { type: Type.STRING },
                     explanation: { type: Type.STRING },
                     bloom_level: { type: Type.STRING },
+                    graph_config: { type: Type.STRING },
+                    proof_mode: { type: Type.BOOLEAN },
                   },
                   required: ['label', 'prompt', 'question_type', 'marks', 'answer_key', 'explanation'],
                 },
@@ -599,20 +686,23 @@ function buildLearningTask(
     const qLabel = String(body.question_label || '').trim();
     const totalQs = Number(body.total_questions || 1);
     const paperTitle = String(body.paper_title || '').trim();
+    const ibProgramme = String(body.ib_programme || '');
     const customPrompt = String(body.custom_prompt || '').trim();
-    const strictness = String(body.strictness || 'ultra_strict');
-    const board = inferCurriculumBoard(String(body.ib_programme || ''), String(body.board || ''));
+    const isEarlyAge = /kindergarten|early years|\bpyp\b/i.test(ibProgramme);
+    const strictness = isEarlyAge && !customPrompt ? 'balanced' : String(body.strictness || 'ultra_strict');
+    const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
     const schoolProfile = String(body.school_profile || '').trim();
     const rawAnswer = String(body.answer || '').trim();
     const answerIsEmpty = !rawAnswer || rawAnswer.toLowerCase() === 'no response';
     const examplesCtx = formatTrainingExamplesContext(trainingExamples);
-    const isLangLit = isIbLangLitContext(String(body.subject || paperTitle), String(body.ib_programme || ''), String(body.prompt || ''));
+    const isLangLit = isIbLangLitContext(String(body.subject || paperTitle), ibProgramme, String(body.prompt || ''));
+    const levelCalib = programmeCalibrationRules(ibProgramme, board);
     const strictDirectives =
       strictness === 'ultra_strict'
-        ? `\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+        ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
         : strictness === 'brutal_ib'
-          ? `\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
-          : `\n\n${boardExaminerRules(board)}`;
+          ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}`;
 
     return {
       systemInstruction:
@@ -620,20 +710,22 @@ function buildLearningTask(
           ? `You are a ZERO-MERCY Chief Examiner (${board}) marking ONE individual student answer at maximum official examination strictness. Zero sympathy marks, zero grade inflation, zero benefit of the doubt. `
           : strictness === 'brutal_ib'
             ? `You are a rigorous senior ${board} Chief Examiner marking ONE individual student answer strictly against official markschemes and command terms. `
-            : `You are an experienced ${board} subject teacher writing direct formative comments on ONE individual student answer. `) +
+            : `You are an experienced ${board} (${ibProgramme || 'Primary/Formative'}) educator marking ONE individual student answer with clear constructive rigor. `) +
         'Your tone must feel authentic, grounded, and specific — never stiff, templated, or robotic.\n\n' +
         'CRITICAL CONSISTENCY RULES (MUST FOLLOW):\n' +
         '1. You are commenting on ONE SINGLE QUESTION ONLY (not a whole exam paper). NEVER write "This assessment asks", "The assessment asks", "Across this assessment", "In this test overall", or "This paper tests". Instead, speak directly about "this question", "your response", or the specific concept/command term here.\n' +
-        '2. NEVER output textbook headings or labels like "Feed Up:", "Feed Back:", "Feed Forward:", "Strengths:", or "Next Steps:". Write 3–5 flowing, concise sentences in plain examiner prose.\n' +
+        '2. NEVER output textbook headings or labels like "Feed Up:", "Feed Back:", "Feed Forward:", "Strengths:", or "Next Steps:". Write 2–4 flowing, concise sentences in plain examiner prose.\n' +
         '3. If the student actually wrote text, quote a brief 3–7 word phrase from their answer so they know you genuinely read their work, state clearly what earned credit vs. what markscheme point, unit/working step, or command-term execution is missing for full marks, and end with the exact missing requirement.\n' +
         '4. If the student left the answer blank or wrote "No response", assign 0 marks immediately and state cleanly what exact steps/points were required.\n' +
-        '5. Suggest tentative marks strictly within each criterion\'s max_marks.' +
+        '5. End `feedback` with a compact Markdown markscheme breakdown table separated by a blank line:\n' +
+        '| Markscheme Point / Criterion | Max | Awarded | Exact Evidence / Reason |\n|---|---|---|---|\n(one row per mark point/criterion whose Awarded sum equals suggested_marks).\n' +
+        '6. Suggest tentative marks strictly within each criterion\'s max_marks.' +
         (schoolProfile ? `\n\nSCHOOL CONTEXT:\n${schoolProfile}` : '') +
         strictDirectives +
         examplesCtx +
         (customPrompt ? `\n\nTEACHER CUSTOM GRADING INSTRUCTION:\n${customPrompt}` : ''),
       prompt:
-        (paperTitle ? `Paper context (${board}): ${paperTitle} (${totalQs} question${totalQs === 1 ? '' : 's'} total)\n` : '') +
+        (paperTitle ? `Paper context (${board} · ${ibProgramme || 'General'}): ${paperTitle} (${totalQs} question${totalQs === 1 ? '' : 's'} total)\n` : '') +
         `Single Question Being Graded${qLabel ? ` (${qLabel})` : ''} — Worth ${body.marks} marks:\n` +
         `Prompt: ${body.prompt}\n` +
         (body.source ? `Accompanying source excerpt: ${body.source}\n` : '') +
@@ -672,23 +764,26 @@ function buildLearningTask(
   if (task === 'grade_whole_paper') {
     const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40);
     const customPrompt = String(body.custom_prompt || '').trim();
-    const strictness = String(body.strictness || 'ultra_strict');
-    const board = inferCurriculumBoard(String(body.ib_programme || ''), String(body.board || ''));
+    const ibProgramme = String(body.ib_programme || '');
+    const isEarlyAge = /kindergarten|early years|\bpyp\b/i.test(ibProgramme);
+    const strictness = isEarlyAge && !customPrompt ? 'balanced' : String(body.strictness || 'ultra_strict');
+    const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
     const schoolProfile = String(body.school_profile || '').trim();
     const paperTitle = String(body.paper_title || 'Assessment').trim();
     const studentName = String(body.student_name || 'Student').trim();
     const examplesCtx = formatTrainingExamplesContext(trainingExamples);
     const isLangLit = isIbLangLitContext(
       String(body.subject || paperTitle),
-      String(body.ib_programme || ''),
+      ibProgramme,
       items.map((it: any) => String(it?.prompt || '')).join(' ').slice(0, 500),
     );
+    const levelCalib = programmeCalibrationRules(ibProgramme, board);
     const strictDirectives =
       strictness === 'ultra_strict'
-        ? `\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+        ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
         : strictness === 'brutal_ib'
-          ? `\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
-          : `\n\n${boardExaminerRules(board)}`;
+          ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}`;
 
     return {
       systemInstruction:
@@ -696,18 +791,18 @@ function buildLearningTask(
           ? `You are a ZERO-MERCY Chief Examiner (${board}) grading an entire student script question by question at maximum strictness. Zero sympathy marks, zero grade inflation, zero benefit of the doubt for vague phrasing.`
           : strictness === 'brutal_ib'
             ? `You are a strict senior ${board} Chief Examiner grading an entire student script question by question. Zero grade inflation, zero generic praise.`
-            : `You are an experienced ${board} subject examiner evaluating an entire student exam script question by question. `) +
-        'For EACH question in the list, evaluate the student\'s response strictly against the question marks, mark scheme (answer_key), board rules, and linked criteria.\n\n' +
+            : `You are an experienced ${board} (${ibProgramme || 'Primary/Formative'}) educator evaluating an entire student exam script question by question. `) +
+        'For EACH question in the list, evaluate the student\'s response strictly against the question marks, mark scheme (answer_key), board/level rules, and linked criteria.\n\n' +
         'RULES FOR EACH QUESTION GRADE:\n' +
-        '1. Grade every provided question_id independently and return exact question_id strings.\n' +
+        '1. Grade every provided question_id independently with consistent objective standards regardless of student order or batch size.\n' +
         '2. marks_awarded must be a number between 0 and that question\'s max marks. If linked criteria are present, distribute criterion_suggestions within each criterion\'s max_marks so their sum matches marks_awarded.\n' +
-        '3. Write 2–4 specific, natural examiner sentences per question quoting what they actually wrote (never robotic labels like "Feed Up:" and never write "this assessment asks" on a single question). For blank or hand-wavy answers, assign 0 marks immediately and state the exact required point/step.\n' +
+        '3. Write 2–3 specific, natural examiner sentences per question quoting what they actually wrote (never robotic labels like "Feed Up:" and never write "this assessment asks" on a single question), followed by a compact Markdown table `| Point | Max | Awarded | Reason |` totaling `marks_awarded`. For blank or hand-wavy answers, assign 0 marks immediately and state the exact required point/step.\n' +
         (schoolProfile ? `\nSCHOOL CONTEXT:\n${schoolProfile}` : '') +
         strictDirectives +
         examplesCtx +
         (customPrompt ? `\n\nTEACHER SAVED GRADING PROMPT / STRICTNESS RULES:\n${customPrompt}` : ''),
       prompt:
-        `Curriculum Board: ${board}\nPaper: ${paperTitle}\nStudent: ${studentName}\n` +
+        `Curriculum Board: ${board} · Programme / Level: ${ibProgramme || 'General'}\nPaper: ${paperTitle}\nStudent: ${studentName}\n` +
         `Questions & student responses to evaluate:\n${JSON.stringify(items).slice(0, 28000)}`,
       responseSchema: {
         type: Type.OBJECT,
@@ -893,13 +988,41 @@ function buildLearningTask(
     };
   }
 
+  if (task === 'proof_step_check') {
+    return {
+      systemInstruction:
+        'You are a Socratic mathematical proof coach inspired by Tom Apostol. Check each step of the student proof rigorously for hidden division by zero, unwarranted converse steps, quantifier leaks, or missing base cases. ' +
+        'Format all math cleanly with `$...$` or `$$...$$`. If flawed, give ONE pointed counterexample or logical objection without writing the final proof for them.',
+      prompt:
+        `Question Prompt: ${String(body.prompt || '')}\n` +
+        `Steps submitted:\n${JSON.stringify(Array.isArray(body.steps) ? body.steps : []).slice(0, 8000)}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          review: {
+            type: Type.OBJECT,
+            properties: {
+              verdict: { type: Type.STRING, enum: ['Sound so far', 'Needs justification', 'Flaw detected'] },
+              feedback: { type: Type.STRING },
+              counterexample: { type: Type.STRING },
+              next_nudge: { type: Type.STRING },
+            },
+            required: ['verdict', 'feedback', 'counterexample', 'next_nudge'],
+          },
+        },
+        required: ['review'],
+      },
+    };
+  }
+
   throw new Error('Unsupported AI task: ' + String(task || 'unknown'));
 }
 
 function buildChatSystemInstruction(mode: string, roleContext = 'teacher', extraContext = '') {
   const base =
     'You are Papertrail Assistant, an insightful subject educator, examiner, and study mentor. ' +
-    'Write in clear, natural human language — direct, thoughtful, never robotic.';
+    'Write in clear, natural human language — direct, thoughtful, never robotic. ' +
+    'Format all math equations cleanly using `$...$` (inline) and `$$...$$` (display), and whenever comparing criteria, values, or rubric steps, output crisp GitHub-flavored Markdown tables (`| Col | Col |` + `|---|---|`).';
   const contextLine = extraContext ? `\nCurrent workspace context: ${extraContext}` : '';
 
   if (mode === 'paper_maker') {
@@ -1061,7 +1184,7 @@ async function startServer() {
     throw err;
   }
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 
@@ -1088,7 +1211,9 @@ async function startServer() {
           display_name: user.displayName,
           username: user.username,
           role: user.role,
+          active_view: user.activeView || 'teacher',
           palette: user.palette,
+          student_code: user.studentCode || undefined,
         },
         teacherExists,
       });
@@ -1118,7 +1243,9 @@ async function startServer() {
           display_name: user.displayName,
           username: user.username,
           role: user.role,
+          active_view: user.activeView || 'teacher',
           palette: user.palette,
+          student_code: user.studentCode || undefined,
         },
         teacherExists,
       });
@@ -1163,6 +1290,7 @@ async function startServer() {
           display_name: user.displayName,
           username: user.username,
           role: user.role,
+          active_view: user.activeView || 'student',
           palette: user.palette,
         },
         teacherExists,
@@ -1207,6 +1335,7 @@ async function startServer() {
           display_name: user.displayName,
           username: user.username,
           role: user.role,
+          active_view: user.activeView || 'student',
           palette: user.palette,
           student_code: user.studentCode || studentCode,
         },
@@ -1247,6 +1376,7 @@ async function startServer() {
           display_name: user.displayName,
           username: user.username,
           role: user.role,
+          active_view: user.activeView || (user.uid.startsWith('guest_') ? 'student' : 'teacher'),
           palette: user.palette,
         },
         teacherExists,
@@ -1824,6 +1954,275 @@ async function startServer() {
     }
   });
 
+  /* ---------- Multi-File Document/Image Analyzer, Decisions API & Accessible Text Translator ---------- */
+
+  app.post('/api/ai/analyze-file', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const filename = String(req.body?.filename || 'document').trim();
+      const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
+      const dataBase64 = String(req.body?.dataBase64 || '').trim();
+      const textContent = String(req.body?.textContent || '').trim();
+      const mode = String(req.body?.mode || 'analyze') === 'draft_paper' ? 'draft_paper' : 'analyze';
+      const subject = String(req.body?.subject || 'General').trim();
+      const programme = String(req.body?.programme || 'MYP 4–5').trim();
+      const difficulty = String(req.body?.difficulty || 'rigorous').trim();
+      const includeDiagrams = req.body?.includeDiagrams !== false;
+
+      if (!dataBase64 && !textContent) {
+        res.status(400).json({ error: 'Upload a PDF, image, Word, Excel, PowerPoint, CSV, or text file first.' });
+        return;
+      }
+
+      const lowerName = filename.toLowerCase();
+      const parts: any[] = [];
+      let extractedText = textContent;
+
+      if (dataBase64) {
+        const buffer = Buffer.from(dataBase64, 'base64');
+        if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf') || mimeType.startsWith('image/')) {
+          const safeMime =
+            mimeType ||
+            (lowerName.endsWith('.pdf')
+              ? 'application/pdf'
+              : lowerName.endsWith('.png')
+                ? 'image/png'
+                : lowerName.endsWith('.webp')
+                  ? 'image/webp'
+                  : 'image/jpeg');
+          parts.push({ inlineData: { mimeType: safeMime, data: dataBase64 } });
+        } else if (lowerName.endsWith('.docx')) {
+          const parsedDoc = await mammoth.extractRawText({ buffer });
+          extractedText = `${extractedText}\n${parsedDoc.value || ''}`.trim();
+        } else if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.pptx')) {
+          const zip = await JSZip.loadAsync(buffer);
+          const xmlEntries = Object.keys(zip.files)
+            .filter(
+              (name) =>
+                name.endsWith('.xml') &&
+                (name.startsWith('xl/sharedStrings') ||
+                  name.startsWith('xl/worksheets/sheet') ||
+                  name.startsWith('ppt/slides/slide') ||
+                  name.startsWith('ppt/notesSlides/notesSlide')),
+            )
+            .sort()
+            .slice(0, 40);
+          const chunks: string[] = [];
+          for (const entryName of xmlEntries) {
+            const rawXml = await zip.files[entryName].async('text');
+            const stripped = rawXml
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/&amp;/g, '&')
+              .replace(/&lt;/g, '<')
+              .replace(/&gt;/g, '>')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (stripped) chunks.push(`[${entryName.split('/').pop()}] ${stripped}`);
+          }
+          extractedText = `${extractedText}\n${chunks.join('\n')}`.trim();
+        } else {
+          extractedText = `${extractedText}\n${buffer.toString('utf8')}`.trim();
+        }
+      }
+
+      if (mode === 'analyze') {
+        const instruction =
+          `Analyze the uploaded file ("${filename}") for ${programme} ${subject}. ` +
+          'Extract key testable concepts, quantitative datasets (rendered as Markdown tables `| ... |`), important equations formatted cleanly in LaTeX (`$...$` or `$$...$$`), and suggest 3 high-rigor question angles or common student misconceptions.';
+        const response = await generateWithFallback(ai, {
+          contents: [
+            ...parts,
+            {
+              text:
+                instruction +
+                (extractedText ? `\n\nExtracted file text:\n${extractedText.slice(0, 22000)}` : ''),
+            },
+          ],
+          thinkingLevel: ThinkingLevel.LOW,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              key_concepts: { type: Type.ARRAY, items: { type: Type.STRING } },
+              markdown_highlights: { type: Type.STRING },
+              suggested_prompts: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['summary', 'key_concepts', 'markdown_highlights', 'suggested_prompts'],
+          },
+        });
+        const raw = JSON.parse(response.text || '{}');
+        res.json({
+          mode: 'analyze',
+          filename,
+          extracted_preview: extractedText.slice(0, 600),
+          ...raw,
+        });
+        return;
+      }
+
+      const draftPrompt =
+        `Create a well-structured ${programme} ${subject} assessment paper (${difficulty} level) inspired by uploaded resource "${filename}". ` +
+        'Organize into Sections (`question_type: "section"`, marks 0, `source: "TBA · ..."`), number gradable items as `1.1`, `1.2`, `2.1`, mix question types, use `$...$` / `$$...$$` LaTeX and Markdown tables (`| ... |`) cleanly, and ' +
+        (includeDiagrams
+          ? 'include up to 2 crisp vector `diagram_svg` schematics (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">...</svg> with only <rect>, <circle>, <line>, <path>, <text>, <g> and zero <script> or external links) on questions where diagrams add visual clarity.'
+          : 'omit SVG diagrams.') +
+        (extractedText ? `\n\nUploaded File Text:\n${extractedText.slice(0, 20000)}` : '');
+
+      const draftRes = await generateWithFallback(ai, {
+        contents: [...parts, { text: draftPrompt }],
+        systemInstruction:
+          'You are a Chief Examination Setter converting uploaded teacher PDFs, slides, spreadsheets, images, or notes into a rigorous structured exam with automatic safe vector diagrams.',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            paper: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                topic: { type: Type.STRING },
+                instructions: { type: Type.STRING },
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      prompt: { type: Type.STRING },
+                      source: { type: Type.STRING },
+                      question_type: {
+                        type: Type.STRING,
+                        enum: [
+                          'section',
+                          'content',
+                          'long',
+                          'short',
+                          'fill_blank',
+                          'multiple_choice',
+                          'multiple_select',
+                          'true_false',
+                          'numeric',
+                          'geogebra_graph',
+                          'calculation_sci',
+                        ],
+                      },
+                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      marks: { type: Type.NUMBER },
+                      answer_key: { type: Type.STRING },
+                      explanation: { type: Type.STRING },
+                      diagram_svg: { type: Type.STRING },
+                      diagram_caption: { type: Type.STRING },
+                      graph_config: { type: Type.STRING },
+                    },
+                    required: ['label', 'prompt', 'question_type', 'marks', 'answer_key', 'explanation'],
+                  },
+                },
+              },
+              required: ['title', 'topic', 'instructions', 'questions'],
+            },
+          },
+          required: ['paper'],
+        },
+      });
+
+      const parsedDraft = JSON.parse(draftRes.text || '{}');
+      const questionsList = Array.isArray(parsedDraft?.paper?.questions)
+        ? parsedDraft.paper.questions.map((q: any) => {
+            const dataUrl = includeDiagrams && q?.diagram_svg ? sanitizeInlineSvg(q.diagram_svg) : '';
+            const { diagram_svg: _drop, diagram_caption, ...rest } = q || {};
+            return {
+              ...rest,
+              image_data_url: dataUrl || rest.image_data_url || '',
+              media_caption: dataUrl ? String(diagram_caption || '').trim() : '',
+            };
+          })
+        : [];
+      res.json({
+        mode: 'draft_paper',
+        filename,
+        paper: {
+          ...(parsedDraft.paper || {}),
+          questions: questionsList,
+        },
+      });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'File analysis failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/decisions', async (req, res) => {
+    try {
+      const decisionsAi = createDecisionsClient();
+      const inputText = String(req.body?.input || '').trim();
+      const rawQuestions = req.body?.questions;
+      if (!inputText) {
+        res.status(400).json({ error: 'Input payload for classification or rubric audit cannot be empty.' });
+        return;
+      }
+      if (!rawQuestions || typeof rawQuestions !== 'object' || Array.isArray(rawQuestions) || Object.keys(rawQuestions).length === 0) {
+        res.status(400).json({ error: 'Provide at least one Decisions question specification.' });
+        return;
+      }
+      const result: any = await (decisionsAi as any).decisions.create({
+        model: 'gemini-decision-1',
+        input: inputText.slice(0, 24000),
+        questions: rawQuestions,
+      });
+      if (!result?.answers) {
+        res.status(400).json({
+          error: 'Decisions API could not evaluate this input (content blocked or empty response).',
+          prompt_feedback: result?.prompt_feedback || null,
+        });
+        return;
+      }
+      res.json({
+        answers: result.answers,
+        model: 'gemini-decision-1',
+      });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Decisions API request failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/translate-text', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const text = String(req.body?.text || '').trim();
+      const targetLanguage = String(req.body?.targetLanguage || 'Spanish').trim();
+      if (!text) {
+        res.status(400).json({ error: 'Enter text to translate.' });
+        return;
+      }
+      const response = await generateWithFallback(ai, {
+        contents: `Translate cleanly into ${targetLanguage}:\n\n${text.slice(0, 8000)}`,
+        systemInstruction:
+          `You are an accessible academic translator translating educational questions, instructions, or grading feedback into ${targetLanguage}. ` +
+          'CRITICAL: Preserve all LaTeX formulas ($...$, $$...$$), numeric values, symbols, and Markdown table bars (`|...|`) verbatim without altering math notation. Return JSON `{ "translated": "..." }`.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            translated: { type: Type.STRING },
+          },
+          required: ['translated'],
+        },
+      });
+      const parsed = JSON.parse(response.text || '{}');
+      res.json({
+        translated: String(parsed.translated || ''),
+        targetLanguage,
+      });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Translation failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   /* ---------- Cloud SQL + Firebase Auth API (/api/cloud/*) ---------- */
 
   app.get('/api/cloud/me', requireAuth, async (req: AuthedRequest, res) => {
@@ -1837,7 +2236,9 @@ async function startServer() {
           display_name: user.displayName,
           username: user.username,
           role: user.role,
+          active_view: user.activeView || (user.uid.startsWith('guest_') ? 'student' : 'teacher'),
           palette: user.palette,
+          student_code: user.studentCode || undefined,
         },
         teacherExists,
       });
@@ -1848,7 +2249,12 @@ async function startServer() {
 
   app.patch('/api/cloud/me', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      const patch: { username?: string | null; displayName?: string; palette?: string } = {};
+      const patch: {
+        username?: string | null;
+        displayName?: string;
+        activeView?: 'teacher' | 'student';
+        palette?: string;
+      } = {};
       if (req.body?.username !== undefined) {
         const normalized = String(req.body.username || '').trim().toLowerCase();
         if (normalized && !/^[a-z0-9_]{3,24}$/.test(normalized)) {
@@ -1859,6 +2265,9 @@ async function startServer() {
       }
       if (req.body?.display_name !== undefined) {
         patch.displayName = String(req.body.display_name || '').trim();
+      }
+      if (req.body?.active_view !== undefined) {
+        patch.activeView = req.body.active_view === 'student' ? 'student' : 'teacher';
       }
       if (req.body?.palette !== undefined) {
         patch.palette = String(req.body.palette);
@@ -1875,7 +2284,9 @@ async function startServer() {
           display_name: updated.displayName,
           username: updated.username,
           role: updated.role,
+          active_view: updated.activeView || (updated.uid.startsWith('guest_') ? 'student' : 'teacher'),
           palette: updated.palette,
+          student_code: updated.studentCode || undefined,
         },
       });
     } catch (error: any) {
@@ -1893,6 +2304,7 @@ async function startServer() {
           display_name: updated.displayName,
           username: updated.username,
           role: updated.role,
+          active_view: updated.activeView || 'teacher',
           palette: updated.palette,
         },
       });
@@ -2072,7 +2484,13 @@ async function startServer() {
         questions: saved.questions.map(toQuestionDto),
       });
     } catch (error: any) {
-      res.status(400).json({ error: error?.message || 'Failed to save assessment.' });
+      const status = Number(error?.status) || (error?.message === 'Assessment not found.' ? 404 : 500);
+      res.status(status).json({
+        error: error?.message || 'Failed to save assessment.',
+        errorKind: error?.errorKind,
+        sqlCode: error?.sqlCode,
+        detail: error?.detail,
+      });
     }
   });
 
@@ -2091,7 +2509,13 @@ async function startServer() {
       }
       res.json({ paper: toAssessmentDto(updated) });
     } catch (error: any) {
-      res.status(500).json({ error: error?.message || 'Failed to update assessment.' });
+      const status = Number(error?.status) || 500;
+      res.status(status).json({
+        error: error?.message || 'Failed to update assessment.',
+        errorKind: error?.errorKind,
+        sqlCode: error?.sqlCode,
+        detail: error?.detail,
+      });
     }
   });
 
@@ -2115,6 +2539,8 @@ async function startServer() {
           student_id: r.studentUid,
           answer: r.answerJson,
           flagged: r.flagged,
+          confidence_wager: r.confidenceWager ?? null,
+          telemetry: r.telemetryJson || { hoverMs: 0, focusMs: 0, backspaces: 0, edits: 0 },
           marks_awarded: r.marksAwarded,
           criterion_marks: r.criterionMarks || {},
           feedback: r.feedback || '',
@@ -2230,6 +2656,20 @@ async function startServer() {
       res.json(result);
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Failed to save peer review grades.' });
+    }
+  });
+
+  app.post('/api/cloud/peer-reviews/:id/attempts/:attemptId/publish', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const result = await publishPeerReviewAttempt(
+        req.uid!,
+        req.params.id,
+        req.params.attemptId,
+        req.body?.publish !== false,
+      );
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to publish peer review paper.' });
     }
   });
 
@@ -2770,12 +3210,17 @@ async function startServer() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
+  const wssTranslate = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (req, socket, head) => {
     const pathname = (req.url || '').split('?')[0];
     if (pathname === '/ws/live') {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
+      });
+    } else if (pathname === '/ws/live-translate') {
+      wssTranslate.handleUpgrade(req, socket, head, (ws) => {
+        wssTranslate.emit('connection', ws, req);
       });
     } else {
       socket.destroy();
@@ -2864,6 +3309,92 @@ async function startServer() {
           liveSession.sendClientContent({
             turns: [{ role: 'user', parts: [{ text: msg.text }] }],
             turnComplete: true,
+          });
+        } else if (msg.type === 'close') {
+          liveSession.close();
+        }
+      } catch {}
+    });
+
+    ws.on('close', () => {
+      try {
+        liveSession?.close();
+      } catch {}
+    });
+  });
+
+  /* ---------- HTTP + WebSocket Live Speech-to-Speech Translation (/ws/live-translate) ---------- */
+
+  wssTranslate.on('connection', async (ws: WebSocket, req) => {
+    let liveSession: any = null;
+    const sendSafe = (payload: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    };
+
+    try {
+      const ai = createGeminiClient();
+      const url = new URL(req.url || '/ws/live-translate', 'http://localhost');
+      const targetLang = String(url.searchParams.get('target') || 'es').replace(/[^a-zA-Z-]/g, '').slice(0, 12) || 'es';
+
+      liveSession = await ai.live.connect({
+        model: 'gemini-3.5-live-translate-preview',
+        config: {
+          responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          translationConfig: {
+            targetLanguageCode: targetLang,
+            echoTargetLanguage: false,
+          },
+        } as any,
+        callbacks: {
+          onopen: () => {
+            sendSafe({ type: 'ready', target: targetLang });
+          },
+          onmessage: (msg: any) => {
+            if (msg?.serverContent?.interrupted) {
+              sendSafe({ type: 'interrupted' });
+              return;
+            }
+            const parts = msg?.serverContent?.modelTurn?.parts || [];
+            for (const part of parts) {
+              if (part?.inlineData?.data) {
+                sendSafe({ type: 'audio', data: part.inlineData.data });
+              }
+            }
+            if (msg?.serverContent?.inputTranscription?.text) {
+              sendSafe({ type: 'input_transcript', text: msg.serverContent.inputTranscription.text });
+            }
+            if (msg?.serverContent?.outputTranscription?.text) {
+              sendSafe({ type: 'output_transcript', text: msg.serverContent.outputTranscription.text });
+            }
+            if (msg?.serverContent?.turnComplete) {
+              sendSafe({ type: 'turn_complete' });
+            }
+          },
+          onerror: (err: any) => {
+            sendSafe({ type: 'error', message: err?.message || 'Live speech translation encountered an error.' });
+          },
+          onclose: () => {
+            sendSafe({ type: 'closed' });
+          },
+        },
+      });
+    } catch (error: any) {
+      sendSafe({ type: 'error', message: error?.message || 'Could not start Live Speech Translation.' });
+      ws.close();
+      return;
+    }
+
+    ws.on('message', (raw) => {
+      if (!liveSession) return;
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'audio' && typeof msg.data === 'string') {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
           });
         } else if (msg.type === 'close') {
           liveSession.close();

@@ -61,6 +61,22 @@ export async function ensureDatabaseSchema(): Promise<void> {
           AND EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'student_code'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'responses' AND column_name = 'confidence_wager'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'peer_reviews' AND column_name = 'is_published'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'active_view'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'questions' AND column_name = 'proof_mode'
           ) AS ready;
       `);
       if (checkRes.rows[0]?.ready) {
@@ -82,6 +98,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
         `ALTER TABLE users ADD COLUMN IF NOT EXISTS student_code TEXT;`,
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS active_view TEXT NOT NULL DEFAULT 'teacher';`,
         `CREATE TABLE IF NOT EXISTS subjects (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           owner_uid TEXT NOT NULL,
@@ -160,6 +177,16 @@ export async function ensureDatabaseSchema(): Promise<void> {
         `ALTER TABLE questions ADD COLUMN IF NOT EXISTS video_data_url TEXT NOT NULL DEFAULT '';`,
         `ALTER TABLE questions ADD COLUMN IF NOT EXISTS geogebra_config TEXT NOT NULL DEFAULT '';`,
         `ALTER TABLE questions ADD COLUMN IF NOT EXISTS reference_files_json JSONB NOT NULL DEFAULT '[]'::jsonb;`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS parent_id TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS subpart_style TEXT NOT NULL DEFAULT 'alpha';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS media_caption TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS youtube_url TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS youtube_start INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS youtube_end INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS graph_config TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS split_stimulus BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS proof_mode BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS bloom_level TEXT NOT NULL DEFAULT '';`,
         `CREATE TABLE IF NOT EXISTS attempts (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           assessment_id UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
@@ -186,11 +213,15 @@ export async function ensureDatabaseSchema(): Promise<void> {
           student_uid TEXT NOT NULL,
           answer_json JSONB,
           flagged BOOLEAN NOT NULL DEFAULT FALSE,
+          confidence_wager INTEGER,
+          telemetry_json JSONB NOT NULL DEFAULT '{}'::jsonb,
           marks_awarded DOUBLE PRECISION,
           criterion_marks JSONB NOT NULL DEFAULT '{}'::jsonb,
           feedback TEXT NOT NULL DEFAULT '',
           updated_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `ALTER TABLE responses ADD COLUMN IF NOT EXISTS confidence_wager INTEGER;`,
+        `ALTER TABLE responses ADD COLUMN IF NOT EXISTS telemetry_json JSONB NOT NULL DEFAULT '{}'::jsonb;`,
         `CREATE UNIQUE INDEX IF NOT EXISTS responses_attempt_question_idx ON responses(attempt_id, question_id);`,
         `CREATE TABLE IF NOT EXISTS peer_reviews (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -202,8 +233,12 @@ export async function ensureDatabaseSchema(): Promise<void> {
           marks_awarded DOUBLE PRECISION,
           criterion_marks JSONB NOT NULL DEFAULT '{}'::jsonb,
           feedback TEXT NOT NULL DEFAULT '',
+          is_published BOOLEAN NOT NULL DEFAULT FALSE,
+          published_at TIMESTAMP,
           updated_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `ALTER TABLE peer_reviews ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE peer_reviews ADD COLUMN IF NOT EXISTS published_at TIMESTAMP;`,
         `CREATE UNIQUE INDEX IF NOT EXISTS peer_reviews_attempt_question_reviewer_idx ON peer_reviews(attempt_id, question_id, reviewer_uid);`,
         `CREATE TABLE IF NOT EXISTS study_cards (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

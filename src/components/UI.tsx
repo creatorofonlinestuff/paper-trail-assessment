@@ -21,7 +21,12 @@ import {
 } from 'lucide-react';
 import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
-import { isGradableQuestion, USER_PALETTES } from '../lib/paperUtils';
+import {
+  MARKDOWN_TABLE_TEMPLATES,
+  MATH_SNIPPETS,
+  SPECIAL_CHAR_GROUPS,
+} from '../lib/mathFormat';
+import { isGradableQuestion, parseYouTubeEmbed, USER_PALETTES } from '../lib/paperUtils';
 import { initials, messageOf } from '../lib/storageUtils';
 import { MathText } from './MathText';
 
@@ -228,7 +233,15 @@ export function Toggle({
   );
 }
 
-export function SpeechButton({ text, label = 'Read aloud' }: { text?: string; label?: string }) {
+export function SpeechButton({
+  text,
+  label = 'Read aloud',
+  rate,
+}: {
+  text?: string;
+  label?: string;
+  rate?: number;
+}) {
   const [speaking, setSpeaking] = useState(false);
   const available = typeof window !== 'undefined' && 'speechSynthesis' in window;
   useEffect(() => {
@@ -257,7 +270,8 @@ export function SpeechButton({ text, label = 'Read aloud' }: { text?: string; la
     }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text.trim().slice(0, 5000));
-    utterance.rate = 0.92;
+    const resolvedRate = Number(rate ?? 0.95);
+    utterance.rate = Number.isFinite(resolvedRate) ? Math.max(0.65, Math.min(1.5, resolvedRate)) : 0.95;
     utterance.onend = () => setSpeaking(false);
     utterance.onerror = () => setSpeaking(false);
     window.speechSynthesis.speak(utterance);
@@ -580,11 +594,12 @@ export function PreviewModal({
                     </div>
                   )}
                   {question.image_data_url && (
-                    <div className="question-media-preview">
-                      <img src={question.image_data_url} alt={question.label || 'Stimulus graphic'} />
-                    </div>
+                    <figure className="question-media-preview">
+                      <img src={question.image_data_url} alt={question.media_caption || question.label || 'Stimulus graphic'} />
+                      {question.media_caption && <figcaption className="media-caption">{question.media_caption}</figcaption>}
+                    </figure>
                   )}
-                  {question.video_data_url && (
+                  {(question.video_data_url || parseYouTubeEmbed(question.youtube_url)) && (
                     <div className="preview-sheet-source">Attached video stimulus included in digital exam.</div>
                   )}
                 </section>
@@ -605,13 +620,17 @@ export function PreviewModal({
                     <MathText text={question.source} />
                   </div>
                 )}
+                {question.graph_config && (
+                  <div className="preview-sheet-source">Interactive graph curves configured for digital sitting.</div>
+                )}
                 {question.geogebra_config && (
                   <div className="preview-sheet-source">GeoGebra expression: {question.geogebra_config}</div>
                 )}
                 {question.image_data_url && (
-                  <div className="question-media-preview">
-                    <img src={question.image_data_url} alt={`Diagram for question ${displayLabel}`} />
-                  </div>
+                  <figure className="question-media-preview">
+                    <img src={question.image_data_url} alt={question.media_caption || `Diagram for question ${displayLabel}`} />
+                    {question.media_caption && <figcaption className="media-caption">{question.media_caption}</figcaption>}
+                  </figure>
                 )}
                 {Array.isArray(question.options) && question.options.length > 0 && (
                   <ul className="print-option-list">
@@ -675,9 +694,34 @@ export function Shell({
           </div>
           <span>papertrail</span>
         </div>
-        <div className="role-tag">
-          {role === 'teacher' ? 'Teacher space' : 'Student space'}
-        </div>
+        {dualMode && onSwitchRole ? (
+          <div className="sidebar-view-toggle" role="group" aria-label="Switch workspace portal">
+            <button
+              type="button"
+              className={'sidebar-view-btn ' + (role === 'teacher' ? 'active' : '')}
+              aria-pressed={role === 'teacher'}
+              onClick={() => {
+                if (role !== 'teacher') onSwitchRole();
+              }}
+            >
+              Teacher
+            </button>
+            <button
+              type="button"
+              className={'sidebar-view-btn ' + (role === 'student' ? 'active' : '')}
+              aria-pressed={role === 'student'}
+              onClick={() => {
+                if (role !== 'student') onSwitchRole();
+              }}
+            >
+              Student
+            </button>
+          </div>
+        ) : (
+          <div className="role-tag">
+            {role === 'teacher' ? 'Teacher space' : 'Student space'}
+          </div>
+        )}
         <nav className="nav-list" aria-label={role === 'teacher' ? 'Teacher navigation' : 'Student navigation'}>
           {links.map(([key, label, Icon]) => (
             <button
@@ -696,7 +740,7 @@ export function Shell({
             <div className="avatar">{initials(profile.display_name)}</div>
             <div className="account-copy">
               <strong>{profile.display_name}</strong>
-              <span>{role === 'teacher' ? 'Teacher' : 'Student'}</span>
+              <span>{dualMode ? `${role === 'teacher' ? 'Teacher' : 'Student'} view` : 'Student'}</span>
             </div>
             <button type="button" className="icon-button" title="Sign out" aria-label="Sign out" onClick={onSignOut}>
               <LogOut size={16} />
@@ -735,7 +779,7 @@ export function Shell({
             {dualMode && onSwitchRole && (
               <Button type="button" variant="mode-switch" onClick={onSwitchRole}>
                 <GraduationCap size={15} />
-                {role === 'teacher' ? 'Practice as student' : 'Teacher workspace'}
+                {role === 'teacher' ? 'Switch to Student view' : 'Switch to Teacher view'}
               </Button>
             )}
             {onOpenChatbot && (
@@ -753,6 +797,124 @@ export function Shell({
         </header>
         <div className="page-content">{children}</div>
       </main>
+    </div>
+  );
+}
+
+export function MathGuideModal({
+  open,
+  onClose,
+  onInsert,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onInsert?: (snippet: string) => void;
+}) {
+  const [copiedId, setCopiedId] = useState('');
+  if (!open) return null;
+
+  const handleCopyOrInsert = async (id: string, snippet: string) => {
+    if (onInsert) {
+      onInsert(snippet);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(''), 1500);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(''), 1500);
+    } catch {}
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <div
+        className="modal-dialog preview-dialog math-guide-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Math Equations, Special Characters and Markdown Tables Guide"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <div>
+            <h2>Math Equations, Symbols &amp; Markdown Tables</h2>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+              Works everywhere: question stems, choices, markschemes, student answers, and AI grading tables.
+            </p>
+          </div>
+          <button type="button" className="icon-button" aria-label="Close guide" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="math-guide-grid">
+          <div className="math-guide-section">
+            <strong>1. Inline &amp; Centered Equations (LaTeX)</strong>
+            <p className="muted" style={{ fontSize: 12.5 }}>
+              Wrap inline math in single <code>$...$</code> and big centered formulas in double <code>$$...$$</code>.
+            </p>
+            <div className="math-guide-examples">
+              {MATH_SNIPPETS.slice(0, 8).map((item) => (
+                <div key={item.id} className="math-guide-row">
+                  <div>
+                    <code>{item.latex}</code>
+                    <div className="math-guide-preview">
+                      <MathText text={item.latex} />
+                    </div>
+                  </div>
+                  <Button type="button" variant="secondary" onClick={() => handleCopyOrInsert(item.id, item.latex)}>
+                    {copiedId === item.id ? 'Done!' : onInsert ? 'Insert' : 'Copy'}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="math-guide-section">
+            <strong>2. Markdown Tables (with Math inside Cells)</strong>
+            <p className="muted" style={{ fontSize: 12.5 }}>
+              Use pipe bars <code>| Col | Col |</code> on row 1, dashes <code>|---|---|</code> on row 2, then data rows.
+            </p>
+            <div className="math-guide-examples">
+              {MARKDOWN_TABLE_TEMPLATES.map((tpl) => (
+                <div key={tpl.id} className="math-guide-table-card">
+                  <div className="section-heading" style={{ marginBottom: 6 }}>
+                    <strong>{tpl.label}</strong>
+                    <Button type="button" variant="secondary" onClick={() => handleCopyOrInsert(tpl.id, tpl.markdown)}>
+                      {copiedId === tpl.id ? 'Done!' : onInsert ? 'Insert table' : 'Copy table'}
+                    </Button>
+                  </div>
+                  <div className="math-guide-preview">
+                    <MathText text={tpl.markdown} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="math-guide-symbols">
+          {SPECIAL_CHAR_GROUPS.map((group) => (
+            <div key={group.title} className="special-char-group">
+              <strong>{group.title}</strong>
+              <div className="math-toolbar-buttons">
+                {group.items.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="math-toolbar-btn"
+                    title={`${item.label} (${item.latex})`}
+                    onClick={() => handleCopyOrInsert(item.label, item.latex)}
+                  >
+                    {item.symbol}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

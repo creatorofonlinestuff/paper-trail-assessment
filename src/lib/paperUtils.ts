@@ -19,12 +19,23 @@ export interface ReferenceFileItem {
 
 export interface ParsedQuestion {
   id?: string;
+  client_id?: string;
+  parent_id?: string;
+  subpart_style?: 'alpha' | 'roman';
   label: string;
   prompt: string;
   source: string;
   image_data_url?: string;
+  media_caption?: string;
   video_data_url?: string;
+  youtube_url?: string;
+  youtube_start?: number;
+  youtube_end?: number;
   geogebra_config?: string;
+  graph_config?: string;
+  split_stimulus?: boolean;
+  proof_mode?: boolean;
+  bloom_level?: string;
   reference_files?: ReferenceFileItem[];
   question_type:
     | 'section'
@@ -167,6 +178,8 @@ export const CURRICULUM_BOARDS = [
 export type CurriculumBoard = (typeof CURRICULUM_BOARDS)[number];
 
 export const IB_PROGRAMMES = [
+  'Kindergarten / Early Years',
+  'IB PYP',
   'MYP 1–3',
   'MYP 4–5',
   'IB DP SL',
@@ -175,7 +188,7 @@ export const IB_PROGRAMMES = [
   'Cambridge AS & A-Level',
   'CBSE Class 10 Board',
   'CBSE Class 12 Board',
-  'PYP',
+  'Universal',
 ] as const;
 
 export const IB_GLOBAL_CONTEXTS = [
@@ -261,6 +274,14 @@ export const BUILT_IN_GRADING_PRESETS: Array<{
       'Mark strictly to official CBSE Board Examination Marking Scheme value-points and step-marking rules. Deduct 0.5–1 mark for missing formula statement, wrong substitution, missing S.I. units, missing diagram/direction labels, or missing NCERT keyword definitions. Award full marks ONLY when every mandatory value point is explicitly stated.',
   },
   {
+    id: '__preset_pyp_early__',
+    title: 'Kindergarten & IB PYP Encourager (Age-Calibrated Rubric)',
+    board: 'IB',
+    strictness: 'balanced',
+    prompt_text:
+      'Assess at Kindergarten / IB PYP primary level: reward genuine conceptual understanding, curiosity, and clear reasoning without harsh deductions for adult spelling or academic jargon. Give warm, actionable 1-sentence tips and a clean table of what the child mastered vs. next step.',
+  },
+  {
     id: '__preset_diagnostic_ib__',
     title: 'Formative Diagnostic Coach (Structured Feedback)',
     board: 'IB',
@@ -269,6 +290,26 @@ export const BUILT_IN_GRADING_PRESETS: Array<{
       'Evaluate using clear criterion band descriptors. Credit valid conceptual understanding clearly, pinpoint the exact command-term or evidence omission holding the response back, and propose one concrete step to reach full marks.',
   },
 ];
+
+export function resolveDefaultGradingPresetId(programme = '', subject = '', board = ''): string {
+  const hay = `${programme} ${subject} ${board}`.toLowerCase();
+  if (hay.includes('kindergarten') || hay.includes('early years') || hay.includes('pyp')) {
+    return '__preset_pyp_early__';
+  }
+  if (isIbLangLitContext(subject, programme)) {
+    return '__preset_ib_langlit_strict__';
+  }
+  if (hay.includes('cambridge') || hay.includes('igcse') || hay.includes('a-level') || hay.includes('o-level')) {
+    return '__preset_cambridge_strict__';
+  }
+  if (hay.includes('cbse') || hay.includes('ncert')) {
+    return '__preset_cbse_strict__';
+  }
+  if (hay.includes('dp ') || hay.includes('myp 4') || hay.includes('myp 5') || hay.includes('ib')) {
+    return '__preset_brutal_ib__';
+  }
+  return '__preset_ultra_strict__';
+}
 
 export const TIMED_ALERT_THRESHOLDS = [600, 300, 120, 60] as const;
 
@@ -442,7 +483,15 @@ export function normalizeQuestionRowsForUpsert(
   questions: ParsedQuestion[],
   makeId: () => string = () => crypto.randomUUID(),
 ) {
-  return questions.map((question, index) => {
+  const idMap = new Map<string, string>();
+  const allocated = questions.map((question) => {
+    const resolvedId = question.id || makeId();
+    if (question.id) idMap.set(String(question.id), resolvedId);
+    if (question.client_id) idMap.set(String(question.client_id), resolvedId);
+    return { question, resolvedId };
+  });
+
+  return allocated.map(({ question, resolvedId }, index) => {
     const gradable = isGradableQuestion(question);
     const defaultLabel =
       question.question_type === 'section'
@@ -450,16 +499,28 @@ export function normalizeQuestionRowsForUpsert(
         : question.question_type === 'content'
           ? ''
           : String(index + 1);
+    const rawParent = String(question.parent_id || '').trim();
+    const resolvedParentId = rawParent ? idMap.get(rawParent) || rawParent : '';
     return {
-      id: question.id || makeId(),
+      id: resolvedId,
       assessment_id: assessmentId,
       position: index,
+      parent_id: resolvedParentId,
+      subpart_style: question.subpart_style === 'roman' ? 'roman' : 'alpha',
       label: question.label !== undefined ? question.label : defaultLabel,
       prompt: question.prompt.trim(),
       source: question.source || '',
       image_data_url: question.image_data_url || '',
+      media_caption: question.media_caption || '',
       video_data_url: question.video_data_url || '',
+      youtube_url: question.youtube_url || '',
+      youtube_start: Math.max(0, Number(question.youtube_start || 0) || 0),
+      youtube_end: Math.max(0, Number(question.youtube_end || 0) || 0),
       geogebra_config: question.geogebra_config || '',
+      graph_config: question.graph_config || '',
+      split_stimulus: Boolean(question.split_stimulus),
+      proof_mode: Boolean(question.proof_mode),
+      bloom_level: String(question.bloom_level || ''),
       reference_files: Array.isArray(question.reference_files) ? question.reference_files : [],
       question_type: question.question_type || 'long',
       options: gradable ? question.options || [] : [],
@@ -913,9 +974,118 @@ export interface PaperSectionTab {
   id: string;
   label: string;
   title: string;
+  tba: string;
+  sectionNumber: number;
   firstIndex: number;
   itemIndices: number[];
   gradableCount: number;
+  totalMarks: number;
+}
+
+function toLowerRomanNumeral(num: number): string {
+  const table: Array<[number, string]> = [
+    [10, 'x'],
+    [9, 'ix'],
+    [5, 'v'],
+    [4, 'iv'],
+    [1, 'i'],
+  ];
+  let n = Math.max(1, Math.floor(num));
+  let out = '';
+  for (const [val, sym] of table) {
+    while (n >= val) {
+      out += sym;
+      n -= val;
+    }
+  }
+  return out;
+}
+
+function toAlphaSubLabel(num: number): string {
+  const idx = Math.max(1, Math.floor(num)) - 1;
+  if (idx < 26) return String.fromCharCode(97 + idx);
+  return `z${idx - 25}`;
+}
+
+export function computeHierarchicalQuestionLabels<T extends Record<string, any>>(
+  questions: Array<T>,
+  options: { preserveCustomNonNumeric?: boolean } = {},
+): Array<T & { label: string }> {
+  const items = Array.isArray(questions) ? questions : [];
+  const hasSections = items.some((q) => String(q?.question_type || q?.questionType) === 'section');
+
+  let sectionIdx = 0;
+  let qInSection = 0;
+  const parentBaseLabelByKey = new Map<string, string>();
+  const subpartCountsByParent = new Map<string, number>();
+
+  return items.map((q) => {
+    const qType = String(q?.question_type || q?.questionType || 'long');
+    const selfKeys = [q?.id, q?.client_id].map((v) => String(v || '').trim()).filter(Boolean);
+
+    if (qType === 'section') {
+      sectionIdx += 1;
+      qInSection = 0;
+      const rawLabel = String(q?.label || '').trim();
+      const label =
+        options.preserveCustomNonNumeric && rawLabel && !/^section\s*\d+$/i.test(rawLabel)
+          ? rawLabel
+          : `Section ${sectionIdx}`;
+      return { ...q, label };
+    }
+    if (qType === 'content') {
+      const rawLabel = String(q?.label || '').trim();
+      const label = rawLabel || (sectionIdx > 0 ? `${sectionIdx}.Info` : 'Source');
+      return { ...q, label };
+    }
+
+    const parentKey = String(q?.parent_id || q?.parentId || '').trim();
+    if (parentKey && parentBaseLabelByKey.has(parentKey)) {
+      const parentBase = parentBaseLabelByKey.get(parentKey)!;
+      const count = (subpartCountsByParent.get(parentKey) || 0) + 1;
+      subpartCountsByParent.set(parentKey, count);
+      const style = String(q?.subpart_style || q?.subpartStyle || 'alpha');
+      const suffix = style === 'roman' ? `(${toLowerRomanNumeral(count)})` : toAlphaSubLabel(count);
+      const nextLabel = `${parentBase}${suffix}`;
+      for (const k of selfKeys) parentBaseLabelByKey.set(k, nextLabel);
+      return { ...q, label: nextLabel };
+    }
+
+    qInSection += 1;
+    const effectiveSection = sectionIdx > 0 ? sectionIdx : 1;
+    const nextLabel = hasSections ? `${effectiveSection}.${qInSection}` : `${qInSection}`;
+    for (const k of selfKeys) parentBaseLabelByKey.set(k, nextLabel);
+    return { ...q, label: nextLabel };
+  });
+}
+
+export function computeRolledUpQuestionMarks(questions: Array<Record<string, any>>, index: number): {
+  ownMarks: number;
+  rolledUpMarks: number;
+  childCount: number;
+} {
+  const items = Array.isArray(questions) ? questions : [];
+  const item = items[index];
+  if (!item || !isGradableQuestion(item)) return { ownMarks: 0, rolledUpMarks: 0, childCount: 0 };
+  const keys = new Set([item.id, item.client_id].map((v) => String(v || '').trim()).filter(Boolean));
+  if (!keys.size) {
+    const m = Math.max(0, Number(item.marks || 0));
+    return { ownMarks: m, rolledUpMarks: m, childCount: 0 };
+  }
+  const children = items.filter((q) => {
+    const pid = String(q?.parent_id || q?.parentId || '').trim();
+    return pid && keys.has(pid) && isGradableQuestion(q);
+  });
+  const ownMarks = Math.max(0, Number(item.marks || 0));
+  if (!children.length) {
+    return { ownMarks, rolledUpMarks: ownMarks, childCount: 0 };
+  }
+  const childSum = children.reduce((sum, c) => sum + Math.max(0, Number(c.marks || 0)), 0);
+  return {
+    ownMarks,
+    rolledUpMarks: Number((ownMarks + childSum).toFixed(2)),
+    childCount: children.length,
+  };
 }
 
 export function extractPaperSections(questions: Array<Record<string, any>>): PaperSectionTab[] {
@@ -927,11 +1097,14 @@ export function extractPaperSections(questions: Array<Record<string, any>>): Pap
     return [
       {
         id: 'sec-all',
-        label: 'All Items',
+        label: 'Section 1',
         title: 'Main Paper',
+        tba: '',
+        sectionNumber: 1,
         firstIndex: 0,
         itemIndices: items.map((_, idx) => idx),
         gradableCount: items.filter((q) => isGradableQuestion(q)).length,
+        totalMarks: items.reduce((s, q) => s + (isGradableQuestion(q) ? Number(q.marks || 0) : 0), 0),
       },
     ];
   }
@@ -942,13 +1115,17 @@ export function extractPaperSections(questions: Array<Record<string, any>>): Pap
   items.forEach((q, idx) => {
     const qType = String(q?.question_type || q?.questionType || 'long');
     if (qType === 'section') {
+      const secNum = tabs.length + 1;
       current = {
         id: String(q.id || `sec-${idx}`),
-        label: String(q.label || `Section ${tabs.length + 1}`),
-        title: String(q.prompt || q.label || `Section ${tabs.length + 1}`).slice(0, 64),
+        label: String(q.label || `Section ${secNum}`),
+        title: String(q.prompt || q.label || `Section ${secNum}`).slice(0, 80),
+        tba: String(q.source || '').trim(),
+        sectionNumber: secNum,
         firstIndex: idx,
         itemIndices: [idx],
         gradableCount: 0,
+        totalMarks: 0,
       };
       tabs.push(current);
       return;
@@ -957,17 +1134,21 @@ export function extractPaperSections(questions: Array<Record<string, any>>): Pap
     if (!current) {
       current = {
         id: 'sec-intro',
-        label: 'Part 1',
+        label: 'Section 1',
         title: 'Opening Questions',
+        tba: '',
+        sectionNumber: 1,
         firstIndex: idx,
         itemIndices: [],
         gradableCount: 0,
+        totalMarks: 0,
       };
       tabs.push(current);
     }
     current.itemIndices.push(idx);
     if (isGradableQuestion({ question_type: qType })) {
       current.gradableCount += 1;
+      current.totalMarks += Number(q.marks || 0);
     }
   });
 
@@ -1056,7 +1237,7 @@ export function composeMixedAccessCode(paperCode: string, studentCode: string): 
     .replace(/[^A-Z0-9]/g, '');
   if (!p) return s;
   if (!s) return p;
-  return `${p}-${s}`;
+  return `${p}--${s}`;
 }
 
 export function parseMixedAccessCode(rawInput: string): {
@@ -1068,10 +1249,10 @@ export function parseMixedAccessCode(rawInput: string): {
     .trim()
     .toUpperCase()
     .replace(/[\s_]+/g, '-')
-    .replace(/[^A-Z0-9-]/g, '');
+    .replace(/--+/g, '--');
   if (!cleaned) return { paperCode: '', studentCode: '', isMixed: false };
 
-  const parts = cleaned.split('-').filter(Boolean);
+  const parts = cleaned.split(/--|-/).filter(Boolean);
   if (parts.length >= 2) {
     const isStudentToken = (token: string) => /^S[A-Z0-9]{4,8}$/.test(token);
     if (isStudentToken(parts[0]) && !isStudentToken(parts[1])) {
@@ -1190,5 +1371,680 @@ export function computeAdaptiveDebateState(
   }
   return { avgScore, rigor: 'balanced', label: 'Balanced Debate Sparring' };
 }
+
+/* ---------- Confidence Betting & Panic / Hesitation Heatmap ---------- */
+
+export const CONFIDENCE_BET_TIERS = [10, 25, 50, 75, 100] as const;
+
+export interface ConfidenceBetOutcome {
+  wager: number;
+  outcome: 'won' | 'partial' | 'lost' | 'pending' | 'none';
+  netPoints: number;
+  badgeText: string;
+}
+
+export function normalizeConfidenceWager(value: unknown): number | null {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.max(10, Math.min(100, Math.round(num)));
+}
+
+export function computeConfidenceBettingOutcome(params: {
+  wager?: number | null;
+  marksAwarded?: number | null;
+  maxMarks?: number | null;
+}): ConfidenceBetOutcome {
+  const wager = normalizeConfidenceWager(params.wager);
+  if (!wager) {
+    return { wager: 0, outcome: 'none', netPoints: 0, badgeText: '' };
+  }
+  const max = Math.max(0, Number(params.maxMarks ?? 0));
+  if (params.marksAwarded == null || !Number.isFinite(Number(params.marksAwarded)) || max <= 0) {
+    return { wager, outcome: 'pending', netPoints: 0, badgeText: `Wagered ${wager} pts (Pending)` };
+  }
+  const awarded = Math.max(0, Number(params.marksAwarded));
+  const ratio = awarded / max;
+  if (ratio >= 0.75) {
+    return { wager, outcome: 'won', netPoints: wager, badgeText: `+${wager} pts (2x Won)` };
+  }
+  if (ratio >= 0.5) {
+    return { wager, outcome: 'partial', netPoints: 0, badgeText: `0 pts (Push · ${wager} returned)` };
+  }
+  return { wager, outcome: 'lost', netPoints: -wager, badgeText: `-${wager} pts (Wager Lost)` };
+}
+
+export function summarizeConfidenceBetting(
+  items: Array<{ confidence_wager?: number | null; marks_awarded?: number | null; marks?: number | null }>,
+) {
+  let totalWagered = 0;
+  let netPoints = 0;
+  let wins = 0;
+  let pushes = 0;
+  let losses = 0;
+  let pending = 0;
+
+  for (const item of items || []) {
+    const res = computeConfidenceBettingOutcome({
+      wager: item?.confidence_wager,
+      marksAwarded: item?.marks_awarded,
+      maxMarks: item?.marks,
+    });
+    if (res.outcome === 'none') continue;
+    totalWagered += res.wager;
+    if (res.outcome === 'won') {
+      wins += 1;
+      netPoints += res.netPoints;
+    } else if (res.outcome === 'partial') {
+      pushes += 1;
+    } else if (res.outcome === 'lost') {
+      losses += 1;
+      netPoints += res.netPoints;
+    } else {
+      pending += 1;
+    }
+  }
+
+  return { totalWagered, netPoints, wins, pushes, losses, pending };
+}
+
+export interface QuestionTelemetry {
+  hoverMs: number;
+  focusMs: number;
+  backspaces: number;
+  edits: number;
+}
+
+export function normalizeQuestionTelemetry(raw: unknown): QuestionTelemetry {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const clampInt = (v: unknown, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(max, Math.round(n)) : 0;
+  };
+  return {
+    hoverMs: clampInt(src.hoverMs ?? src.hover_ms, 86_400_000),
+    focusMs: clampInt(src.focusMs ?? src.focus_ms, 86_400_000),
+    backspaces: clampInt(src.backspaces, 50_000),
+    edits: clampInt(src.edits, 50_000),
+  };
+}
+
+export interface HesitationHeatmapItem {
+  questionId: string;
+  label: string;
+  hoverSeconds: number;
+  focusSeconds: number;
+  backspaces: number;
+  edits: number;
+  panicScore: number;
+  level: 'calm' | 'moderate' | 'high';
+}
+
+export function summarizeHesitationHeatmap(
+  items: Array<{
+    id?: string;
+    question_id?: string;
+    label?: string;
+    question_type?: string;
+    telemetry?: unknown;
+  }>,
+): {
+  items: HesitationHeatmapItem[];
+  hottest: HesitationHeatmapItem | null;
+  totalBackspaces: number;
+  totalFocusSeconds: number;
+} {
+  const gradables = (Array.isArray(items) ? items : []).filter((q) => isGradableQuestion(q));
+  const rawList = gradables.map((q, idx) => {
+    const tel = normalizeQuestionTelemetry(q.telemetry);
+    const hoverSeconds = Math.round(tel.hoverMs / 1000);
+    const focusSeconds = Math.round(tel.focusMs / 1000);
+    const rawIndex = tel.backspaces * 2.4 + Math.min(120, hoverSeconds * 0.45) + Math.min(180, focusSeconds * 0.25);
+    return {
+      questionId: String(q.id || q.question_id || `q-${idx}`),
+      label: String(q.label || idx + 1),
+      hoverSeconds,
+      focusSeconds,
+      backspaces: tel.backspaces,
+      edits: tel.edits,
+      rawIndex,
+    };
+  });
+
+  const maxRaw = Math.max(40, ...rawList.map((r) => r.rawIndex));
+  const normalized: HesitationHeatmapItem[] = rawList.map((r) => {
+    const panicScore = Math.min(100, Math.max(0, Math.round((r.rawIndex / maxRaw) * 100)));
+    const level: HesitationHeatmapItem['level'] =
+      panicScore >= 65 ? 'high' : panicScore >= 30 ? 'moderate' : 'calm';
+    return {
+      questionId: r.questionId,
+      label: r.label,
+      hoverSeconds: r.hoverSeconds,
+      focusSeconds: r.focusSeconds,
+      backspaces: r.backspaces,
+      edits: r.edits,
+      panicScore,
+      level,
+    };
+  });
+
+  const hottest = normalized.reduce<HesitationHeatmapItem | null>(
+    (best, cur) => (!best || cur.panicScore > best.panicScore ? cur : best),
+    null,
+  );
+  const totalBackspaces = normalized.reduce((s, r) => s + r.backspaces, 0);
+  const totalFocusSeconds = normalized.reduce((s, r) => s + r.focusSeconds, 0);
+
+  return {
+    items: normalized,
+    hottest: hottest && hottest.panicScore > 0 ? hottest : null,
+    totalBackspaces,
+    totalFocusSeconds,
+  };
+}
+
+/* ---------- YouTube Nocookie Validation, Safe Desmos Expression Plotter & Rigor Radar ---------- */
+
+export interface YouTubeEmbedSpec {
+  id: string;
+  embedUrl: string;
+  watchUrl: string;
+  start: number;
+  end: number;
+}
+
+export function parseYouTubeEmbed(
+  rawUrl = '',
+  startSec = 0,
+  endSec = 0,
+): YouTubeEmbedSpec | null {
+  const input = String(rawUrl || '').trim();
+  if (!input) return null;
+
+  let videoId = '';
+  if (/^[A-Za-z0-9_-]{11}$/.test(input)) {
+    videoId = input;
+  } else {
+    try {
+      const url = new URL(input);
+      const host = url.hostname.replace(/^www\./, '').toLowerCase();
+      if (host === 'youtu.be') {
+        videoId = url.pathname.replace(/^\//, '').split('/')[0] || '';
+      } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+        if (url.pathname.startsWith('/embed/') || url.pathname.startsWith('/shorts/')) {
+          videoId = url.pathname.split('/')[2] || '';
+        } else {
+          videoId = url.searchParams.get('v') || '';
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+  const start = Math.max(0, Math.floor(Number(startSec || 0) || 0));
+  const end = Math.max(0, Math.floor(Number(endSec || 0) || 0));
+
+  const params = new URLSearchParams({ rel: '0', modestbranding: '1' });
+  if (start > 0) params.set('start', String(start));
+  if (end > start) params.set('end', String(end));
+
+  return {
+    id: videoId,
+    embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`,
+    watchUrl: `https://www.youtube.com/watch?v=${videoId}${start > 0 ? `&t=${start}s` : ''}`,
+    start,
+    end: end > start ? end : 0,
+  };
+}
+
+export interface PlotCurveConfig {
+  id: string;
+  expr: string;
+  color: string;
+  label?: string;
+}
+
+export interface GraphPlotConfig {
+  title?: string;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  expressions: PlotCurveConfig[];
+}
+
+const DEFAULT_CURVE_COLORS = ['#be0a4f', '#0d9488', '#2563eb', '#b45309', '#7c3aed'];
+
+export function parseGraphConfig(raw = ''): GraphPlotConfig | null {
+  const txt = String(raw || '').trim();
+  if (!txt) return null;
+  if (txt.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(txt);
+      const list = Array.isArray(parsed.expressions) ? parsed.expressions : [];
+      const clean = list
+        .map((item: any, idx: number) => ({
+          id: String(item?.id || `c${idx + 1}`),
+          expr: String(item?.expr || '').trim(),
+          color: String(item?.color || DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length]),
+          label: item?.label ? String(item.label) : undefined,
+        }))
+        .filter((item: PlotCurveConfig) => item.expr.length > 0);
+      if (!clean.length) return null;
+      const xMin = Number.isFinite(Number(parsed.xMin)) ? Number(parsed.xMin) : -10;
+      const xMax = Number.isFinite(Number(parsed.xMax)) ? Number(parsed.xMax) : 10;
+      const yMin = Number.isFinite(Number(parsed.yMin)) ? Number(parsed.yMin) : -6;
+      const yMax = Number.isFinite(Number(parsed.yMax)) ? Number(parsed.yMax) : 10;
+      return {
+        title: parsed.title ? String(parsed.title) : undefined,
+        xMin: Math.min(xMin, xMax - 1),
+        xMax: Math.max(xMax, xMin + 1),
+        yMin: Math.min(yMin, yMax - 1),
+        yMax: Math.max(yMax, yMin + 1),
+        expressions: clean,
+      };
+    } catch {
+      return null;
+    }
+  }
+  // Support shorthand lines like "f(x)=x^2 - 2x; g(x)=sin(x)"
+  const parts = txt
+    .split(/[;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.length) return null;
+  return {
+    xMin: -10,
+    xMax: 10,
+    yMin: -6,
+    yMax: 10,
+    expressions: parts.map((expr, idx) => ({
+      id: `c${idx + 1}`,
+      expr,
+      color: DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length],
+    })),
+  };
+}
+
+/**
+ * Safe recursive-descent math expression evaluator for function plotting (NO eval/Function).
+ */
+export function evaluatePlotterExpression(rawExpr: string, xVal: number): number | null {
+  let expr = String(rawExpr || '').trim();
+  if (!expr) return null;
+  // Strip optional "y =" or "f(x) =" prefix
+  expr = expr.replace(/^(?:[a-zA-Z]\s*\(\s*x\s*\)|y)\s*=\s*/i, '');
+  if (!expr) return null;
+
+  type Tok =
+    | { k: 'num'; v: number }
+    | { k: 'id'; v: string }
+    | { k: 'op'; v: string }
+    | { k: 'lp' }
+    | { k: 'rp' };
+
+  const rawTokens: Tok[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if ((ch >= '0' && ch <= '9') || ch === '.') {
+      let j = i;
+      while (j < expr.length && ((expr[j] >= '0' && expr[j] <= '9') || expr[j] === '.')) j += 1;
+      const n = Number(expr.slice(i, j));
+      if (!Number.isFinite(n)) return null;
+      rawTokens.push({ k: 'num', v: n });
+      i = j;
+      continue;
+    }
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+      let j = i;
+      while (j < expr.length && ((expr[j] >= 'a' && expr[j] <= 'z') || (expr[j] >= 'A' && expr[j] <= 'Z'))) j += 1;
+      rawTokens.push({ k: 'id', v: expr.slice(i, j).toLowerCase() });
+      i = j;
+      continue;
+    }
+    if (ch === 'π') {
+      rawTokens.push({ k: 'id', v: 'pi' });
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      rawTokens.push({ k: 'lp' });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      rawTokens.push({ k: 'rp' });
+      i += 1;
+      continue;
+    }
+    if ('+-*/^'.includes(ch)) {
+      rawTokens.push({ k: 'op', v: ch });
+      i += 1;
+      continue;
+    }
+    return null;
+  }
+
+  const FUNCS = new Set(['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sqrt', 'abs', 'ln', 'log', 'exp', 'floor', 'ceil']);
+  // Insert implicit multiplication tokens (e.g. 2x, 2sin(x), (x+1)(x-1), x(x+1))
+  const tokens: Tok[] = [];
+  for (let idx = 0; idx < rawTokens.length; idx += 1) {
+    const cur = rawTokens[idx];
+    const prev = tokens[tokens.length - 1];
+    if (prev) {
+      const prevValueLike =
+        prev.k === 'num' || prev.k === 'rp' || (prev.k === 'id' && !FUNCS.has(prev.v));
+      const curStartLike = cur.k === 'id' || cur.k === 'lp' || cur.k === 'num';
+      if (prevValueLike && curStartLike) {
+        tokens.push({ k: 'op', v: '*' });
+      }
+    }
+    tokens.push(cur);
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpr(): number {
+    let left = parseTerm();
+    while (peek()?.k === 'op' && (peek() as any).v !== undefined && ((peek() as any).v === '+' || (peek() as any).v === '-')) {
+      const op = (consume() as any).v;
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number {
+    let left = parsePower();
+    while (peek()?.k === 'op' && ((peek() as any).v === '*' || (peek() as any).v === '/')) {
+      const op = (consume() as any).v;
+      const right = parsePower();
+      left = op === '*' ? left * right : right === 0 ? NaN : left / right;
+    }
+    return left;
+  }
+
+  function parsePower(): number {
+    const base = parseUnary();
+    if (peek()?.k === 'op' && (peek() as any).v === '^') {
+      consume();
+      const exp = parsePower();
+      return Math.pow(base, exp);
+    }
+    return base;
+  }
+
+  function parseUnary(): number {
+    if (peek()?.k === 'op' && (peek() as any).v === '-') {
+      consume();
+      return -parseUnary();
+    }
+    if (peek()?.k === 'op' && (peek() as any).v === '+') {
+      consume();
+      return parseUnary();
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): number {
+    const tok = peek();
+    if (!tok) return NaN;
+    if (tok.k === 'num') {
+      consume();
+      return tok.v;
+    }
+    if (tok.k === 'id') {
+      consume();
+      if (tok.v === 'x') return xVal;
+      if (tok.v === 'pi') return Math.PI;
+      if (tok.v === 'e') return Math.E;
+      if (FUNCS.has(tok.v) && peek()?.k === 'lp') {
+        consume();
+        const arg = parseExpr();
+        if (peek()?.k !== 'rp') return NaN;
+        consume();
+        switch (tok.v) {
+          case 'sin': return Math.sin(arg);
+          case 'cos': return Math.cos(arg);
+          case 'tan': return Math.tan(arg);
+          case 'asin': return Math.asin(arg);
+          case 'acos': return Math.acos(arg);
+          case 'atan': return Math.atan(arg);
+          case 'sqrt': return arg < 0 ? NaN : Math.sqrt(arg);
+          case 'abs': return Math.abs(arg);
+          case 'ln': return arg <= 0 ? NaN : Math.log(arg);
+          case 'log': return arg <= 0 ? NaN : Math.log10(arg);
+          case 'exp': return Math.exp(arg);
+          case 'floor': return Math.floor(arg);
+          case 'ceil': return Math.ceil(arg);
+        }
+      }
+      return NaN;
+    }
+    if (tok.k === 'lp') {
+      consume();
+      const val = parseExpr();
+      if (peek()?.k !== 'rp') return NaN;
+      consume();
+      return val;
+    }
+    return NaN;
+  }
+
+  try {
+    const result = parseExpr();
+    if (pos !== tokens.length || !Number.isFinite(result)) return null;
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+export interface PaperRigorRadar {
+  estimatedMinutes: number;
+  higherOrderPercent: number;
+  recallPercent: number;
+  wordCount: number;
+  commandTerms: string[];
+  summaryPill: string;
+}
+
+const HIGHER_ORDER_RE = /\b(analyse|analyze|evaluate|prove|show that|deduce|justify|compare|contrast|synthesize|to what extent|derive|discuss)\b/i;
+
+export function computePaperRigorRadar(
+  questions: Array<Record<string, any>>,
+  instructions = '',
+): PaperRigorRadar {
+  const list = Array.isArray(questions) ? questions : [];
+  const allText = [instructions, ...list.map((q) => `${q.prompt || ''} ${q.source || ''}`)].join(' ').trim();
+  const wordCount = allText ? allText.split(/\s+/).length : 0;
+
+  let solveMinutes = wordCount / 180;
+  let higherMarks = 0;
+  let totalGradableMarks = 0;
+  const termSet = new Set<string>();
+
+  for (const q of list) {
+    if (!isGradableQuestion(q)) continue;
+    const marks = Math.max(0.5, Number(q.marks || 1));
+    totalGradableMarks += marks;
+    const qt = String(q.question_type || 'long');
+    const factor =
+      qt === 'long' || qt === 'calculation_sci' || qt === 'geogebra_graph'
+        ? 1.5
+        : qt === 'short' || qt === 'multimedia_response'
+          ? 1.25
+          : 0.75;
+    solveMinutes += marks * factor;
+
+    const match = String(q.prompt || '').match(HIGHER_ORDER_RE);
+    const bloom = String(q.bloom_level || '').toLowerCase();
+    const isHigher =
+      Boolean(match) ||
+      Boolean(q.proof_mode) ||
+      qt === 'long' ||
+      qt === 'geogebra_graph' ||
+      qt === 'calculation_sci' ||
+      /analys|evaluat|creat|synthes/i.test(bloom);
+    if (match?.[1]) termSet.add(match[1].toLowerCase());
+    if (isHigher) higherMarks += marks;
+  }
+
+  const estimatedMinutes = Math.max(2, Math.round(solveMinutes));
+  const higherOrderPercent = totalGradableMarks > 0 ? Math.round((higherMarks / totalGradableMarks) * 100) : 0;
+  const recallPercent = Math.max(0, 100 - higherOrderPercent);
+  const summaryPill = `~${estimatedMinutes} mins · ${higherOrderPercent}% Higher-Order`;
+
+  return {
+    estimatedMinutes,
+    higherOrderPercent,
+    recallPercent,
+    wordCount,
+    commandTerms: Array.from(termSet).slice(0, 6),
+    summaryPill,
+  };
+}
+
+export type WorkspaceErrorKind = 'network_timeout' | 'schema_validation' | 'auth' | 'conflict' | 'server';
+
+export function classifyWorkspaceError(error: unknown): {
+  kind: WorkspaceErrorKind;
+  retryable: boolean;
+  userMessage: string;
+  technicalHint: string;
+} {
+  const errObj: any = error || {};
+  const status = Number(errObj?.status || errObj?.responseStatus || 0);
+  const rawMessage = String(errObj?.message || error || 'Request failed.').trim();
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    status === 408 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    errObj?.name === 'AbortError' ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('connection') ||
+    lower.includes('econnreset')
+  ) {
+    return {
+      kind: 'network_timeout',
+      retryable: true,
+      userMessage: 'Connection timed out while saving to the cloud database. Your changes are still here—retry saving.',
+      technicalHint: rawMessage,
+    };
+  }
+
+  if (status === 401 || status === 403 || lower.includes('sign in') || lower.includes('unauthorized') || lower.includes('session expired')) {
+    return {
+      kind: 'auth',
+      retryable: false,
+      userMessage: 'Your session expired or lacks permission. Refresh or sign in again before saving.',
+      technicalHint: rawMessage,
+    };
+  }
+
+  if (status === 409 || lower.includes('unique') || lower.includes('already taken') || lower.includes('duplicate')) {
+    return {
+      kind: 'conflict',
+      retryable: false,
+      userMessage: rawMessage || 'This record conflicts with an existing code or identifier.',
+      technicalHint: rawMessage,
+    };
+  }
+
+  if (
+    status === 400 ||
+    status === 422 ||
+    lower.includes('uuid') ||
+    lower.includes('column') ||
+    lower.includes('validation') ||
+    lower.includes('invalid input syntax') ||
+    lower.includes('foreign key') ||
+    lower.includes('violates')
+  ) {
+    return {
+      kind: 'schema_validation',
+      retryable: false,
+      userMessage: `Could not validate one of the fields while saving (${rawMessage}). Check invalid titles, marks, or linked criteria.`,
+      technicalHint: rawMessage,
+    };
+  }
+
+  return {
+    kind: 'server',
+    retryable: status >= 500 || status === 0,
+    userMessage: rawMessage || 'Database operation failed. Please retry in a moment.',
+    technicalHint: rawMessage,
+  };
+}
+
+export interface QuestionHeatStat {
+  questionId: string;
+  label: string;
+  gradedCount: number;
+  avgPercent: number | null;
+  status: 'mastered' | 'mixed' | 'struggle' | 'ungraded';
+  badgeLabel: string;
+}
+
+export function computeQuestionHeatStats(
+  questions: Array<Record<string, any>>,
+  attempts: Array<Record<string, any>>,
+  responses: Array<Record<string, any>>,
+): Map<string, QuestionHeatStat> {
+  const map = new Map<string, QuestionHeatStat>();
+  const activeAttemptIds = new Set((attempts || []).filter((a) => a.status !== 'joined').map((a) => a.id));
+
+  for (const q of questions || []) {
+    if (!q?.id || !isGradableQuestion(q)) continue;
+    const maxMarks = Math.max(0.1, Number(q.marks || 1));
+    const qResps = (responses || []).filter(
+      (r) =>
+        r.question_id === q.id &&
+        activeAttemptIds.has(r.attempt_id) &&
+        r.marks_awarded != null &&
+        Number.isFinite(Number(r.marks_awarded)),
+    );
+    if (!qResps.length) {
+      map.set(q.id, {
+        questionId: q.id,
+        label: String(q.label || ''),
+        gradedCount: 0,
+        avgPercent: null,
+        status: 'ungraded',
+        badgeLabel: 'No grades yet',
+      });
+      continue;
+    }
+    const avg = qResps.reduce((s, r) => s + Number(r.marks_awarded || 0), 0) / qResps.length;
+    const avgPercent = Math.max(0, Math.min(100, Math.round((avg / maxMarks) * 100)));
+    const status: QuestionHeatStat['status'] =
+      avgPercent >= 75 ? 'mastered' : avgPercent >= 45 ? 'mixed' : 'struggle';
+    map.set(q.id, {
+      questionId: q.id,
+      label: String(q.label || ''),
+      gradedCount: qResps.length,
+      avgPercent,
+      status,
+      badgeLabel: `${avgPercent}% avg (${qResps.length})`,
+    });
+  }
+  return map;
+}
+
+
 
 

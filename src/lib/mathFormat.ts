@@ -144,5 +144,98 @@ export const MATH_SNIPPETS: MathSnippetItem[] = [
   { id: 'neq', label: '≠', symbol: '≠', latex: '$\\neq$', title: 'Not equal' },
   { id: 'arrow', label: 'Arrow', symbol: '→', latex: '$\\rightarrow$', title: 'Reaction / Implies arrow' },
   { id: 'vec', label: 'Vector', symbol: 'v⃗', latex: '$\\vec{v}$', title: 'Vector' },
+  { id: 'forall', label: 'For all', symbol: '∀', latex: '$\\forall$', title: 'For all' },
+  { id: 'exists', label: 'Exists', symbol: '∃', latex: '$\\exists$', title: 'There exists' },
+  { id: 'implies', label: 'Implies', symbol: '⇒', latex: '$\\implies$', title: 'Implies' },
+  { id: 'iff', label: 'Iff', symbol: '⇔', latex: '$\\iff$', title: 'If and only if' },
+  { id: 'in', label: 'In set', symbol: '∈', latex: '$\\in$', title: 'Element of' },
   { id: 'block', label: 'Display Block', symbol: '$$…$$', latex: '$$\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$', title: 'Centered display equation' },
 ];
+
+export const SPECIAL_CHAR_GROUPS: Array<{
+  title: string;
+  items: Array<{ symbol: string; latex: string; label: string }>;
+}> = [
+  {
+    title: 'Logic & Proof',
+    items: [
+      { symbol: '∀', latex: '$\\forall$', label: 'For all' },
+      { symbol: '∃', latex: '$\\exists$', label: 'There exists' },
+      { symbol: '⇒', latex: '$\\implies$', label: 'Implies' },
+      { symbol: '⇔', latex: '$\\iff$', label: 'If and only if' },
+      { symbol: '¬', latex: '$\\neg$', label: 'Logical NOT' },
+      { symbol: '∧', latex: '$\\land$', label: 'Logical AND' },
+      { symbol: '∨', latex: '$\\lor$', label: 'Logical OR' },
+      { symbol: '∴', latex: '$\\therefore$', label: 'Therefore' },
+      { symbol: '∎', latex: '$\\blacksquare$', label: 'Q.E.D.' },
+    ],
+  },
+  {
+    title: 'Sets & Calculus',
+    items: [
+      { symbol: '∈', latex: '$\\in$', label: 'Element of' },
+      { symbol: '∉', latex: '$\\notin$', label: 'Not element of' },
+      { symbol: '⊂', latex: '$\\subset$', label: 'Subset' },
+      { symbol: '∪', latex: '$\\cup$', label: 'Union' },
+      { symbol: '∩', latex: '$\\cap$', label: 'Intersection' },
+      { symbol: 'ℝ', latex: '$\\mathbb{R}$', label: 'Real numbers' },
+      { symbol: 'ℕ', latex: '$\\mathbb{N}$', label: 'Natural numbers' },
+      { symbol: '∞', latex: '$\\infty$', label: 'Infinity' },
+      { symbol: '∂', latex: '$\\partial$', label: 'Partial derivative' },
+    ],
+  },
+  {
+    title: 'Greek & Science',
+    items: [
+      { symbol: 'α', latex: '$\\alpha$', label: 'Alpha' },
+      { symbol: 'β', latex: '$\\beta$', label: 'Beta' },
+      { symbol: 'γ', latex: '$\\gamma$', label: 'Gamma' },
+      { symbol: 'λ', latex: '$\\lambda$', label: 'Lambda' },
+      { symbol: 'μ', latex: '$\\mu$', label: 'Mu / Micro' },
+      { symbol: 'σ', latex: '$\\sigma$', label: 'Sigma' },
+      { symbol: 'Ω', latex: '$\\Omega$', label: 'Ohm' },
+      { symbol: '°C', latex: '$^\\circ\\text{C}$', label: 'Degrees Celsius' },
+      { symbol: '⇌', latex: '$\\rightleftharpoons$', label: 'Equilibrium' },
+    ],
+  },
+];
+
+export const MARKDOWN_TABLE_TEMPLATES: Array<{
+  id: string;
+  label: string;
+  markdown: string;
+}> = [
+  {
+    id: 'data',
+    label: 'Data / Math Table',
+    markdown:
+      '\n| $x$ | $f(x) = x^2 + 1$ | Rate of change |\n|---|---|---|\n| $-1$ | $2$ | Decreasing |\n| $0$ | $1$ | Turning point |\n| $2$ | $5$ | Increasing |\n',
+  },
+  {
+    id: 'compare',
+    label: 'Comparison Table',
+    markdown:
+      '\n| Criterion | Concept A | Concept B |\n|---|---|---|\n| Mechanism | Point 1 | Point 1 |\n| Evidence | Source quote | Source quote |\n',
+  },
+  {
+    id: 'rubric',
+    label: 'Step Markscheme Table',
+    markdown:
+      '\n| Step / Value Point | Formula / Evidence | Marks |\n|---|---|---|\n| State rule | $$E = mc^2$$ | 1 |\n| Substitute & unit | Accurate working with S.I. unit | 2 |\n',
+  },
+];
+
+export const PROOF_JUSTIFICATIONS = [
+  'Given',
+  'Definition',
+  'Algebraic simplification',
+  'Substitution',
+  'Chain / Product rule',
+  'Triangle / Inequality property',
+  'Base case (n = 1)',
+  'Inductive hypothesis',
+  'Inductive step',
+  'Contradiction reached',
+  'Therefore (Q.E.D.)',
+] as const;
+

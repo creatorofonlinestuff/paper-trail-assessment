@@ -9,9 +9,11 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Gamepad2,
   Globe,
   Headphones,
   Image,
+  Languages,
   MapPin,
   MessageCircle,
   Mic,
@@ -24,13 +26,17 @@ import {
   Trash2,
   Upload,
   User,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { WorkspaceClient } from '../lib/cloudClient';
 import { generateStudyDiagram, invokeLearningAI, searchStatsAndArguments, WebSourceLink } from '../lib/geminiClient';
 import { cleanSearchSnippet, computeAdaptiveDebateState } from '../lib/paperUtils';
 import { extractStudyFileText, localCardsKey, messageOf, readLocalJson, writeLocalJson } from '../lib/storageUtils';
 import { FieldworkMap } from './FieldworkMap';
+import { LiveTranslatorWidget } from './LiveTranslatorWidget';
 import { LiveVoiceCoach } from './LiveVoiceCoach';
+import { MathText } from './MathText';
 import { Button, Empty, Field, Notice, SpeechButton } from './UI';
 
 export function StudyLibrary({
@@ -42,9 +48,13 @@ export function StudyLibrary({
   workspace: WorkspaceClient;
   onQuotaExceeded?: () => void;
 }) {
-  const [section, setSection] = useState<'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice'>('sources');
+  const [section, setSection] = useState<'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena'>('sources');
   const sections: Array<
-    ['sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice', string, React.ComponentType<{ size?: number }>]
+    [
+      'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena',
+      string,
+      React.ComponentType<{ size?: number }>,
+    ]
   > = [
     ['sources', 'Find evidence', Search],
     ['cards', 'Flashcards', BookMarked],
@@ -52,6 +62,8 @@ export function StudyLibrary({
     ['diagrams', 'Concept visuals', Image],
     ['map', 'Fieldwork map', MapPin],
     ['voice', 'Voice coach', Mic],
+    ['translator', 'Live Translator', Languages],
+    ['arena', 'Concept Arena', Gamepad2],
   ];
 
   return (
@@ -61,8 +73,8 @@ export function StudyLibrary({
           <div className="eyebrow">YOUR OWN STUDY DESK</div>
           <h1>Study lab</h1>
           <p>
-            Find sources, practise flashcards, stress-test arguments, synthesize labeled SVG diagrams, explore fieldwork
-            maps, or talk with an oral tutor.
+            Find sources, practise flashcards, spar with an adaptive debater, translate live speech, or play the Concept
+            Challenge Arena.
           </p>
         </div>
         <div className="study-lab-mark">
@@ -102,6 +114,12 @@ export function StudyLibrary({
       </div>
       <div hidden={section !== 'voice'}>
         <LiveVoiceCoach />
+      </div>
+      <div hidden={section !== 'translator'}>
+        <LiveTranslatorWidget />
+      </div>
+      <div hidden={section !== 'arena'}>
+        <ConceptChallengeArena profile={profile} workspace={workspace} />
       </div>
     </div>
   );
@@ -1449,5 +1467,260 @@ function DiagramStudio() {
         )}
       </section>
     </div>
+  );
+}
+
+const STARTER_ARENA_DECK: Array<{ subject: string; prompt: string; answer: string }> = [
+  { subject: 'Calculus', prompt: 'Power rule derivative $\\frac{d}{dx}(x^n)$', answer: '$n\\,x^{n-1}$' },
+  { subject: 'Physics', prompt: 'Kinetic energy formula with mass $m$ and speed $v$', answer: '$E_k = \\frac{1}{2}mv^2$' },
+  { subject: 'Economics', prompt: 'Condition where marginal cost meets marginal revenue', answer: 'Profit-maximizing output ($MC = MR$)' },
+  { subject: 'Chemistry', prompt: 'Ideal gas equation linking pressure, volume, moles, and temp', answer: '$PV = nRT$' },
+  { subject: 'Biology', prompt: 'Cellular organelle converting glucose into ATP', answer: 'Mitochondrion' },
+  { subject: 'Algebra', prompt: 'Quadratic formula solving $ax^2 + bx + c = 0$', answer: '$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$' },
+  { subject: 'Proof & Logic', prompt: 'Statement equivalent to $P \\implies Q$', answer: 'Contrapositive: $\\neg Q \\implies \\neg P$' },
+  { subject: 'Statistics', prompt: 'Standard error of sample mean ($n$ observations)', answer: '$\\sigma / \\sqrt{n}$' },
+];
+
+function ConceptChallengeArena({
+  profile,
+  workspace,
+}: {
+  profile: { id: string };
+  workspace: WorkspaceClient;
+}) {
+  const [phase, setPhase] = useState<'title' | 'playing' | 'over'>('title');
+  const [deck, setDeck] = useState(STARTER_ARENA_DECK);
+  const [roundIdx, setRoundIdx] = useState(0);
+  const [options, setOptions] = useState<string[]>([]);
+  const [score, setScore] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [bestScore, setBestScore] = useState<number>(() =>
+    Number(readLocalJson<number>(`papertrail:arena_best:${profile.id}`) || 0),
+  );
+  const [timeLeft, setTimeLeft] = useState(60);
+  const [muted, setMuted] = useState(false);
+  const [feedbackTile, setFeedbackTile] = useState<{ chosen: string; correct: boolean } | null>(null);
+  const [answeredCount, setAnsweredCount] = useState(0);
+  const [correctCount, setCorrectCount] = useState(0);
+
+  const playChime = useCallback(
+    (good: boolean) => {
+      if (muted) return;
+      try {
+        const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = new Ctx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = good ? 'triangle' : 'sawtooth';
+        osc.frequency.setValueAtTime(good ? 659.25 : 220, ctx.currentTime);
+        if (good) osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.22);
+      } catch {}
+    },
+    [muted],
+  );
+
+  const buildRoundOptions = useCallback(
+    (items: typeof STARTER_ARENA_DECK, idx: number) => {
+      const target = items[idx % items.length];
+      const pool = items
+        .filter((it) => it.answer !== target.answer)
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 3)
+        .map((it) => it.answer);
+      return [target.answer, ...pool].sort(() => Math.random() - 0.5);
+    },
+    [],
+  );
+
+  const startNewGame = async () => {
+    let activeDeck = [...STARTER_ARENA_DECK];
+    try {
+      const userCards = await workspace.listStudyCards();
+      const usable = (userCards || [])
+        .filter((c: any) => c.front && c.back)
+        .slice(0, 12)
+        .map((c: any) => ({
+          subject: c.subject || 'My Deck',
+          prompt: String(c.front),
+          answer: String(c.back),
+        }));
+      if (usable.length >= 4) {
+        activeDeck = [...usable, ...STARTER_ARENA_DECK].slice(0, 12);
+      }
+    } catch {}
+    const shuffled = [...activeDeck].sort(() => Math.random() - 0.5);
+    setDeck(shuffled);
+    setRoundIdx(0);
+    setOptions(buildRoundOptions(shuffled, 0));
+    setScore(0);
+    setStreak(0);
+    setAnsweredCount(0);
+    setCorrectCount(0);
+    setTimeLeft(60);
+    setFeedbackTile(null);
+    setPhase('playing');
+  };
+
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    const timer = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          setPhase('over');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
+
+  useEffect(() => {
+    if (score > bestScore) {
+      setBestScore(score);
+      writeLocalJson(`papertrail:arena_best:${profile.id}`, score);
+    }
+  }, [score, bestScore, profile.id]);
+
+  const currentCard = deck[roundIdx % deck.length];
+
+  const handlePickOption = (choice: string) => {
+    if (phase !== 'playing' || feedbackTile) return;
+    const isCorrect = choice === currentCard.answer;
+    setFeedbackTile({ chosen: choice, correct: isCorrect });
+    setAnsweredCount((c) => c + 1);
+    playChime(isCorrect);
+
+    if (isCorrect) {
+      const nextStreak = streak + 1;
+      setStreak(nextStreak);
+      setCorrectCount((c) => c + 1);
+      setScore((s) => s + 10 * Math.min(4, nextStreak));
+    } else {
+      setStreak(0);
+    }
+
+    setTimeout(() => {
+      const nextIdx = roundIdx + 1;
+      setRoundIdx(nextIdx);
+      setOptions(buildRoundOptions(deck, nextIdx));
+      setFeedbackTile(null);
+    }, 520);
+  };
+
+  return (
+    <section className="section-card concept-arena-card">
+      <div className="section-heading">
+        <div>
+          <div className="eyebrow">60-SECOND ACTIVE RECALL CHALLENGE</div>
+          <h2>Concept Challenge Arena</h2>
+          <p>Match definitions, formulas, and proofs against the clock using your flashcards + STEM deck.</p>
+        </div>
+        <div className="concept-arena-hud">
+          <span className="hud-pill">Best: {bestScore} pts</span>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => setMuted((m) => !m)}
+            aria-label={muted ? 'Unmute game chimes' : 'Mute game chimes'}
+          >
+            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
+        </div>
+      </div>
+
+      {phase === 'title' && (
+        <div className="concept-arena-title-screen">
+          <Award size={38} />
+          <h3>Ready for a 60-Second Sprint?</h3>
+          <p>
+            Consecutive matches build up to a <strong>4× streak multiplier</strong>. Uses your personal saved flashcards
+            whenever you have 4+ cards, blended with core formulas &amp; proofs.
+          </p>
+          <Button type="button" onClick={startNewGame}>
+            <Gamepad2 size={16} /> Start 60s Challenge
+          </Button>
+        </div>
+      )}
+
+      {phase === 'playing' && currentCard && (
+        <div className="concept-arena-stage">
+          <div className="arena-stats-strip">
+            <div>
+              <small>SCORE</small>
+              <strong>{score}</strong>
+            </div>
+            <div>
+              <small>STREAK</small>
+              <strong>{streak}×</strong>
+            </div>
+            <div className={timeLeft <= 10 ? 'arena-timer-urgent' : ''}>
+              <small>TIME LEFT</small>
+              <strong>{timeLeft}s</strong>
+            </div>
+          </div>
+
+          <div className="arena-prompt-card">
+            <span className="eyebrow">{currentCard.subject}</span>
+            <h3>
+              <MathText text={currentCard.prompt} />
+            </h3>
+            <SpeechButton text={currentCard.prompt} />
+          </div>
+
+          <div className="concept-game-grid" role="group" aria-label="Answer choices">
+            {options.map((opt, idx) => {
+              const isChosen = feedbackTile?.chosen === opt;
+              const isRight = feedbackTile && opt === currentCard.answer;
+              return (
+                <button
+                  key={`${roundIdx}-${idx}`}
+                  type="button"
+                  className={
+                    'concept-tile-btn ' +
+                    (isChosen && feedbackTile?.correct ? 'tile-correct ' : '') +
+                    (isChosen && !feedbackTile?.correct ? 'tile-wrong ' : '') +
+                    (!isChosen && isRight ? 'tile-correct' : '')
+                  }
+                  onClick={() => handlePickOption(opt)}
+                >
+                  <span className="tile-index">{idx + 1}</span>
+                  <span className="tile-copy">
+                    <MathText text={opt} />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {phase === 'over' && (
+        <div className="concept-arena-over-screen">
+          <CheckCircle2 size={36} />
+          <div className="eyebrow">TIME&apos;S UP · ROUND COMPLETE</div>
+          <h3>You scored {score} points!</h3>
+          <p>
+            Accuracy: <strong>{answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0}%</strong> ({correctCount} of{' '}
+            {answeredCount} matched) · Best recorded: <strong>{bestScore} pts</strong>
+          </p>
+          <div className="concept-over-actions">
+            <Button type="button" onClick={startNewGame}>
+              <RotateCcw size={15} /> Play Again
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => setPhase('title')}>
+              Back to Title
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

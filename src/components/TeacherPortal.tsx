@@ -28,8 +28,10 @@ import {
   BUILT_IN_GRADING_PRESETS,
   CURRICULUM_BOARDS,
   CurriculumBoard,
+  IB_PROGRAMMES,
   answerText,
   cleanSingleQuestionFeedback,
+  computeHierarchicalQuestionLabels,
   isGradableQuestion,
 } from '../lib/paperUtils';
 import { messageOf } from '../lib/storageUtils';
@@ -1848,6 +1850,7 @@ function QuickPaperModal({
   const [topic, setTopic] = useState('Photosynthesis & Cellular Respiration');
   const [subjectName, setSubjectName] = useState(subjects[0]?.name || 'Biology');
   const [board, setBoard] = useState<CurriculumBoard>('IB');
+  const [programme, setProgramme] = useState<string>('MYP 4–5');
   const [stakes, setStakes] = useState('SA');
   const [difficulty, setDifficulty] = useState('rigorous');
   const [questionCount, setQuestionCount] = useState(8);
@@ -1856,10 +1859,18 @@ function QuickPaperModal({
 
   if (!open) return null;
 
+  const defaultProgrammeForBoard = (nextBoard: CurriculumBoard) => {
+    if (nextBoard === 'Cambridge') return 'Cambridge IGCSE / O-Level';
+    if (nextBoard === 'CBSE') return 'CBSE Class 10 Board';
+    if (nextBoard === 'Universal') return 'Universal';
+    return 'MYP 4–5';
+  };
+
   const applyPreset = (preset: {
     topic: string;
     subjectName: string;
     board: CurriculumBoard;
+    programme: string;
     stakes: string;
     difficulty: string;
     count: number;
@@ -1867,6 +1878,7 @@ function QuickPaperModal({
     setTopic(preset.topic);
     setSubjectName(preset.subjectName);
     setBoard(preset.board);
+    setProgramme(preset.programme);
     setStakes(preset.stakes);
     setDifficulty(preset.difficulty);
     setQuestionCount(preset.count);
@@ -1881,24 +1893,31 @@ function QuickPaperModal({
     setBusy(true);
     setErrorNotice('');
     try {
+      const cleanSubj = subjectName.trim();
       let subjectId = subjects.find(
-        (s) => s.name.toLowerCase() === subjectName.trim().toLowerCase(),
+        (s) => s.name.toLowerCase() === cleanSubj.toLowerCase(),
       )?.id;
 
-      if (!subjectId && subjectName.trim()) {
+      if (!subjectId && cleanSubj) {
         try {
-          const createdSubj = await workspace.createSubject(subjectName.trim());
+          const createdSubj = await workspace.createSubject(cleanSubj);
           subjectId = (createdSubj as any)?.subject?.id || (createdSubj as any)?.id;
         } catch {
-          // Subject may already exist
+          try {
+            const refreshed = await workspace.listSubjectsAndCriteria();
+            subjectId = (refreshed?.subjects || []).find(
+              (s: any) => String(s.name || '').toLowerCase() === cleanSubj.toLowerCase(),
+            )?.id;
+          } catch {}
         }
       }
 
       const aiRes = await invokeLearningAI(workspace.rawSb, {
         task: 'paper',
         topic: topic.trim(),
-        subject: subjectName.trim(),
+        subject: cleanSubj,
         board,
+        ib_programme: programme,
         exam_stakes: stakes,
         difficulty,
         count: questionCount,
@@ -1906,14 +1925,18 @@ function QuickPaperModal({
       });
 
       const paperData = aiRes?.paper || aiRes;
-      const questionsData = aiRes?.questions || paperData?.questions || [];
+      const rawQuestions = aiRes?.questions || paperData?.questions || [];
 
-      if (!questionsData.length) {
+      if (!rawQuestions.length) {
         throw new Error('AI could not generate questions. Try a different topic or board.');
       }
 
-      const title = paperData.title || `${subjectName}: ${topic}`;
-      const duration = Number(paperData.duration_minutes) || Math.max(20, questionCount * 8);
+      const questionsData = computeHierarchicalQuestionLabels(rawQuestions, {
+        preserveCustomNonNumeric: true,
+      });
+
+      const title = paperData.title || `${cleanSubj || board}: ${topic}`;
+      const duration = Number(paperData.duration_minutes) || Math.max(15, questionCount * 6);
 
       const saved = await workspace.saveAssessment({
         practiceOnly: false,
@@ -1921,15 +1944,12 @@ function QuickPaperModal({
         form: {
           title,
           topic: topic.trim(),
-          subject_id: subjectId,
+          subject_id: subjectId || undefined,
+          subject_label: cleanSubj || undefined,
           duration_minutes: duration,
           exam_stakes: stakes,
-          ib_programme:
-            board === 'Cambridge'
-              ? 'Cambridge IGCSE'
-              : board === 'CBSE'
-                ? 'CBSE Class 10/12'
-                : 'IB MYP/DP',
+          ib_programme: programme,
+          instructions: paperData.instructions || '',
           status: 'open',
           results_published: false,
         },
@@ -1937,7 +1957,7 @@ function QuickPaperModal({
       });
 
       onNotice(
-        `Generated ${board} assessment "${title}" with ${questionsData.length} questions! Share code: ${saved.paper?.code || 'ready'}.`,
+        `Generated ${programme} assessment "${title}" with ${questionsData.length} items! Share code: ${saved.paper?.code || 'ready'}.`,
         'success',
       );
       onCreated(saved.paper);
@@ -1953,7 +1973,7 @@ function QuickPaperModal({
     <div className="dialog-scrim" onClick={onClose} role="dialog" aria-modal="true">
       <div
         className="dialog-card quick-paper-modal"
-        style={{ maxWidth: '640px', width: '90%' }}
+        style={{ maxWidth: '680px', width: '92%' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="dialog-heading">
@@ -1961,7 +1981,7 @@ function QuickPaperModal({
             <div className="eyebrow">1-CLICK GUIDED TEST MAKER · BEAT THE BLANK PAGE</div>
             <h2>Generate complete paper from scratch</h2>
             <p>
-              AI writes curriculum-aligned questions, section dividers, stimulus blocks, and uncompromising step markschemes in seconds.
+              AI writes level-calibrated questions, section TBAs, hierarchical numbering (1.1, 1.2), and step markschemes in seconds.
             </p>
           </div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
@@ -1976,10 +1996,21 @@ function QuickPaperModal({
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
             {[
               {
+                label: 'Kindergarten / PYP Inquiry',
+                topic: 'Seasons, Weather & Living Things',
+                subjectName: 'Primary Inquiry',
+                board: 'IB' as CurriculumBoard,
+                programme: 'IB PYP',
+                stakes: 'Practice',
+                difficulty: 'balanced',
+                count: 6,
+              },
+              {
                 label: 'Olympiad/Toughest IB Physics HL',
                 topic: 'Wave Phenomena, Doppler Effect & Gravitational Fields',
                 subjectName: 'Physics',
                 board: 'IB' as CurriculumBoard,
+                programme: 'IB DP HL',
                 stakes: 'Final Exam',
                 difficulty: 'toughest',
                 count: 8,
@@ -1989,6 +2020,7 @@ function QuickPaperModal({
                 topic: 'Enzymes, Diffusion & Gas Exchange Mechanisms',
                 subjectName: 'Biology',
                 board: 'Cambridge' as CurriculumBoard,
+                programme: 'Cambridge IGCSE / O-Level',
                 stakes: 'SA',
                 difficulty: 'rigorous',
                 count: 8,
@@ -1998,6 +2030,7 @@ function QuickPaperModal({
                 topic: 'Quadratic Equations & Arithmetic Progressions',
                 subjectName: 'Mathematics',
                 board: 'CBSE' as CurriculumBoard,
+                programme: 'CBSE Class 10 Board',
                 stakes: 'SA',
                 difficulty: 'rigorous',
                 count: 10,
@@ -2007,6 +2040,7 @@ function QuickPaperModal({
                 topic: 'Negative Externalities, Carbon Tax & Deadweight Loss',
                 subjectName: 'Economics',
                 board: 'IB' as CurriculumBoard,
+                programme: 'MYP 4–5',
                 stakes: 'FA',
                 difficulty: 'rigorous',
                 count: 6,
@@ -2045,7 +2079,7 @@ function QuickPaperModal({
             />
           </Field>
 
-          <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
+          <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
             <Field label="Subject">
               <input
                 value={subjectName}
@@ -2057,11 +2091,29 @@ function QuickPaperModal({
             </Field>
 
             <Field label="Curriculum Board">
-              <select value={board} onChange={(e) => setBoard(e.target.value as any)} disabled={busy}>
-                <option value="IB">International Baccalaureate (IB MYP/DP)</option>
-                <option value="Cambridge">Cambridge (CAIE IGCSE / A-Level)</option>
-                <option value="CBSE">CBSE (Class 10/12 Board Standards)</option>
-                <option value="Universal">Universal / Standard</option>
+              <select
+                value={board}
+                onChange={(e) => {
+                  const next = e.target.value as CurriculumBoard;
+                  setBoard(next);
+                  setProgramme(defaultProgrammeForBoard(next));
+                }}
+                disabled={busy}
+              >
+                <option value="IB">IB (PYP / MYP / DP)</option>
+                <option value="Cambridge">Cambridge (IGCSE / A-Level)</option>
+                <option value="CBSE">CBSE (Class 10 / 12)</option>
+                <option value="Universal">Universal / Early Years</option>
+              </select>
+            </Field>
+
+            <Field label="Grade / Programme Level">
+              <select value={programme} onChange={(e) => setProgramme(e.target.value)} disabled={busy}>
+                {IB_PROGRAMMES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
               </select>
             </Field>
           </div>
@@ -2069,6 +2121,7 @@ function QuickPaperModal({
           <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
             <Field label="Stakes">
               <select value={stakes} onChange={(e) => setStakes(e.target.value)} disabled={busy}>
+                <option value="Practice">Practice</option>
                 <option value="FA">Formative (FA)</option>
                 <option value="SA">Summative (SA)</option>
                 <option value="Final Exam">Final Exam</option>
@@ -2078,7 +2131,7 @@ function QuickPaperModal({
 
             <Field label="Target Rigor">
               <select value={difficulty} onChange={(e) => setDifficulty(e.target.value)} disabled={busy}>
-                <option value="balanced">Balanced Standard</option>
+                <option value="balanced">Balanced / Age-Appropriate</option>
                 <option value="rigorous">Rigorous Upper-Band</option>
                 <option value="toughest">Toughest / Olympiad Level</option>
               </select>
@@ -2091,6 +2144,7 @@ function QuickPaperModal({
                 disabled={busy}
               >
                 <option value={4}>4 Questions (Quick quiz)</option>
+                <option value={6}>6 Questions (Short paper)</option>
                 <option value={8}>8 Questions (Standard paper)</option>
                 <option value={12}>12 Questions (Full exam)</option>
                 <option value={16}>16 Questions (Extended exam)</option>

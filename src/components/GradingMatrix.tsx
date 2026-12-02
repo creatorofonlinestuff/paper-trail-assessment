@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
   ClipboardList,
   Clock3,
+  Coins,
   Download,
   Eye,
   EyeOff,
   FileJson,
   Lock,
   MessageSquare,
+  Send,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -25,7 +30,11 @@ import {
   buildResponsesCsv,
   cleanSingleQuestionFeedback,
   computeAttemptLifecycleState,
+  computeConfidenceBettingOutcome,
   computeWeightedPaperScore,
+  gradeObjectiveResponse,
+  normalizeQuestionTelemetry,
+  resolveDefaultGradingPresetId,
   MatrixCell,
   MatrixRow,
 } from '../lib/paperUtils';
@@ -52,6 +61,7 @@ export function GradingMatrix({
   hideRowControls = false,
   schoolProfile = '',
   onSaveAttemptGrades,
+  onPublishPeerAttempt,
   onOpenFullPaper,
   onReload,
   onNotice,
@@ -76,6 +86,7 @@ export function GradingMatrix({
       feedback: string;
     }>,
   ) => Promise<any>;
+  onPublishPeerAttempt?: (attemptId: string, publish: boolean) => Promise<any>;
   onOpenFullPaper?: (attempt: any) => void;
   onReload: () => Promise<void>;
   onNotice: (text: string, tone?: 'info' | 'success' | 'error') => void;
@@ -87,22 +98,33 @@ export function GradingMatrix({
   const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [aiBusy, setAiBusy] = useState(false);
   const [wholePaperBusyId, setWholePaperBusyId] = useState('');
+  const [peerPublishBusyId, setPeerPublishBusyId] = useState('');
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number; studentName: string } | null>(null);
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
   const [aiSuggestion, setAiSuggestion] = useState<any>(null);
   const [localError, setLocalError] = useState('');
 
-  // Saved Grading Prompts Library, Board & Strictness Mode
+  // Embedded Multi-Board & Level Strictness Examiner (works automatically with zero forced save-to-library)
   const [savedPrompts, setSavedPrompts] = useState<SavedGradingPrompt[]>([]);
-  const [selectedPromptId, setSelectedPromptId] = useState('');
-  const [customPromptText, setCustomPromptText] = useState('');
-  const [curriculumBoard, setCurriculumBoard] = useState<CurriculumBoard>(() => {
+  const initialBoard: CurriculumBoard = (() => {
     const prog = String(assessment?.ib_programme || '');
-    if (/cambridge|igcse|a-level/i.test(prog)) return 'Cambridge';
-    if (/cbse/i.test(prog)) return 'CBSE';
+    if (/cambridge|igcse|a-level|o-level/i.test(prog)) return 'Cambridge';
+    if (/cbse|ncert/i.test(prog)) return 'CBSE';
     return 'IB';
-  });
-  const [strictness, setStrictness] = useState<'ultra_strict' | 'brutal_ib' | 'balanced'>('ultra_strict');
+  })();
+  const initialPresetId = resolveDefaultGradingPresetId(
+    assessment?.ib_programme || '',
+    assessment?.subject_name || assessment?.subject_label || assessment?.title || '',
+    initialBoard,
+  );
+  const initialPreset = BUILT_IN_GRADING_PRESETS.find((p) => p.id === initialPresetId) || BUILT_IN_GRADING_PRESETS[0];
+
+  const [selectedPromptId, setSelectedPromptId] = useState(initialPreset.id);
+  const [customPromptText, setCustomPromptText] = useState(initialPreset.prompt_text);
+  const [curriculumBoard, setCurriculumBoard] = useState<CurriculumBoard>(initialBoard);
+  const [strictness, setStrictness] = useState<'ultra_strict' | 'brutal_ib' | 'balanced'>(
+    initialPreset.strictness || 'ultra_strict',
+  );
   const [savePromptTitle, setSavePromptTitle] = useState('');
   const [showSavePromptBox, setShowSavePromptBox] = useState(false);
   const [promptBusy, setPromptBusy] = useState(false);
@@ -110,6 +132,7 @@ export function GradingMatrix({
   const latestDraftsRef = useRef<Record<string, CellDraft>>({});
   const pendingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const inflightCountRef = useRef(0);
+  const bulkCancelRef = useRef(false);
 
   useEffect(() => {
     latestDraftsRef.current = draftMap;
@@ -138,10 +161,27 @@ export function GradingMatrix({
     setLocalError('');
     Object.values(pendingTimersRef.current).forEach((timer) => clearTimeout(timer));
     pendingTimersRef.current = {};
-  }, [assessment?.id]);
+
+    const nextBoard: CurriculumBoard = /cambridge|igcse|a-level|o-level/i.test(String(assessment?.ib_programme || ''))
+      ? 'Cambridge'
+      : /cbse|ncert/i.test(String(assessment?.ib_programme || ''))
+        ? 'CBSE'
+        : 'IB';
+    const nextPresetId = resolveDefaultGradingPresetId(
+      assessment?.ib_programme || '',
+      assessment?.subject_name || assessment?.subject_label || assessment?.title || '',
+      nextBoard,
+    );
+    const nextPreset = BUILT_IN_GRADING_PRESETS.find((p) => p.id === nextPresetId) || BUILT_IN_GRADING_PRESETS[0];
+    setCurriculumBoard(nextBoard);
+    setSelectedPromptId(nextPreset.id);
+    setCustomPromptText(nextPreset.prompt_text);
+    setStrictness(nextPreset.strictness || 'ultra_strict');
+  }, [assessment?.id, assessment?.ib_programme, assessment?.subject_name, assessment?.subject_label, assessment?.title]);
 
   useEffect(() => {
     return () => {
+      bulkCancelRef.current = true;
       Object.values(pendingTimersRef.current).forEach((timer) => clearTimeout(timer));
     };
   }, []);
@@ -397,6 +437,8 @@ export function GradingMatrix({
     }
   };
 
+  const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
   const gradeWholePaperWithGemini = async (row: MatrixRow, silentReload = false): Promise<boolean> => {
     if (readOnly) return false;
     const assignedQuestions = matrix.questions.filter((q) => {
@@ -408,49 +450,10 @@ export function GradingMatrix({
       return false;
     }
 
-    setWholePaperBusyId(row.attemptId);
+    if (!silentReload) setWholePaperBusyId(row.attemptId);
     setLocalError('');
     setAutoSaveState('saving');
     try {
-      const items = assignedQuestions.map((q) => {
-        const cell = row.cells.find((c) => c.questionId === q.id);
-        const linkedCriteria = (q.criteria || []).map((link: any) => {
-          const match = criteria.find((c) => c.id === link.criterion_id);
-          return {
-            criterion_id: link.criterion_id,
-            name: match?.name || 'Criterion',
-            max_marks: Number(link.max_marks || 0),
-          };
-        });
-        return {
-          question_id: q.id,
-          label: q.label || '',
-          prompt: q.prompt,
-          source: q.source || '',
-          marks: Number(q.marks || 0),
-          answer_key: q.answer_key || '',
-          criteria: linkedCriteria,
-          student_answer: answerText(cell?.answer),
-        };
-      });
-
-      const data = await invokeLearningAI(workspace.rawSb, {
-        task: 'grade_whole_paper',
-        paper_title: assessment?.title || '',
-        student_name: row.studentName,
-        custom_prompt: customPromptText.trim(),
-        strictness,
-        board: curriculumBoard,
-        ib_programme: assessment?.ib_programme || '',
-        school_profile: schoolProfile || assessment?.school_profile || '',
-        items,
-      });
-
-      const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
-      if (!aiGrades.length) {
-        throw new Error('Gemini returned no question grades for this script.');
-      }
-
       const payloadToSave: Array<{
         question_id: string;
         marks_awarded: number;
@@ -458,38 +461,127 @@ export function GradingMatrix({
         feedback: string;
       }> = [];
       const nextDraftPatch: Record<string, CellDraft> = {};
+      const aiItems: any[] = [];
 
+      // Deterministic objective pre-grading first (0 AI latency & instant 100% accuracy for MCQ/numeric/T-F)
       for (const q of assignedQuestions) {
-        const match = aiGrades.find((g: any) => g.question_id === q.id);
-        if (!match) continue;
+        const cell = row.cells.find((c) => c.questionId === q.id);
         const maxQ = Number(q.marks || 0);
         const linked = Array.isArray(q.criteria) ? q.criteria : [];
-        const critMarks: Record<string, number> = {};
-        let awarded = Math.max(0, Math.min(maxQ, Number(match.marks_awarded || 0)));
-
-        if (linked.length && Array.isArray(match.criterion_suggestions) && match.criterion_suggestions.length) {
-          linked.forEach((link: any) => {
-            const cSug = match.criterion_suggestions.find((c: any) => c.criterion_id === link.criterion_id);
-            critMarks[link.criterion_id] = Math.max(
-              0,
-              Math.min(Number(link.max_marks || 0), Number(cSug?.suggested_marks || 0)),
-            );
-          });
-          awarded = Object.values(critMarks).reduce((sum, val) => sum + Number(val || 0), 0);
-        }
-
-        const cleanFeedback = cleanSingleQuestionFeedback(String(match.feedback || ''));
-        payloadToSave.push({
-          question_id: q.id,
-          marks_awarded: awarded,
-          criterion_marks: critMarks,
-          feedback: cleanFeedback,
+        const objRes = gradeObjectiveResponse({
+          questionType: q.question_type,
+          answerKey: q.answer_key,
+          answer: cell?.answer,
+          maxMarks: maxQ,
         });
-        nextDraftPatch[`${row.attemptId}:${q.id}`] = {
-          marks_awarded: awarded,
-          criterion_marks: critMarks,
-          feedback: cleanFeedback,
-        };
+
+        if (objRes.autoGraded && objRes.marksAwarded !== null) {
+          const critMarks: Record<string, number> = {};
+          if (linked.length === 1) {
+            critMarks[linked[0].criterion_id] = Math.min(Number(linked[0].max_marks || maxQ), objRes.marksAwarded);
+          }
+          const fb = objRes.isCorrect
+            ? `Matched official answer key (${objRes.marksAwarded}/${maxQ}).`
+            : `Incorrect objective response against official key "${q.answer_key}" (0/${maxQ}).`;
+          payloadToSave.push({
+            question_id: q.id,
+            marks_awarded: objRes.marksAwarded,
+            criterion_marks: critMarks,
+            feedback: fb,
+          });
+          nextDraftPatch[`${row.attemptId}:${q.id}`] = {
+            marks_awarded: objRes.marksAwarded,
+            criterion_marks: critMarks,
+            feedback: fb,
+          };
+        } else {
+          const linkedCriteria = linked.map((link: any) => {
+            const match = criteria.find((c) => c.id === link.criterion_id);
+            return {
+              criterion_id: link.criterion_id,
+              name: match?.name || 'Criterion',
+              max_marks: Number(link.max_marks || 0),
+            };
+          });
+          aiItems.push({
+            question_id: q.id,
+            label: q.label || '',
+            prompt: q.prompt,
+            source: q.source || '',
+            marks: maxQ,
+            answer_key: q.answer_key || '',
+            criteria: linkedCriteria,
+            student_answer: answerText(cell?.answer),
+          });
+        }
+      }
+
+      if (aiItems.length > 0) {
+        let data: any = null;
+        let lastErr: any = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            data = await invokeLearningAI(workspace.rawSb, {
+              task: 'grade_whole_paper',
+              paper_title: assessment?.title || '',
+              subject: assessment?.subject_name || assessment?.subject_label || '',
+              student_name: row.studentName,
+              custom_prompt: customPromptText.trim(),
+              strictness,
+              board: curriculumBoard,
+              ib_programme: assessment?.ib_programme || '',
+              school_profile: schoolProfile || assessment?.school_profile || '',
+              items: aiItems,
+            });
+            lastErr = null;
+            break;
+          } catch (err: any) {
+            lastErr = err;
+            const msg = String(err?.message || '').toLowerCase();
+            if (attempt < 2 && (msg.includes('429') || msg.includes('503') || msg.includes('rate') || msg.includes('busy'))) {
+              await sleepMs(1000 * Math.pow(2, attempt));
+              continue;
+            }
+            throw err;
+          }
+        }
+        if (lastErr) throw lastErr;
+
+        const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
+        for (const item of aiItems) {
+          const q = assignedQuestions.find((aq) => aq.id === item.question_id);
+          if (!q) continue;
+          const match = aiGrades.find((g: any) => g.question_id === q.id);
+          if (!match) continue;
+          const maxQ = Number(q.marks || 0);
+          const linked = Array.isArray(q.criteria) ? q.criteria : [];
+          const critMarks: Record<string, number> = {};
+          let awarded = Math.max(0, Math.min(maxQ, Number(match.marks_awarded || 0)));
+
+          if (linked.length && Array.isArray(match.criterion_suggestions) && match.criterion_suggestions.length) {
+            linked.forEach((link: any) => {
+              const cSug = match.criterion_suggestions.find((c: any) => c.criterion_id === link.criterion_id);
+              critMarks[link.criterion_id] = Math.max(
+                0,
+                Math.min(Number(link.max_marks || 0), Number(cSug?.suggested_marks || 0)),
+              );
+            });
+            awarded = Object.values(critMarks).reduce((sum, val) => sum + Number(val || 0), 0);
+          }
+
+          const cleanFeedback = cleanSingleQuestionFeedback(String(match.feedback || ''));
+          payloadToSave.push({
+            question_id: q.id,
+            marks_awarded: awarded,
+            criterion_marks: critMarks,
+            feedback: cleanFeedback,
+          });
+          nextDraftPatch[`${row.attemptId}:${q.id}`] = {
+            marks_awarded: awarded,
+            criterion_marks: critMarks,
+            feedback: cleanFeedback,
+          };
+        }
       }
 
       if (!payloadToSave.length) {
@@ -504,7 +596,7 @@ export function GradingMatrix({
       setAutoSaveState('saved');
       if (!silentReload) {
         onNotice(
-          `Gemini graded ${payloadToSave.length} questions for ${row.studentName} and saved all cells.`,
+          `Marked ${payloadToSave.length} questions for ${row.studentName}${aiItems.length === 0 ? ' (objective fast-path)' : ''} and saved all cells.`,
           'success',
         );
         await onReload();
@@ -517,24 +609,49 @@ export function GradingMatrix({
       if (!silentReload) onNotice(msg, 'error');
       return false;
     } finally {
-      setWholePaperBusyId('');
+      if (!silentReload) setWholePaperBusyId('');
     }
   };
 
   const bulkGradeRows = async (targetRows: MatrixRow[]) => {
     if (readOnly || bulkProgress || wholePaperBusyId || !targetRows.length) return;
+    bulkCancelRef.current = false;
+    const total = targetRows.length;
+    const concurrency = total >= 6 ? 3 : 2;
+    let cursor = 0;
+    let completed = 0;
     let succeeded = 0;
-    for (let i = 0; i < targetRows.length; i += 1) {
-      const row = targetRows[i];
-      setBulkProgress({ current: i + 1, total: targetRows.length, studentName: row.studentName });
-      const ok = await gradeWholePaperWithGemini(row, true);
-      if (ok) succeeded += 1;
-    }
+
+    setBulkProgress({ current: 0, total, studentName: targetRows[0].studentName });
+
+    const worker = async () => {
+      while (!bulkCancelRef.current) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= total) break;
+        const row = targetRows[idx];
+        const ok = await gradeWholePaperWithGemini(row, true);
+        if (ok) succeeded += 1;
+        completed += 1;
+        setBulkProgress({
+          current: completed,
+          total,
+          studentName: row.studentName,
+        });
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()));
+
+    const wasCancelled = bulkCancelRef.current;
+    bulkCancelRef.current = false;
     setBulkProgress(null);
     setSelectedAttemptIds([]);
     await onReload();
     onNotice(
-      `Bulk graded ${succeeded} of ${targetRows.length} student papers and auto-saved every cell.`,
+      wasCancelled
+        ? `Stopped bulk grading early after saving ${succeeded} of ${completed} processed scripts.`
+        : `Bulk graded ${succeeded} of ${total} student scripts and auto-saved every cell.`,
       succeeded > 0 ? 'success' : 'error',
     );
   };
@@ -618,6 +735,25 @@ export function GradingMatrix({
     }
   };
 
+  const handleTogglePeerPublish = async (row: MatrixRow, publish: boolean) => {
+    if (!onPublishPeerAttempt) return;
+    setPeerPublishBusyId(row.attemptId);
+    try {
+      await onPublishPeerAttempt(row.attemptId, publish);
+      onNotice(
+        publish
+          ? `Published peer graded paper for ${row.studentName}.`
+          : `Unpublished peer graded paper for ${row.studentName}.`,
+        'success',
+      );
+      await onReload();
+    } catch (err) {
+      onNotice(messageOf(err), 'error');
+    } finally {
+      setPeerPublishBusyId('');
+    }
+  };
+
   const exportCsv = (onlyAttemptId?: string) => {
     const selectedAttempts = onlyAttemptId
       ? attempts.filter((a) => a.id === onlyAttemptId)
@@ -666,7 +802,9 @@ export function GradingMatrix({
         <div className="grading-prompts-bar">
           <div className="grading-prompts-head">
             <div className="grading-prompts-select-group">
-              <label htmlFor="saved-prompt-select">Examiner preset / prompt</label>
+              <label htmlFor="saved-prompt-select">
+                Embedded Examiner Mode ({assessment?.ib_programme || curriculumBoard})
+              </label>
               <select
                 id="saved-prompt-select"
                 value={selectedPromptId}
@@ -684,8 +822,7 @@ export function GradingMatrix({
                   if (found) setCustomPromptText(found.prompt_text);
                 }}
               >
-                <option value="">Default examiner markscheme</option>
-                <optgroup label="Built-in Board Examiner Modes">
+                <optgroup label="Auto-Calibrated Built-in Examiner Modes">
                   {BUILT_IN_GRADING_PRESETS.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.title}
@@ -693,7 +830,7 @@ export function GradingMatrix({
                   ))}
                 </optgroup>
                 {savedPrompts.length > 0 && (
-                  <optgroup label="Your Saved Prompts">
+                  <optgroup label="Your Saved Overrides">
                     {savedPrompts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.title}
@@ -717,17 +854,31 @@ export function GradingMatrix({
               <select
                 aria-label="Curriculum Board"
                 value={curriculumBoard}
-                onChange={(e) => setCurriculumBoard(e.target.value as CurriculumBoard)}
+                onChange={(e) => {
+                  const nextBoard = e.target.value as CurriculumBoard;
+                  setCurriculumBoard(nextBoard);
+                  const autoId = resolveDefaultGradingPresetId(
+                    assessment?.ib_programme || '',
+                    assessment?.subject_name || assessment?.subject_label || '',
+                    nextBoard,
+                  );
+                  const preset = BUILT_IN_GRADING_PRESETS.find((p) => p.id === autoId);
+                  if (preset) {
+                    setSelectedPromptId(preset.id);
+                    setCustomPromptText(preset.prompt_text);
+                    if (preset.strictness) setStrictness(preset.strictness);
+                  }
+                }}
               >
                 {CURRICULUM_BOARDS.map((b) => (
                   <option key={b} value={b}>
                     {b === 'IB'
-                      ? 'IB (MYP / DP)'
+                      ? 'IB (PYP / MYP / DP)'
                       : b === 'Cambridge'
                         ? 'Cambridge (IGCSE / A-Level)'
                         : b === 'CBSE'
                           ? 'CBSE (Class 10 / 12)'
-                          : 'Universal Exam Board'}
+                          : 'Universal / Early Years'}
                   </option>
                 ))}
               </select>
@@ -738,38 +889,39 @@ export function GradingMatrix({
               >
                 <option value="ultra_strict">100% Zero-Mercy Chief Examiner</option>
                 <option value="brutal_ib">Brutal IB Chief Examiner</option>
-                <option value="balanced">Standard Marker</option>
+                <option value="balanced">Age-Calibrated Standard Marker</option>
               </select>
             </div>
             <div className="grading-prompts-actions">
-              <Button
+              <button
                 type="button"
-                variant="secondary"
+                className="text-button"
+                style={{ fontSize: 12 }}
                 disabled={!customPromptText.trim()}
                 onClick={() => setShowSavePromptBox((open) => !open)}
               >
-                <BookmarkPlus size={14} /> Save prompt
-              </Button>
+                <BookmarkPlus size={13} /> Save override
+              </button>
             </div>
           </div>
           <textarea
             rows={2}
             value={customPromptText}
             onChange={(e) => setCustomPromptText(e.target.value)}
-            placeholder="Optional AI grading instruction applied to whole-paper, bulk & single-question grading (e.g. 'Audit IB command terms strictly; award top band only with explicit counter-arguments and evidence')."
-            aria-label="Custom AI grading prompt"
+            placeholder="Active examiner rubric (automatically pre-loaded for this board and grade level — edit anytime, no saving required)."
+            aria-label="Active AI examiner instructions"
           />
           {showSavePromptBox && (
             <form className="save-prompt-inline" onSubmit={handleSavePrompt}>
               <input
                 value={savePromptTitle}
                 onChange={(e) => setSavePromptTitle(e.target.value)}
-                placeholder="Prompt name (e.g. MYP Criterion B Strict)"
-                aria-label="Prompt name"
+                placeholder="Override name (e.g. DP HL Paper 2 Strict)"
+                aria-label="Prompt override name"
                 required
               />
               <Button type="submit" disabled={promptBusy || !savePromptTitle.trim()}>
-                {promptBusy ? 'Saving…' : 'Save to library'}
+                {promptBusy ? 'Saving…' : 'Save'}
               </Button>
               <Button type="button" variant="quiet" onClick={() => setShowSavePromptBox(false)}>
                 Cancel
@@ -785,7 +937,7 @@ export function GradingMatrix({
             <span className={`matrix-autosave-status ${autoSaveState}`} role="status" aria-live="polite">
               <CheckCircle2 size={14} />
               {bulkProgress
-                ? `Bulk grading ${bulkProgress.current} of ${bulkProgress.total}: ${bulkProgress.studentName}…`
+                ? `Bulk grading ${bulkProgress.current}/${bulkProgress.total} scripts (${bulkProgress.studentName})…`
                 : autoSaveState === 'saving'
                   ? 'Saving cell grades…'
                   : autoSaveState === 'error'
@@ -801,6 +953,17 @@ export function GradingMatrix({
           )}
         </div>
         <div className="matrix-export-actions">
+          {!readOnly && bulkProgress && (
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => {
+                bulkCancelRef.current = true;
+              }}
+            >
+              <Square size={13} /> Stop bulk run
+            </Button>
+          )}
           {!readOnly && (
             <>
               {selectedAttemptIds.length > 0 && (
@@ -821,9 +984,9 @@ export function GradingMatrix({
                   variant="secondary"
                   disabled={Boolean(bulkProgress) || Boolean(wholePaperBusyId)}
                   onClick={() => bulkGradeRows(matrix.rows.filter((r) => r.status === 'submitted'))}
-                  title="Grade all submitted papers sequentially using your active IB prompt & calibration exemplars"
+                  title="Auto-grades objective answers locally and grades written items across concurrent workers"
                 >
-                  <Sparkles size={14} /> Bulk grade all submitted ({matrix.rows.filter((r) => r.status === 'submitted').length})
+                  <Sparkles size={14} /> Bulk grade all ({matrix.rows.filter((r) => r.status === 'submitted').length})
                 </Button>
               )}
             </>
@@ -872,7 +1035,7 @@ export function GradingMatrix({
                   </div>
                 </th>
               ))}
-              {(!hideRowControls || !readOnly) && <th>Controls</th>}
+              {(!hideRowControls || !readOnly || Boolean(onPublishPeerAttempt)) && <th>Controls</th>}
             </tr>
           </thead>
           <tbody>
@@ -880,6 +1043,9 @@ export function GradingMatrix({
               const attemptObj = attempts.find((a) => a.id === row.attemptId);
               const lifecycle = computeAttemptLifecycleState({ status: row.status, ends_at: row.endsAt });
               const rowSelected = selectedAttemptIds.includes(row.attemptId);
+              const rowPeers = (peerReviews || []).filter((p) => p.attempt_id === row.attemptId);
+              const isPeerPublished = rowPeers.some((p) => Boolean(p.is_published));
+              const hasPeerReviews = rowPeers.length > 0;
               return (
                 <tr key={row.attemptId} className={rowSelected ? 'matrix-row-selected' : ''}>
                   {!readOnly && (
@@ -905,6 +1071,19 @@ export function GradingMatrix({
                               : 'In progress'}
                           {row.extraTimeMinutes > 0 ? ` · +${row.extraTimeMinutes}m` : ''}
                         </span>
+                        {(() => {
+                          const att = attempts.find((a) => a.id === row.attemptId);
+                          const fCount = Number(att?.focus_loss_count || 0);
+                          const isLocked = Boolean(att?.proctor_locked);
+                          if (fCount > 0 || isLocked) {
+                            return (
+                              <div className="matrix-focus-alert" title={`${fCount} focus losses / tab switches${isLocked ? ' (Proctor locked)' : ''}`}>
+                                <AlertTriangle size={12} /> {fCount} focus warning{fCount === 1 ? '' : 's'}{isLocked ? ' (Locked)' : ''}
+                              </div>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
                     </div>
                   </td>
@@ -1052,19 +1231,41 @@ export function GradingMatrix({
                       </td>
                     );
                   })}
-                  {(!hideRowControls || !readOnly) && (
+                  {(!hideRowControls || !readOnly || Boolean(onPublishPeerAttempt)) && (
                     <td>
                       <div className="matrix-row-actions">
                         {!readOnly && (
                           <Button
                             type="button"
                             variant="secondary"
-                            disabled={Boolean(wholePaperBusyId)}
+                            disabled={Boolean(wholePaperBusyId) || Boolean(bulkProgress)}
                             onClick={() => gradeWholePaperWithGemini(row)}
                             title="Use Gemini to grade all questions for this student automatically"
                           >
                             <Sparkles size={13} />
                             {wholePaperBusyId === row.attemptId ? 'Grading…' : 'Gemini grade paper'}
+                          </Button>
+                        )}
+                        {!readOnly && onPublishPeerAttempt && row.status === 'submitted' && (
+                          <Button
+                            type="button"
+                            variant={isPeerPublished ? 'quiet' : 'primary'}
+                            disabled={peerPublishBusyId === row.attemptId || !hasPeerReviews}
+                            onClick={() => handleTogglePeerPublish(row, !isPeerPublished)}
+                            title={
+                              !hasPeerReviews
+                                ? 'Grade at least one question cell first before publishing peer paper'
+                                : isPeerPublished
+                                  ? 'Published to reviewed student — click to unpublish'
+                                  : 'Publish this peer-graded paper so the reviewed student sees marks & feedback'
+                            }
+                          >
+                            {isPeerPublished ? <CheckCircle2 size={13} /> : <Send size={13} />}
+                            {peerPublishBusyId === row.attemptId
+                              ? 'Updating…'
+                              : isPeerPublished
+                                ? 'Peer Published'
+                                : 'Publish Peer Paper'}
                           </Button>
                         )}
                         {!hideRowControls && row.status === 'in_progress' && (
@@ -1166,6 +1367,34 @@ export function GradingMatrix({
           <div className="student-answer">
             <span>STUDENT RESPONSE</span>
             <MathText as="p" text={answerText(activeCell.answer)} />
+            {(() => {
+              const rawResp = responses.find(
+                (r) => r.attempt_id === activeRow.attemptId && r.question_id === activeQuestion.id,
+              );
+              const bet = computeConfidenceBettingOutcome({
+                wager: rawResp?.confidence_wager,
+                marksAwarded: activeCell.marksAwarded,
+                maxMarks: activeQuestion.marks,
+              });
+              const tel = normalizeQuestionTelemetry(rawResp?.telemetry);
+              const hasTel = tel.hoverMs > 0 || tel.focusMs > 0 || tel.backspaces > 0;
+              if (bet.outcome === 'none' && !hasTel) return null;
+              return (
+                <div className="inspector-telemetry-row">
+                  {bet.outcome !== 'none' && (
+                    <span className={`inspector-bet-pill ${bet.outcome}`}>
+                      <Coins size={13} /> Confidence Bet: {bet.wager} pts · {bet.badgeText}
+                    </span>
+                  )}
+                  {hasTel && (
+                    <span className="inspector-hesitation-pill">
+                      <Activity size={13} /> Focus {Math.round(tel.focusMs / 1000)}s · Hover {Math.round(tel.hoverMs / 1000)}s ·{' '}
+                      {tel.backspaces} backspaces · {tel.edits} edits
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {activePeerReviews.length > 0 && (
@@ -1177,7 +1406,10 @@ export function GradingMatrix({
                 {activePeerReviews.map((pr: any, idx: number) => (
                   <article key={pr.id || idx} className="peer-review-card">
                     <div>
-                      <strong>{pr.reviewer_name || `Peer Reviewer ${idx + 1}`}</strong>
+                      <strong>
+                        {pr.reviewer_name || `Peer Reviewer ${idx + 1}`}
+                        {pr.is_published ? ' · Published' : ' · Draft'}
+                      </strong>
                       <span>
                         {pr.marks_awarded} / {activeQuestion.marks} marks
                       </span>

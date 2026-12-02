@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
@@ -8,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
+  Command,
   Copy,
   FilePlus2,
   FileText,
@@ -24,6 +26,7 @@ import {
   Printer,
   RefreshCw,
   Save,
+  Search,
   Send,
   Settings2,
   Share2,
@@ -31,6 +34,7 @@ import {
   ShieldCheck,
   Sigma,
   Sparkles,
+  Table2,
   Text,
   Trash2,
   Unlock,
@@ -45,8 +49,14 @@ import {
   ProctorEventRecord,
   WorkspaceClient,
 } from '../lib/cloudClient';
-import { generateStudyDiagram, invokeLearningAI, scribeExamText } from '../lib/geminiClient';
-import { hasMathNotation } from '../lib/mathFormat';
+import {
+  analyzeWorkspaceFile,
+  generateStudyDiagram,
+  invokeLearningAI,
+  runGeminiDecision,
+  scribeExamText,
+} from '../lib/geminiClient';
+import { hasMathNotation, MARKDOWN_TABLE_TEMPLATES } from '../lib/mathFormat';
 import {
   CURRICULUM_BOARDS,
   CurriculumBoard,
@@ -54,22 +64,31 @@ import {
   IB_GLOBAL_CONTEXTS,
   IB_PROGRAMMES,
   ReferenceFileItem,
+  WorkspaceErrorKind,
+  classifyWorkspaceError,
   computeAttemptLifecycleState,
+  computeHierarchicalQuestionLabels,
+  computePaperRigorRadar,
   computeProctorLockState,
+  computeQuestionHeatStats,
+  computeRolledUpQuestionMarks,
   extractPaperSections,
   isGradableQuestion,
   parsePaper,
+  parseYouTubeEmbed,
   safeLockdownUrl,
 } from '../lib/paperUtils';
 import { generateSebConfigXml, parseSebConfigXml } from '../lib/sebUtils';
 import { compressImageToDataUrl, extractStudyFileText, initials, messageOf } from '../lib/storageUtils';
 import { CommandTermToolbar } from './CommandTermToolbar';
+import { FunctionPlotter } from './FunctionPlotter';
 import { GradingMatrix } from './GradingMatrix';
 import { MathText, MathToolbar } from './MathText';
 import {
   Button,
   Empty,
   Field,
+  MathGuideModal,
   MicTranscribeButton,
   Notice,
   PreviewModal,
@@ -150,10 +169,21 @@ export function Builder({
   });
   const [questions, setQuestions] = useState<any[]>([
     {
+      client_id: 'q-init-1',
+      parent_id: null,
+      subpart_style: 'alpha',
       label: '1',
       prompt: '',
       source: '',
       image_data_url: '',
+      media_caption: '',
+      youtube_url: '',
+      youtube_start: 0,
+      youtube_end: 0,
+      graph_config: '',
+      split_stimulus: false,
+      proof_mode: false,
+      bloom_level: 'Apply',
       video_data_url: '',
       geogebra_config: '',
       reference_files: [] as ReferenceFileItem[],
@@ -172,19 +202,41 @@ export function Builder({
   const [includeSectionsInAi, setIncludeSectionsInAi] = useState(true);
   const [board, setBoard] = useState<CurriculumBoard>('IB');
   const [difficulty, setDifficulty] = useState<'balanced' | 'rigorous' | 'toughest'>('rigorous');
+  const [authorMode, setAuthorMode] = useState<
+    'standard' | 'apostol_proof' | 'ib_examiner' | 'socratic_counter' | 'trap_auditor'
+  >('standard');
+  const [autoDiagramImport, setAutoDiagramImport] = useState(true);
+  const [fileAnalyzerBusy, setFileAnalyzerBusy] = useState(false);
+  const [decisionByIndex, setDecisionByIndex] = useState<
+    Record<number, { busy?: boolean; answer?: string; explanation?: string; error?: string }>
+  >({});
   const [useOnlineData, setUseOnlineData] = useState(true);
   const [aiWebSources, setAiWebSources] = useState<Array<{ title: string; uri: string }>>([]);
   const [aiBusy, setAiBusy] = useState(false);
   const [diagramBusyIdx, setDiagramBusyIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [graphEditorOpen, setGraphEditorOpen] = useState<Record<number, boolean>>({});
   const [blankRescueDismissed, setBlankRescueDismissed] = useState(false);
   const [blankRescueVisible, setBlankRescueVisible] = useState(false);
   const [notice, setNotice] = useState('');
   const [noticeTone, setNoticeTone] = useState<'info' | 'success' | 'error'>('info');
+  const [lastSaveError, setLastSaveError] = useState<{
+    kind: WorkspaceErrorKind;
+    retryable: boolean;
+    userMessage: string;
+    technicalHint: string;
+    retryAction: 'save' | 'publish';
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [accessCode, setAccessCode] = useState('');
   const [publishBannerOpen, setPublishBannerOpen] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [mathGuideOpen, setMathGuideOpen] = useState(false);
+  const [quickGuideOpen, setQuickGuideOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [xrayView, setXrayView] = useState(false);
   const [mathToolsOpen, setMathToolsOpen] = useState<Record<number, boolean>>({});
   const [sebStatus, setSebStatus] = useState<{ configured: boolean } | null>(null);
   const [sebFileSummary, setSebFileSummary] = useState('');
@@ -261,6 +313,20 @@ export function Builder({
       alive = false;
     };
   }, [practiceOnly, workspace]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+        setPaletteQuery('');
+      } else if (e.key === 'Escape' && paletteOpen) {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [paletteOpen]);
 
   useEffect(() => {
     if (!editId) return;
@@ -343,53 +409,58 @@ export function Builder({
         prev.instructions ||
         'Read each item carefully. Use the scientific calculator or math symbols toolbar when showing numerical work.',
     }));
-    setQuestions([
-      {
-        label: 'Section A',
-        prompt: 'Short & Analytical Items',
-        source: 'Complete all questions in Section A before moving to Section B.',
-        image_data_url: '',
-        video_data_url: '',
-        geogebra_config: '',
-        reference_files: [],
-        question_type: 'section',
-        options: [],
-        marks: 0,
-        criteria: [],
-      },
-      {
-        label: '1',
-        prompt: '**Explain** two factors that shift market equilibrium under supply shocks.',
-        source: '',
-        image_data_url: '',
-        video_data_url: '',
-        geogebra_config: '',
-        reference_files: [],
-        question_type: 'short',
-        options: [],
-        marks: 4,
-        criteria: [],
-        answer_key: '1) Rising input costs shift supply left; 2) Reduced output raises equilibrium price.',
-      },
-      {
-        label: '2',
-        prompt: '**Evaluate** the effectiveness of carbon taxes compared with direct clean-energy subsidies.',
-        source: '',
-        image_data_url: '',
-        video_data_url: '',
-        geogebra_config: '',
-        reference_files: [],
-        question_type: 'long',
-        options: [],
-        marks: 8,
-        criteria: [],
-        answer_key: 'Compare price elasticity, regressive incidence, and long-run innovation incentives.',
-      },
-    ]);
+    setQuestions(
+      computeHierarchicalQuestionLabels(
+        [
+          {
+            label: 'Section 1',
+            prompt: 'Short & Analytical Items',
+            source: 'TBA: Complete all questions in Section 1 (~20 min, 12 marks) before moving on.',
+            image_data_url: '',
+            video_data_url: '',
+            geogebra_config: '',
+            reference_files: [],
+            question_type: 'section',
+            options: [],
+            marks: 0,
+            criteria: [],
+          },
+          {
+            label: '1.1',
+            prompt: '**Explain** two factors that shift market equilibrium under supply shocks.',
+            source: '',
+            image_data_url: '',
+            video_data_url: '',
+            geogebra_config: '',
+            reference_files: [],
+            question_type: 'short',
+            options: [],
+            marks: 4,
+            criteria: [],
+            answer_key: '1) Rising input costs shift supply left; 2) Reduced output raises equilibrium price.',
+          },
+          {
+            label: '1.2',
+            prompt: '**Evaluate** the effectiveness of carbon taxes compared with direct clean-energy subsidies.',
+            source: '',
+            image_data_url: '',
+            video_data_url: '',
+            geogebra_config: '',
+            reference_files: [],
+            question_type: 'long',
+            options: [],
+            marks: 8,
+            criteria: [],
+            answer_key: 'Compare price elasticity, regressive incidence, and long-run innovation incentives.',
+          },
+        ],
+        { preserveCustomNonNumeric: true },
+      ),
+    );
     setOpenQuestion(1);
     setBlankRescueVisible(false);
     setBlankRescueDismissed(true);
-    showToast('Starter template loaded. Edit any question or click Publish & Get Code when ready.', 'success');
+    showToast('Starter template loaded with Section TBA & 1.1/1.2 numbering.', 'success');
   };
 
   const loadLiveMonitoring = useCallback(
@@ -485,6 +556,14 @@ export function Builder({
   const sectionCount = questions.filter((q) => q.question_type === 'section').length;
   const contentCount = questions.filter((q) => q.question_type === 'content').length;
   const totalMarks = gradableQuestions.reduce((sum, item) => sum + Number(item.marks || 0), 0);
+  const rigorRadar = useMemo(
+    () => computePaperRigorRadar(questions, form.instructions || ''),
+    [questions, form.instructions],
+  );
+  const xrayHeatMap = useMemo(
+    () => computeQuestionHeatStats(questions, matrixData?.attempts || [], matrixData?.responses || []),
+    [questions, matrixData],
+  );
 
   const updateQuestion = (index: number, change: Record<string, any>) =>
     setQuestions((list) => list.map((item, i) => (i === index ? { ...item, ...change } : item)));
@@ -511,15 +590,101 @@ export function Builder({
     });
   };
 
+  const uploadImageFileToQuestion = async (index: number, file: File) => {
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      updateQuestion(index, { image_data_url: dataUrl });
+      showToast(`Attached "${file.name}" to item.`, 'success');
+    } catch (error) {
+      showToast(messageOf(error) || 'Could not attach image.', 'error');
+    }
+  };
+
   const handleQuestionImageUpload = async (index: number, event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    await uploadImageFileToQuestion(index, file);
+  };
+
+  const handleQuestionDrop = async (index: number, event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragOverIdx(null);
+    if (lockQuestions) return;
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Drop an image file (PNG, JPG, WebP, SVG) for instant diagram attachment.', 'info');
+      return;
+    }
+    await uploadImageFileToQuestion(index, file);
+  };
+
+  const runTrapAuditForQuestion = async (index: number) => {
+    const item = questions[index];
+    if (!item?.prompt?.trim()) {
+      showToast('Write question text first before auditing for traps or ambiguity.', 'info');
+      return;
+    }
+    setDecisionByIndex((prev) => ({ ...prev, [index]: { busy: true } }));
     try {
-      const dataUrl = await compressImageToDataUrl(file);
-      updateQuestion(index, { image_data_url: dataUrl });
+      const inputPayload = [
+        `Board: ${board} (${form.ib_programme || 'Standard'})`,
+        `Type: ${item.question_type} (${item.marks} marks)`,
+        `Question: ${item.prompt}`,
+        item.source ? `Source/Stimulus: ${item.source}` : '',
+        item.answer_key ? `Markscheme: ${item.answer_key}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const res = await runGeminiDecision({
+        input: inputPayload,
+        questions: {
+          has_ambiguity: {
+            type: 'noul',
+            instructions:
+              'Does this assessment question contain ambiguous phrasing, missing constraints, conflicting units, or an unfair markscheme gap?',
+            criteria: {
+              true_description:
+                'Contains ambiguity, missing domain/units, unclear command term, or incomplete markscheme.',
+              false_description: 'Clear, self-contained question stem and consistent markscheme.',
+            },
+          },
+          issue_category: {
+            type: 'choice',
+            instructions: 'Which area best describes the dominant issue or quality signal?',
+            criteria: {
+              clear_and_fair: 'Clear question stem, complete units/domain, and aligned markscheme.',
+              missing_constraints: 'Missing domain, units, significant figures, or given constants.',
+              ambiguous_phrasing: 'Vague wording or mismatched command term for the mark allocation.',
+              markscheme_gap: 'Answer key omits alternative valid methods or clear point breakdown.',
+            },
+          },
+        },
+      });
+
+      const amb = res.answers?.has_ambiguity;
+      const cat = res.answers?.issue_category;
+      const pTrap = typeof amb?.noul === 'number' ? amb.noul : 0;
+      const flagged = pTrap >= 0.5;
+      const confidencePct = Math.round(
+        (typeof amb?.confidence === 'number' ? amb.confidence : Math.max(pTrap, 1 - pTrap)) * 100,
+      );
+      const categoryLabel = String(cat?.choice || 'clear_and_fair').replace(/_/g, ' ');
+      setDecisionByIndex((prev) => ({
+        ...prev,
+        [index]: {
+          busy: false,
+          answer: flagged ? 'Yes' : 'No',
+          explanation: `${confidencePct}% confidence · Focus: ${categoryLabel} (${res.model || 'gemini-decision-1'})`,
+        },
+      }));
     } catch (error) {
-      showToast(messageOf(error) || 'Could not attach image.', 'error');
+      setDecisionByIndex((prev) => ({
+        ...prev,
+        [index]: { busy: false, error: messageOf(error) || 'Trap audit unavailable.' },
+      }));
     }
   };
 
@@ -768,6 +933,119 @@ export function Builder({
     }
   };
 
+  const analyzeRichFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      showToast('Please select a file smaller than 15 MB for multi-modal analysis.', 'error');
+      return;
+    }
+    setFileAnalyzerBusy(true);
+    setNotice('');
+    try {
+      const subjectName = practiceOnly
+        ? form.subject_label
+        : subjects.find((item) => item.id === form.subject_id)?.name || '';
+      const dataBase64 = arrayBufferToBase64(await file.arrayBuffer());
+      const res = await analyzeWorkspaceFile({
+        filename: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        dataBase64,
+        mode: lockQuestions ? 'analyze' : 'draft_paper',
+        subject: subjectName || 'General',
+        programme: form.ib_programme || board,
+        difficulty,
+        includeDiagrams: autoDiagramImport,
+      });
+      setFileName(file.name);
+
+      if (res.mode === 'analyze') {
+        const compiledNotes = [
+          res.summary ? `Summary:\n${res.summary}` : '',
+          Array.isArray(res.key_concepts) && res.key_concepts.length
+            ? `Key Concepts:\n- ${res.key_concepts.join('\n- ')}`
+            : '',
+          res.markdown_highlights ? `\n${res.markdown_highlights}` : '',
+          res.extracted_preview ? `\nExcerpt:\n${res.extracted_preview}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        if (compiledNotes) setImportText(compiledNotes);
+        showToast(`Analyzed ${file.name}. Highlights & datasets are ready in the notes box.`, 'success');
+        return;
+      }
+
+      const draftedQuestions = Array.isArray(res.paper?.questions) ? res.paper.questions : [];
+      if (draftedQuestions.length > 0 && !lockQuestions) {
+        let diagramCount = 0;
+        const mapped = draftedQuestions.map((q: any, i: number) => {
+          if (q.image_data_url) diagramCount += 1;
+          return {
+            client_id: crypto.randomUUID ? crypto.randomUUID() : `imp-${Date.now()}-${i}`,
+            parent_id: null,
+            subpart_style: 'alpha',
+            label: String(q.label || i + 1),
+            prompt: String(q.prompt || ''),
+            source: String(q.source || ''),
+            image_data_url: String(q.image_data_url || ''),
+            media_caption: String(q.media_caption || ''),
+            youtube_url: '',
+            youtube_start: 0,
+            youtube_end: 0,
+            graph_config: String(q.graph_config || ''),
+            split_stimulus: Boolean(q.image_data_url || (q.source && String(q.source).length > 120)),
+            proof_mode: false,
+            bloom_level: 'Apply',
+            video_data_url: '',
+            geogebra_config: '',
+            reference_files: [],
+            question_type: [
+              'section',
+              'content',
+              'short',
+              'long',
+              'fill_blank',
+              'multiple_choice',
+              'multiple_select',
+              'true_false',
+              'numeric',
+              'geogebra_graph',
+              'calculation_sci',
+            ].includes(q.question_type)
+              ? q.question_type
+              : 'short',
+            options: Array.isArray(q.options) ? q.options.map(String) : [],
+            marks: q.question_type === 'section' || q.question_type === 'content' ? 0 : Math.max(0.5, Number(q.marks) || 2),
+            criteria: [],
+            answer_key: String(q.answer_key || ''),
+            explanation: String(q.explanation || ''),
+          };
+        });
+        setQuestions(computeHierarchicalQuestionLabels(mapped, { preserveCustomNonNumeric: true }));
+        if (!form.title.trim() && res.paper?.title) {
+          setForm((prev) => ({
+            ...prev,
+            title: String(res.paper.title || ''),
+            topic: prev.topic || String(res.paper.topic || ''),
+            instructions: prev.instructions || String(res.paper.instructions || ''),
+          }));
+        }
+        setOpenQuestion(0);
+        showToast(
+          `Analyzed ${file.name} and drafted ${mapped.length} structured items${diagramCount ? ` + ${diagramCount} AI diagram(s)` : ''}.`,
+          'success',
+        );
+      } else {
+        showToast(`Analyzed ${file.name}. Ready to edit or refine in Studio.`, 'info');
+      }
+    } catch (error) {
+      showToast(messageOf(error) || 'Could not analyze that file right now.', 'error');
+    } finally {
+      setFileAnalyzerBusy(false);
+    }
+  };
+
   const generatePaper = async () => {
     const sourceText = importText.trim();
     const hasContext = Boolean(form.global_context || form.topic || form.title || statementOfInquiry.trim());
@@ -789,6 +1067,7 @@ export function Builder({
               `Title: ${form.title || `${board} Assessment`}`,
               `Curriculum Board: ${board}`,
               `Programme / Level: ${form.ib_programme || 'MYP 4–5'}`,
+              `Authoring Mode: ${authorMode}`,
               `Stakes: ${form.exam_stakes || 'FA'}`,
               `Difficulty Target: ${difficulty}`,
               form.global_context ? `Global Context: ${form.global_context}` : '',
@@ -802,6 +1081,7 @@ export function Builder({
       const data = await invokeLearningAI(workspace.rawSb, {
         task: 'paper',
         board,
+        author_mode: authorMode,
         use_online_data: useOnlineData,
         material: synthesizedNotes,
         subject: subjectName,
@@ -831,45 +1111,48 @@ export function Builder({
         duration_minutes: Number(current.duration_minutes || Math.max(20, generated.length * 5)),
       }));
       setQuestions(
-        generated.map((question: any, index: number) => ({
-          label: String(question.label || index + 1),
-          prompt: String(question.prompt),
-          source: String(question.source || ''),
-          image_data_url: '',
-          video_data_url: '',
-          geogebra_config: '',
-          reference_files: [],
-          question_type: [
-            'section',
-            'content',
-            'long',
-            'short',
-            'fill_blank',
-            'multiple_choice',
-            'multiple_select',
-            'true_false',
-            'numeric',
-            'geogebra_graph',
-            'calculation_sci',
-            'multimedia_response',
-          ].includes(question.question_type)
-            ? question.question_type
-            : 'short',
-          options: Array.isArray(question.options) ? question.options.map(String) : [],
-          marks:
-            question.question_type === 'section' || question.question_type === 'content'
-              ? 0
-              : Math.max(0.5, Number(question.marks) || 2),
-          criteria: [],
-          answer_key: String(question.answer_key || ''),
-          explanation: String(question.explanation || ''),
-        })),
+        computeHierarchicalQuestionLabels(
+          generated.map((question: any, index: number) => ({
+            label: String(question.label || index + 1),
+            prompt: String(question.prompt),
+            source: String(question.source || ''),
+            image_data_url: '',
+            video_data_url: '',
+            geogebra_config: '',
+            reference_files: [],
+            question_type: [
+              'section',
+              'content',
+              'long',
+              'short',
+              'fill_blank',
+              'multiple_choice',
+              'multiple_select',
+              'true_false',
+              'numeric',
+              'geogebra_graph',
+              'calculation_sci',
+              'multimedia_response',
+            ].includes(question.question_type)
+              ? question.question_type
+              : 'short',
+            options: Array.isArray(question.options) ? question.options.map(String) : [],
+            marks:
+              question.question_type === 'section' || question.question_type === 'content'
+                ? 0
+                : Math.max(0.5, Number(question.marks) || 2),
+            criteria: [],
+            answer_key: String(question.answer_key || ''),
+            explanation: String(question.explanation || ''),
+          })),
+          { preserveCustomNonNumeric: true },
+        ),
       );
       setOpenQuestion(0);
       showToast(
         difficulty === 'toughest'
-          ? `Generated a high-rigor ${board} challenge paper${useOnlineData ? ' grounded in online syllabus data' : ''}. Review marks & publish when ready.`
-          : `${board} exam draft generated with sections and markschemes. Review and publish when ready.`,
+          ? `Generated a high-rigor ${board} (${form.ib_programme || 'Standard'}) paper${useOnlineData ? ' grounded in online data' : ''}. Review marks & publish when ready.`
+          : `${board} exam draft generated with sections, TBAs, and 1.1/1.2 numbering. Review and publish when ready.`,
         'success',
       );
     } catch (error) {
@@ -910,39 +1193,42 @@ export function Builder({
         duration_minutes: Number(current.duration_minutes || Math.max(15, scribed.length * 4)),
       }));
       setQuestions(
-        scribed.map((question: any, index: number) => ({
-          label: String(question.label || index + 1),
-          prompt: String(question.prompt),
-          source: String(question.source || ''),
-          image_data_url: '',
-          video_data_url: '',
-          geogebra_config: '',
-          reference_files: [],
-          question_type: [
-            'section',
-            'content',
-            'long',
-            'short',
-            'fill_blank',
-            'multiple_choice',
-            'multiple_select',
-            'true_false',
-            'numeric',
-            'geogebra_graph',
-            'calculation_sci',
-            'multimedia_response',
-          ].includes(question.question_type)
-            ? question.question_type
-            : 'short',
-          options: Array.isArray(question.options) ? question.options.map(String) : [],
-          marks:
-            question.question_type === 'section' || question.question_type === 'content'
-              ? 0
-              : Math.max(0.5, Number(question.marks) || 2),
-          criteria: [],
-          answer_key: String(question.answer_key || ''),
-          explanation: String(question.explanation || ''),
-        })),
+        computeHierarchicalQuestionLabels(
+          scribed.map((question: any, index: number) => ({
+            label: String(question.label || index + 1),
+            prompt: String(question.prompt),
+            source: String(question.source || ''),
+            image_data_url: '',
+            video_data_url: '',
+            geogebra_config: '',
+            reference_files: [],
+            question_type: [
+              'section',
+              'content',
+              'long',
+              'short',
+              'fill_blank',
+              'multiple_choice',
+              'multiple_select',
+              'true_false',
+              'numeric',
+              'geogebra_graph',
+              'calculation_sci',
+              'multimedia_response',
+            ].includes(question.question_type)
+              ? question.question_type
+              : 'short',
+            options: Array.isArray(question.options) ? question.options.map(String) : [],
+            marks:
+              question.question_type === 'section' || question.question_type === 'content'
+                ? 0
+                : Math.max(0.5, Number(question.marks) || 2),
+            criteria: [],
+            answer_key: String(question.answer_key || ''),
+            explanation: String(question.explanation || ''),
+          })),
+          { preserveCustomNonNumeric: true },
+        ),
       );
       setOpenQuestion(0);
       showToast(`AI Smart Scribe structured ${scribed.length} items from your text.`, 'success');
@@ -1030,6 +1316,7 @@ export function Builder({
     }
     setBusy(true);
     setNotice('');
+    setLastSaveError(null);
     try {
       const saved = await workspace.saveAssessment({
         id: editId,
@@ -1049,6 +1336,7 @@ export function Builder({
       if (saved.paper?.code) {
         setAccessCode(saved.paper.code);
       }
+      setLastSaveError(null);
       await onSaved({
         message: publishedAction ? 'Paper published for students.' : 'Assessment saved.',
         schemaWarning: saved.schemaWarning,
@@ -1067,7 +1355,12 @@ export function Builder({
         );
       }
     } catch (error) {
-      showToast(messageOf(error), 'error');
+      const classified = classifyWorkspaceError(error);
+      setLastSaveError({
+        ...classified,
+        retryAction: publishedAction ? 'publish' : 'save',
+      });
+      showToast(classified.userMessage, 'error');
     } finally {
       setBusy(false);
     }
@@ -1091,17 +1384,33 @@ export function Builder({
     setOpenQuestion((open) => (open === index ? target : open === target ? index : open));
   };
 
+  const relabelHierarchical = () => {
+    setQuestions((list) => computeHierarchicalQuestionLabels(list, { preserveCustomNonNumeric: true }));
+    showToast('Updated section & question labels using SectionNumber.QuestionNumber (e.g. 1.1, 1.2, 2.1).', 'success');
+  };
+
   const addQuestion = (kind: 'long' | 'section' | 'content' = 'long') => {
     const nextIndex = questions.length;
     const nextSectionNum = questions.filter((q) => q.question_type === 'section').length + 1;
-    const nextQuestionNum = questions.filter((q) => isGradableQuestion(q)).length + 1;
+    const clientId = crypto.randomUUID ? crypto.randomUUID() : `q-${Date.now()}-${nextIndex}`;
     const newItem =
       kind === 'section'
         ? {
+            client_id: clientId,
+            parent_id: null,
+            subpart_style: 'alpha',
             label: `Section ${nextSectionNum}`,
             prompt: '',
-            source: '',
+            source: 'TBA: Complete all questions in this section (~20 min).',
             image_data_url: '',
+            media_caption: '',
+            youtube_url: '',
+            youtube_start: 0,
+            youtube_end: 0,
+            graph_config: '',
+            split_stimulus: false,
+            proof_mode: false,
+            bloom_level: 'Apply',
             video_data_url: '',
             geogebra_config: '',
             reference_files: [],
@@ -1112,10 +1421,21 @@ export function Builder({
           }
         : kind === 'content'
           ? {
+              client_id: clientId,
+              parent_id: null,
+              subpart_style: 'alpha',
               label: '',
               prompt: '',
               source: '',
               image_data_url: '',
+              media_caption: '',
+              youtube_url: '',
+              youtube_start: 0,
+              youtube_end: 0,
+              graph_config: '',
+              split_stimulus: true,
+              proof_mode: false,
+              bloom_level: 'Understand',
               video_data_url: '',
               geogebra_config: '',
               reference_files: [],
@@ -1125,10 +1445,21 @@ export function Builder({
               criteria: [],
             }
           : {
-              label: String(nextQuestionNum),
+              client_id: clientId,
+              parent_id: null,
+              subpart_style: 'alpha',
+              label: '1',
               prompt: '',
               source: '',
               image_data_url: '',
+              media_caption: '',
+              youtube_url: '',
+              youtube_start: 0,
+              youtube_end: 0,
+              graph_config: '',
+              split_stimulus: false,
+              proof_mode: false,
+              bloom_level: 'Apply',
               video_data_url: '',
               geogebra_config: '',
               reference_files: [],
@@ -1137,22 +1468,91 @@ export function Builder({
               marks: 1,
               criteria: [],
             };
-    setQuestions((list) => [...list, newItem]);
+    setQuestions((list) => computeHierarchicalQuestionLabels([...list, newItem], { preserveCustomNonNumeric: true }));
     setSectionFilterId('all');
     setOpenQuestion(nextIndex);
   };
 
+  const addSubpart = (parentIndex: number, style: 'alpha' | 'roman' = 'alpha') => {
+    const parent = questions[parentIndex];
+    if (!parent || parent.question_type === 'section' || parent.question_type === 'content') return;
+    const stableParentKey = String(
+      parent.id || parent.client_id || (crypto.randomUUID ? crypto.randomUUID() : `p-${Date.now()}-${parentIndex}`),
+    );
+    const parentKeys = new Set([parent.id, parent.client_id, stableParentKey].filter(Boolean).map(String));
+
+    let insertAt = parentIndex + 1;
+    while (insertAt < questions.length && parentKeys.has(String(questions[insertAt]?.parent_id || ''))) {
+      insertAt += 1;
+    }
+
+    const childItem = {
+      client_id: crypto.randomUUID ? crypto.randomUUID() : `sub-${Date.now()}-${insertAt}`,
+      parent_id: stableParentKey,
+      subpart_style: style,
+      label: '',
+      prompt: '',
+      source: '',
+      image_data_url: '',
+      media_caption: '',
+      youtube_url: '',
+      youtube_start: 0,
+      youtube_end: 0,
+      graph_config: '',
+      split_stimulus: false,
+      proof_mode: false,
+      bloom_level: 'Analyse',
+      video_data_url: '',
+      geogebra_config: '',
+      reference_files: [],
+      question_type: 'short',
+      options: [],
+      marks: 2,
+      criteria: [],
+    };
+
+    setQuestions((list) => {
+      const updated = list.map((q, i) =>
+        i === parentIndex ? { ...q, client_id: q.client_id || stableParentKey } : q,
+      );
+      const inserted = [...updated.slice(0, insertAt), childItem, ...updated.slice(insertAt)];
+      return computeHierarchicalQuestionLabels(inserted, { preserveCustomNonNumeric: true });
+    });
+    setOpenQuestion(insertAt);
+    showToast(`Added nested subpart under Q${parent.label || parentIndex + 1}.`, 'success');
+  };
+
   const duplicateQuestion = (index: number) => {
-    setQuestions((list) => [
-      ...list.slice(0, index + 1),
-      { ...list[index], id: undefined },
-      ...list.slice(index + 1),
-    ]);
+    setQuestions((list) =>
+      computeHierarchicalQuestionLabels(
+        [
+          ...list.slice(0, index + 1),
+          {
+            ...list[index],
+            id: undefined,
+            client_id: crypto.randomUUID ? crypto.randomUUID() : `dup-${Date.now()}-${index}`,
+          },
+          ...list.slice(index + 1),
+        ],
+        { preserveCustomNonNumeric: true },
+      ),
+    );
     setOpenQuestion(index + 1);
   };
 
   const removeQuestion = (index: number) => {
-    setQuestions((list) => list.filter((_, i) => i !== index));
+    setQuestions((list) => {
+      const target = list[index];
+      const removedKeys = new Set([target?.id, target?.client_id].filter(Boolean).map(String));
+      const next = list
+        .filter((_, i) => i !== index)
+        .map((item) =>
+          removedKeys.has(String(item.parent_id || ''))
+            ? { ...item, parent_id: null }
+            : item,
+        );
+      return computeHierarchicalQuestionLabels(next, { preserveCustomNonNumeric: true });
+    });
     setOpenQuestion((open) => Math.max(0, open > index ? open - 1 : Math.min(open, questions.length - 2)));
   };
 
@@ -1400,6 +1800,32 @@ export function Builder({
         </nav>
 
         <div className="studio-topbar-actions">
+          <div
+            className="rigor-radar-pill"
+            title={`Estimated completion ${rigorRadar.estimatedMinutes} mins · ${rigorRadar.higherOrderPercent}% Higher-Order vs ${rigorRadar.recallPercent}% Recall · ${rigorRadar.wordCount} words`}
+          >
+            <Activity size={13} />
+            <span>{rigorRadar.summaryPill}</span>
+          </div>
+          <button
+            type="button"
+            className="command-palette-trigger"
+            onClick={() => {
+              setPaletteOpen(true);
+              setPaletteQuery('');
+            }}
+            title="Open Command Palette (Ctrl+K or ⌘+K)"
+          >
+            <Command size={13} />
+            <span>Quick Jump</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <Button type="button" variant="quiet" onClick={() => setMathGuideOpen(true)} title="How to format math equations & Markdown tables">
+            <Sigma size={14} /> Math &amp; Table Guide
+          </Button>
+          <Button type="button" variant="quiet" onClick={() => setQuickGuideOpen((v) => !v)} title="3-step beginner help">
+            <HelpCircle size={14} /> Help
+          </Button>
           {accessCode && (
             <>
               <button type="button" className="code-chip" onClick={copyShareCode} title="Copy open share code">
@@ -1456,10 +1882,59 @@ export function Builder({
           (notice.includes('upgrade SQL') || notice.includes('schema cache') || notice.includes('assessments_attempt_limit_check') ? (
             <SchemaUpgradeBanner message={notice} onDismiss={() => setNotice('')} />
           ) : (
-            <Notice tone={noticeTone} onClose={() => setNotice('')}>
-              {notice}
-            </Notice>
+            <div className="studio-notice-stack">
+              <Notice tone={noticeTone} onClose={() => { setNotice(''); setLastSaveError(null); }}>
+                <span>{notice}</span>
+                {lastSaveError && (
+                  <div className="save-diagnostic-bar">
+                    <small className="save-error-tag">
+                      Error type: {lastSaveError.kind.replace('_', ' ').toUpperCase()}
+                    </small>
+                    {lastSaveError.retryable && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          lastSaveError.retryAction === 'publish' ? publishAndGetCode() : save(undefined, true)
+                        }
+                      >
+                        <RefreshCw size={13} /> Retry Save
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </Notice>
+            </div>
           ))}
+
+        {quickGuideOpen && (
+          <section className="zero-confusion-guide" role="region" aria-label="Zero-Confusion Teacher Quick Guide">
+            <div className="zero-confusion-head">
+              <div>
+                <strong>New to creating tests? Follow 3 tiny steps — no tech jargon needed</strong>
+                <span>Every button has plain labels, and you can undo or edit anything before students see it.</span>
+              </div>
+              <button type="button" className="icon-button" aria-label="Close guide" onClick={() => setQuickGuideOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="zero-confusion-steps">
+              <article>
+                <strong>1. Name &amp; Pick or Ask AI</strong>
+                <p>Type a title at the top left, then click “+ Question” or type a topic on the right panel to let AI build a full draft.</p>
+              </article>
+              <article>
+                <strong>2. Add Equations, Tables &amp; Diagrams</strong>
+                <p>Click “Insert Math” for clean fractions/powers, click “Table” for neatly aligned tables, or drag any diagram image right onto a question.</p>
+              </article>
+              <article>
+                <strong>3. Click “Publish &amp; Get Code”</strong>
+                <p>Click the top-right green button once finished. Share the short code with students — or click your left sidebar toggle to test it as a Student yourself!</p>
+              </article>
+            </div>
+          </section>
+        )}
 
         {!practiceOnly && form.status === 'open' && accessCode && publishBannerOpen && (
           <div className="publish-share-banner" role="status">
@@ -1489,7 +1964,7 @@ export function Builder({
               <strong>Step 1:</strong> Type your paper title above &amp; add questions (or ask AI Architect on the right)
             </span>
             <span>
-              <strong>Step 2:</strong> Use the Command Term &amp; Math bar for bold terms, equations, graphs, or calculators
+              <strong>Step 2:</strong> Use Math / Table / Diagram tools or click <strong>Math &amp; Table Guide</strong> above
             </span>
             <span>
               <strong>Step 3:</strong> Click <strong>Publish &amp; Get Code</strong> to share with students in 1 click
@@ -1548,14 +2023,30 @@ export function Builder({
                     {gradableQuestions.length} Q · {totalMarks}m
                   </small>
                 </div>
-                <Button
-                  type="button"
-                  variant="quiet"
-                  onClick={() => setScriberOpen((o) => !o)}
-                  title="Toggle AI Scriber panel"
-                >
-                  <Sparkles size={14} /> {scriberOpen ? 'Hide AI' : 'AI Scribe'}
-                </Button>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {editId && !practiceOnly && (
+                    <Button
+                      type="button"
+                      variant={xrayView ? 'secondary' : 'quiet'}
+                      onClick={() => {
+                        const next = !xrayView;
+                        setXrayView(next);
+                        if (next && !matrixData) loadLiveMonitoring(true);
+                      }}
+                      title="Show student average performance heatmap per question"
+                    >
+                      <Activity size={13} /> {xrayView ? 'X-Ray On' : 'X-Ray'}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    onClick={() => setScriberOpen((o) => !o)}
+                    title="Toggle AI Scriber panel"
+                  >
+                    <Sparkles size={14} /> {scriberOpen ? 'Hide AI' : 'AI Scribe'}
+                  </Button>
+                </div>
               </div>
               <div className="studio-add-strip">
                 <Button type="button" variant="secondary" disabled={lockQuestions} onClick={() => addQuestion('long')}>
@@ -1569,36 +2060,66 @@ export function Builder({
                 </Button>
               </div>
               <div className="studio-outline-list">
-                {questions.map((q, idx) => {
-                  const isSec = q.question_type === 'section';
-                  const isCont = q.question_type === 'content';
-                  const active = openQuestion === idx;
-                  return (
-                    <button
-                      type="button"
-                      key={q.id || 'nav-' + idx}
-                      className={
-                        'studio-outline-item ' +
-                        (isSec ? 'is-section ' : isCont ? 'is-content ' : '') +
-                        (active ? 'active' : '')
-                      }
-                      onClick={() => setOpenQuestion(idx)}
-                    >
-                      <span className="outline-tag">
-                        {isSec ? 'SEC' : isCont ? 'TXT' : `Q${q.label || idx + 1}`}
-                      </span>
-                      <span className="outline-label">
-                        <MathText
-                          text={
-                            q.prompt?.trim() ||
-                            (isSec ? q.label || 'Untitled section' : isCont ? q.label || 'Content block' : 'Empty question')
-                          }
-                        />
-                      </span>
-                      {!isSec && !isCont && <small>{q.marks || 0}m</small>}
-                    </button>
-                  );
-                })}
+                {(() => {
+                  let activeSec = 0;
+                  return questions.map((q, idx) => {
+                    const isSec = q.question_type === 'section';
+                    if (isSec) activeSec += 1;
+                    const isCont = q.question_type === 'content';
+                    const nestedUnderSection = !isSec && activeSec > 0;
+                    const isSubpart = Boolean(q.parent_id);
+                    const active = openQuestion === idx;
+                    const rollup = computeRolledUpQuestionMarks(questions, idx);
+                    const heat = q.id ? xrayHeatMap.get(q.id) : undefined;
+                    return (
+                      <button
+                        type="button"
+                        key={q.id || q.client_id || 'nav-' + idx}
+                        className={
+                          'studio-outline-item ' +
+                          (isSec ? 'is-section ' : isCont ? 'is-content ' : '') +
+                          (nestedUnderSection ? 'is-nested ' : '') +
+                          (isSubpart ? 'is-subpart ' : '') +
+                          (active ? 'active' : '')
+                        }
+                        onClick={() => setOpenQuestion(idx)}
+                      >
+                        <span className="outline-tag">
+                          {isSec ? q.label || `S${activeSec}` : isCont ? q.label || 'TXT' : q.label || idx + 1}
+                        </span>
+                        <span className="outline-label">
+                          <MathText
+                            text={
+                              q.prompt?.trim() ||
+                              (isSec
+                                ? q.source?.trim() || q.label || 'Untitled section'
+                                : isCont
+                                  ? q.label || 'Content block'
+                                  : 'Empty question')
+                            }
+                          />
+                        </span>
+                        {!isSec && !isCont && (
+                          <small>
+                            {rollup.childCount > 0 ? `${rollup.rolledUpMarks}m*` : `${q.marks || 0}m`}
+                          </small>
+                        )}
+                        {xrayView && heat && (
+                          <span className={`xray-badge ${heat.status}`} title={heat.badgeLabel}>
+                            {heat.status === 'mastered' ? (
+                              <CheckCircle2 size={11} />
+                            ) : heat.status === 'struggle' ? (
+                              <AlertTriangle size={11} />
+                            ) : (
+                              <HelpCircle size={11} />
+                            )}
+                            <span>{heat.avgPercent != null ? `${heat.avgPercent}%` : '—'}</span>
+                          </span>
+                        )}
+                      </button>
+                    );
+                  });
+                })()}
               </div>
             </aside>
 
@@ -1606,15 +2127,26 @@ export function Builder({
             <main className="studio-canvas">
               <div className="studio-canvas-header">
                 <div>
-                  <h2>Questions, Sections &amp; Content</h2>
+                  <h2>Sections, TBAs &amp; Questions (1.1, 1.2…)</h2>
                   <p>
-                    Organise your paper with sections, add freeform text/diagrams without forced source boxes, and
-                    assign criterion-wise marks.
+                    Organize your paper into sections with clear TBA instructions, and keep child questions neatly grouped underneath.
                   </p>
                 </div>
-                <strong className="total-mark">
-                  {totalMarks} <small>marks</small>
-                </strong>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {!lockQuestions && questions.some((q) => q.question_type === 'section') && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={relabelHierarchical}
+                      title="Renumber all questions as SectionNumber.QuestionNumber (e.g. 1.1, 1.2, 2.1)"
+                    >
+                      Auto-number 1.1
+                    </Button>
+                  )}
+                  <strong className="total-mark">
+                    {totalMarks} <small>marks</small>
+                  </strong>
+                </div>
               </div>
 
               {lockQuestions && (
@@ -1652,7 +2184,7 @@ export function Builder({
                         }}
                       >
                         {sec.label}
-                        {sec.gradableCount > 0 ? ` (${sec.gradableCount})` : ''}
+                        {sec.gradableCount > 0 ? ` (${sec.gradableCount} Q · ${sec.totalMarks}m)` : ''}
                       </button>
                     ))}
                     {sections.length > 1 && (
@@ -1699,11 +2231,14 @@ export function Builder({
                   if (activeSectionObj && !activeSectionObj.itemIndices.includes(index)) {
                     return null;
                   }
+                  const hasSectionsInPaper = questions.some((q) => q.question_type === 'section');
+                  const itemSection = sectionsList.find((s) => s.itemIndices.includes(index));
                   const isSection = question.question_type === 'section';
                   const isContent = question.question_type === 'content';
+                  const isNestedChild = hasSectionsInPaper && !isSection && Boolean(itemSection);
                   const expanded = openQuestion === index;
                   const typeNames: Record<string, string> = {
-                    section: 'Section header',
+                    section: 'Section header & TBA',
                     content: 'Text / content block',
                     long: 'Long answer',
                     short: 'Short answer',
@@ -1724,14 +2259,25 @@ export function Builder({
                         ? 'Add content or attach an image'
                         : 'Add question text');
 
+                  const rollup = computeRolledUpQuestionMarks(questions, index);
+                  const youtubeParsed = parseYouTubeEmbed(
+                    question.youtube_url || '',
+                    question.youtube_start || 0,
+                    question.youtube_end || 0,
+                  );
+                  const decisionState = decisionByIndex[index];
+                  const isSubpart = Boolean(question.parent_id);
+
                   return (
                     <article
                       className={
                         'question-editor ' +
                         (isSection ? 'is-section-card ' : isContent ? 'is-content-card ' : '') +
+                        (isNestedChild ? 'is-section-child ' : '') +
+                        (isSubpart ? 'is-subpart-card ' : '') +
                         (expanded ? 'expanded' : '')
                       }
-                      key={question.id || 'new-' + index}
+                      key={question.id || question.client_id || 'new-' + index}
                     >
                       <button
                         type="button"
@@ -1740,24 +2286,36 @@ export function Builder({
                         onClick={() => setOpenQuestion(expanded ? -1 : index)}
                       >
                         <span className="question-index">
-                          {isSection ? <Heading2 size={15} /> : isContent ? <Text size={15} /> : index + 1}
+                          {isSection ? <Heading2 size={15} /> : isContent ? <Text size={15} /> : question.label || index + 1}
                         </span>
                         <span className="question-summary-copy">
                           <strong>
                             {isSection
-                              ? question.label || 'Section'
+                              ? `${question.label || 'Section'}${itemSection ? ` · ${itemSection.gradableCount} Qs (${itemSection.totalMarks} marks)` : ''}`
                               : isContent
                                 ? question.label || 'Text / Content Block'
-                                : `Question ${question.label || index + 1}`}
+                                : `${isSubpart ? 'Subpart' : 'Question'} ${question.label || index + 1}`}
                           </strong>
                           <span>
                             <MathText text={summary} />
                           </span>
+                          {isSection && question.source?.trim() && (
+                            <span className="section-tba-preview">
+                              <strong>TBA:</strong> {question.source}
+                            </span>
+                          )}
                           <small>
                             {typeNames[question.question_type] || 'Long answer'}
-                            {!isSection && !isContent ? ` · ${question.marks || 0} marks` : ''}
+                            {!isSection && !isContent
+                              ? rollup.childCount > 0
+                                ? ` · Own ${question.marks || 0}m (Total w/ subparts: ${rollup.rolledUpMarks}m)`
+                                : ` · ${question.marks || 0} marks`
+                              : ''}
                             {question.criteria?.length ? ` · ${question.criteria.length} criteria` : ''}
-                            {question.image_data_url ? ' · Image attached' : ''}
+                            {question.image_data_url ? ' · Diagram' : ''}
+                            {youtubeParsed ? ' · YouTube' : ''}
+                            {question.graph_config ? ' · Live Plot' : ''}
+                            {question.proof_mode ? ' · Proof Mode' : ''}
                           </small>
                         </span>
                         <ChevronDown className={expanded ? 'summary-chevron open' : 'summary-chevron'} size={17} />
@@ -1826,6 +2384,16 @@ export function Builder({
                               </div>
                             )}
                             <div className="reorder-actions">
+                              {!isSection && !isContent && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  onClick={() => addSubpart(index, isSubpart ? 'roman' : 'alpha')}
+                                  title="Add nested subpart (1.1a, 1.1b or (i), (ii))"
+                                >
+                                  <Plus size={13} /> Subpart
+                                </Button>
+                              )}
                               <button
                                 type="button"
                                 className="icon-button"
@@ -1867,18 +2435,77 @@ export function Builder({
                             </div>
                           </div>
 
-                          <CommandTermToolbar
-                            mathOpen={Boolean(mathToolsOpen[index])}
-                            onToggleMath={() => setMathToolsOpen((prev) => ({ ...prev, [index]: !prev[index] }))}
-                            onInsert={(snippet) =>
-                              updateQuestion(index, {
-                                prompt: question.prompt ? `${question.prompt} ${snippet}` : snippet,
-                              })
-                            }
-                          />
+                          {isSubpart && (
+                            <div className="subpart-meta-bar">
+                              <span>Nested Subpart</span>
+                              <select
+                                aria-label="Subpart numbering style"
+                                value={question.subpart_style || 'alpha'}
+                                onChange={(e) =>
+                                  setQuestions((list) =>
+                                    computeHierarchicalQuestionLabels(
+                                      list.map((it, i) => (i === index ? { ...it, subpart_style: e.target.value } : it)),
+                                      { preserveCustomNonNumeric: true },
+                                    ),
+                                  )
+                                }
+                              >
+                                <option value="alpha">Letters (a, b, c)</option>
+                                <option value="roman">Roman (i, ii, iii)</option>
+                              </select>
+                              <Button
+                                type="button"
+                                variant="quiet"
+                                onClick={() =>
+                                  setQuestions((list) =>
+                                    computeHierarchicalQuestionLabels(
+                                      list.map((it, i) => (i === index ? { ...it, parent_id: null } : it)),
+                                      { preserveCustomNonNumeric: true },
+                                    ),
+                                  )
+                                }
+                              >
+                                Unnest to main question
+                              </Button>
+                            </div>
+                          )}
+
+                          <div className="question-format-toolbar-row">
+                            <CommandTermToolbar
+                              mathOpen={Boolean(mathToolsOpen[index])}
+                              onToggleMath={() => setMathToolsOpen((prev) => ({ ...prev, [index]: !prev[index] }))}
+                              onInsert={(snippet) =>
+                                updateQuestion(index, {
+                                  prompt: question.prompt ? `${question.prompt} ${snippet}` : snippet,
+                                })
+                              }
+                            />
+                            <div className="question-table-insert-group">
+                              <Button
+                                type="button"
+                                variant="quiet"
+                                onClick={() =>
+                                  updateQuestion(index, {
+                                    prompt: `${question.prompt || ''}${MARKDOWN_TABLE_TEMPLATES[0].markdown}`,
+                                  })
+                                }
+                                title="Insert clean formatted Markdown table"
+                              >
+                                <Table2 size={13} /> Insert Table
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="quiet"
+                                onClick={() => setMathGuideOpen(true)}
+                                title="Open Math & Table Formatting Guide"
+                              >
+                                <HelpCircle size={13} /> Guide
+                              </Button>
+                            </div>
+                          </div>
                           {mathToolsOpen[index] && (
                             <MathToolbar
-                              compact
+                              compact={false}
                               onInsert={(snippet) =>
                                 updateQuestion(index, {
                                   prompt: question.prompt ? `${question.prompt} ${snippet}` : snippet,
@@ -1904,12 +2531,12 @@ export function Builder({
                                   </div>
                                 </div>
                               )}
-                              <Field label="Section instructions (optional)">
+                              <Field label="Section TBA / timing &amp; instructions">
                                 <textarea
                                   rows={2}
                                   value={question.source || ''}
                                   onChange={(e) => updateQuestion(index, { source: e.target.value })}
-                                  placeholder="Directions for questions in this section…"
+                                  placeholder="TBA details, suggested timing, or directions for all questions in this section…"
                                 />
                               </Field>
                             </>
@@ -2004,9 +2631,9 @@ export function Builder({
                                   placeholder="Write the question students will answer. Use $x^2$ or $$\\frac{a}{b}$$ for equations."
                                 />
                               </Field>
-                              {hasMathNotation(question.prompt) && (
+                              {(hasMathNotation(question.prompt) || String(question.prompt || '').includes('|')) && (
                                 <div className="math-live-preview">
-                                  <span>Rendered Math Preview:</span>
+                                  <span>Rendered Math &amp; Table Preview:</span>
                                   <div>
                                     <MathText text={question.prompt} />
                                   </div>
@@ -2017,17 +2644,98 @@ export function Builder({
                                   rows={2}
                                   value={question.source || ''}
                                   onChange={(e) => updateQuestion(index, { source: e.target.value })}
-                                  placeholder="Optional context, excerpt, or data accompanying this question."
+                                  placeholder="Optional context, excerpt, or data table accompanying this question."
                                 />
                               </Field>
-                              {hasMathNotation(question.source) && (
+                              {(hasMathNotation(question.source) || String(question.source || '').includes('|')) && (
                                 <div className="math-live-preview">
-                                  <span>Source Math Preview:</span>
+                                  <span>Source Preview:</span>
                                   <div>
                                     <MathText text={question.source} />
                                   </div>
                                 </div>
                               )}
+
+                              <div className="question-studio-toggles">
+                                <Toggle
+                                  label="Pin as Left Split Stimulus"
+                                  checked={Boolean(question.split_stimulus)}
+                                  onChange={(v) => updateQuestion(index, { split_stimulus: v })}
+                                />
+                                <Toggle
+                                  label="Proof Scratchpad Mode (step justifications)"
+                                  checked={Boolean(question.proof_mode)}
+                                  onChange={(v) => updateQuestion(index, { proof_mode: v })}
+                                />
+                                <Field label="Cognitive Level">
+                                  <select
+                                    value={question.bloom_level || 'Apply'}
+                                    onChange={(e) => updateQuestion(index, { bloom_level: e.target.value })}
+                                  >
+                                    <option value="Recall">Recall / Define</option>
+                                    <option value="Understand">Understand</option>
+                                    <option value="Apply">Apply</option>
+                                    <option value="Analyse">Analyse</option>
+                                    <option value="Evaluate">Evaluate</option>
+                                    <option value="Create">Create / Prove</option>
+                                  </select>
+                                </Field>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  onClick={() =>
+                                    setGraphEditorOpen((prev) => ({
+                                      ...prev,
+                                      [index]: !(prev[index] ?? Boolean(question.graph_config)),
+                                    }))
+                                  }
+                                >
+                                  <LineChart size={14} />
+                                  {question.graph_config ? 'Edit Live Graph' : 'Insert Live Graph'}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  disabled={Boolean(decisionState?.busy)}
+                                  onClick={() => runTrapAuditForQuestion(index)}
+                                  title="Run calibrated Gemini Decision trap & ambiguity check"
+                                >
+                                  <ShieldCheck size={14} />
+                                  {decisionState?.busy ? 'Auditing…' : 'Trap Audit (AI)'}
+                                </Button>
+                              </div>
+
+                              {decisionState && (decisionState.answer || decisionState.error) && (
+                                <div className={'trap-audit-banner ' + (decisionState.answer === 'Yes' ? 'warn' : 'ok')}>
+                                  <strong>
+                                    {decisionState.error
+                                      ? 'Trap Audit Notice'
+                                      : decisionState.answer === 'Yes'
+                                        ? 'Potential Ambiguity or Trap Flagged'
+                                        : 'Question Phrasing Looks Clear'}
+                                  </strong>
+                                  <span>{decisionState.error || decisionState.explanation}</span>
+                                </div>
+                              )}
+
+                              {(graphEditorOpen[index] || Boolean(question.graph_config)) && (
+                                <div className="question-graph-editor">
+                                  <Field
+                                    label="Interactive Function Plotter Expressions"
+                                    hint="Enter formulas separated by semicolons, e.g. y = x^2 - 4x + 3; y = 2x - 1"
+                                  >
+                                    <input
+                                      value={question.graph_config || ''}
+                                      onChange={(e) => updateQuestion(index, { graph_config: e.target.value })}
+                                      placeholder="e.g. y = x^2 - 3; y = sin(x)"
+                                    />
+                                  </Field>
+                                  {question.graph_config && (
+                                    <FunctionPlotter graphConfig={question.graph_config} height={210} compact />
+                                  )}
+                                </div>
+                              )}
+
                               {question.question_type === 'geogebra_graph' && (
                                 <Field
                                   label="GeoGebra Graph Prompt / Expressions (optional)"
@@ -2040,7 +2748,18 @@ export function Builder({
                                   />
                                 </Field>
                               )}
-                              <div className="question-media-field">
+                              <div
+                                className={'question-media-field ' + (dragOverIdx === index ? 'drag-active' : '')}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  setDragOverIdx(index);
+                                }}
+                                onDragLeave={() => setDragOverIdx((cur) => (cur === index ? null : cur))}
+                                onDrop={(e) => handleQuestionDrop(index, e)}
+                              >
+                                <div className="question-media-drop-hint">
+                                  Drag &amp; drop a diagram image anywhere here, generate with AI, or attach YouTube / PDF stimulus
+                                </div>
                                 <div className="question-media-bar">
                                   <label className="button secondary media-upload-btn">
                                     <ImagePlus size={14} />
@@ -2081,7 +2800,7 @@ export function Builder({
                                     <Button
                                       type="button"
                                       variant="quiet"
-                                      onClick={() => updateQuestion(index, { image_data_url: '' })}
+                                      onClick={() => updateQuestion(index, { image_data_url: '', media_caption: '' })}
                                     >
                                       Remove image
                                     </Button>
@@ -2096,12 +2815,53 @@ export function Builder({
                                     </Button>
                                   )}
                                 </div>
+                                <div className="youtube-embed-row">
+                                  <Field
+                                    label="Embed YouTube Video (privacy-enhanced)"
+                                    hint={
+                                      question.youtube_url?.trim()
+                                        ? youtubeParsed
+                                          ? `Valid embed ready (${youtubeParsed.id})`
+                                          : 'Enter a valid youtube.com/watch?v=... or youtu.be/... link'
+                                        : 'Optional video stimulus played safely in exam mode'
+                                    }
+                                  >
+                                    <input
+                                      value={question.youtube_url || ''}
+                                      onChange={(e) => updateQuestion(index, { youtube_url: e.target.value })}
+                                      placeholder="https://www.youtube.com/watch?v=..."
+                                    />
+                                  </Field>
+                                  <Field label="Start (sec)">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={question.youtube_start || 0}
+                                      onChange={(e) => updateQuestion(index, { youtube_start: Number(e.target.value) || 0 })}
+                                    />
+                                  </Field>
+                                  <Field label="End (sec)">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={question.youtube_end || 0}
+                                      onChange={(e) => updateQuestion(index, { youtube_end: Number(e.target.value) || 0 })}
+                                    />
+                                  </Field>
+                                </div>
                                 {question.image_data_url && (
                                   <div className="question-media-preview">
                                     <img
                                       src={question.image_data_url}
-                                      alt={`Diagram for question ${question.label || index + 1}`}
+                                      alt={question.media_caption || `Diagram for question ${question.label || index + 1}`}
                                     />
+                                    <Field label="Diagram caption (optional)">
+                                      <input
+                                        value={question.media_caption || ''}
+                                        onChange={(e) => updateQuestion(index, { media_caption: e.target.value })}
+                                        placeholder="Figure 1: Supply & demand shift diagram"
+                                      />
+                                    </Field>
                                   </div>
                                 )}
                                 {question.video_data_url && (
@@ -2345,6 +3105,19 @@ export function Builder({
                           placeholder="e.g. Calculus optimization, Macroeconomics, Electrochemistry…"
                         />
                       </Field>
+                      <Field label="AI Authoring Style">
+                        <select
+                          disabled={lockQuestions}
+                          value={authorMode}
+                          onChange={(e) => setAuthorMode(e.target.value as any)}
+                        >
+                          <option value="standard">Standard Exam Paper</option>
+                          <option value="apostol_proof">Apostol Proof &amp; Derivation</option>
+                          <option value="ib_examiner">IB Criterion A–D Examiner</option>
+                          <option value="socratic_counter">Socratic Counterexample</option>
+                          <option value="trap_auditor">Trap &amp; Edge-Case Focus</option>
+                        </select>
+                      </Field>
                       <Toggle
                         label="Train from live online syllabus & past-paper data (Google Search)"
                         checked={useOnlineData}
@@ -2357,9 +3130,29 @@ export function Builder({
                       />
                     </div>
                   )}
-                  <label className="file-pick-label">
-                    <Upload size={15} />
-                    {fileName ? 'Replace ' + fileName : 'Upload PDF, Word, or text file'}
+                  <div className="ai-file-import-box">
+                    <label className="file-pick-label">
+                      <Upload size={15} />
+                      {fileAnalyzerBusy
+                        ? 'Analyzing with Gemini…'
+                        : fileName
+                          ? `Replace ${fileName}`
+                          : 'Analyze PDF, Image, Word, Excel, or Slides'}
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.xlsx,.xls,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp"
+                        disabled={lockQuestions || busy || aiBusy || fileAnalyzerBusy}
+                        onChange={analyzeRichFile}
+                      />
+                    </label>
+                    <Toggle
+                      label="Auto-draw diagram from uploaded document"
+                      checked={autoDiagramImport}
+                      onChange={setAutoDiagramImport}
+                    />
+                  </div>
+                  <label className="file-pick-label" style={{ marginTop: 6 }}>
+                    <FileText size={14} /> Quick local text extract (.pdf/.docx/.txt)
                     <input
                       type="file"
                       accept=".pdf,.docx,.txt,.md,.csv"
@@ -3440,6 +4233,113 @@ export function Builder({
         questions={questions}
         onClose={() => setPreviewOpen(false)}
       />
+
+      <MathGuideModal
+        open={mathGuideOpen}
+        onClose={() => setMathGuideOpen(false)}
+        onInsert={(snippet) => {
+          const targetIdx = openQuestion >= 0 && openQuestion < questions.length ? openQuestion : 0;
+          if (!lockQuestions && questions[targetIdx]) {
+            updateQuestion(targetIdx, {
+              prompt: questions[targetIdx].prompt ? `${questions[targetIdx].prompt} ${snippet}` : snippet,
+            });
+            showToast(`Inserted formatting snippet into Q${questions[targetIdx].label || targetIdx + 1}.`, 'success');
+          }
+        }}
+      />
+
+      {paletteOpen && (
+        <div className="modal-backdrop command-palette-backdrop" onClick={() => setPaletteOpen(false)}>
+          <div className="command-palette-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Builder command palette">
+            <div className="command-palette-head">
+              <Search size={16} />
+              <input
+                autoFocus
+                value={paletteQuery}
+                onChange={(e) => setPaletteQuery(e.target.value)}
+                placeholder="Jump to question (e.g. 1.2a), add subpart, open Preview, or toggle X-Ray…"
+              />
+              <button type="button" className="icon-button" onClick={() => setPaletteOpen(false)} aria-label="Close palette">
+                ×
+              </button>
+            </div>
+            <div className="command-palette-list">
+              {[
+                {
+                  id: 'cmd-add-q',
+                  label: '+ Add new Question',
+                  meta: 'Action',
+                  run: () => !lockQuestions && addQuestion('long'),
+                },
+                {
+                  id: 'cmd-add-sub',
+                  label: '+ Add Subpart to selected Question',
+                  meta: 'Action',
+                  run: () => !lockQuestions && openQuestion >= 0 && addSubpart(openQuestion, 'alpha'),
+                },
+                {
+                  id: 'cmd-add-sec',
+                  label: '+ Add new Section & TBA',
+                  meta: 'Action',
+                  run: () => !lockQuestions && addQuestion('section'),
+                },
+                {
+                  id: 'cmd-math-guide',
+                  label: 'Open Math, Symbols & Table Guide',
+                  meta: 'Help',
+                  run: () => setMathGuideOpen(true),
+                },
+                {
+                  id: 'cmd-preview',
+                  label: 'Open Print / PDF Preview',
+                  meta: 'View',
+                  run: () => setPreviewOpen(true),
+                },
+                ...(editId && !practiceOnly
+                  ? [
+                      {
+                        id: 'cmd-xray',
+                        label: `${xrayView ? 'Hide' : 'Show'} Outline X-Ray Heatmap`,
+                        meta: 'Analytics',
+                        run: () => {
+                          const next = !xrayView;
+                          setXrayView(next);
+                          if (next && !matrixData) loadLiveMonitoring(true);
+                        },
+                      },
+                    ]
+                  : []),
+                ...questions.map((q, idx) => ({
+                  id: `q-jump-${idx}`,
+                  label: `${q.question_type === 'section' ? q.label || 'Section' : `Q${q.label || idx + 1}`}: ${(q.prompt || q.source || 'Empty').slice(0, 64)}`,
+                  meta: q.question_type === 'section' ? 'Section' : `${q.marks || 0}m`,
+                  run: () => {
+                    setActiveCell('questions');
+                    setSectionFilterId('all');
+                    setOpenQuestion(idx);
+                  },
+                })),
+              ]
+                .filter((cmd) => cmd.label.toLowerCase().includes(paletteQuery.trim().toLowerCase()))
+                .slice(0, 14)
+                .map((cmd) => (
+                  <button
+                    type="button"
+                    key={cmd.id}
+                    className="command-palette-item"
+                    onClick={() => {
+                      cmd.run();
+                      setPaletteOpen(false);
+                    }}
+                  >
+                    <span>{cmd.label}</span>
+                    <small>{cmd.meta}</small>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

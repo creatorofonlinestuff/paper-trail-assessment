@@ -3,6 +3,7 @@ import { auth, googleAuthProvider } from './firebase';
 import { sb as demoOrLegacySb, configured as supabaseConfigured } from './supabaseClient';
 import {
   buildAssessmentSavePayload,
+  classifyWorkspaceError,
   isGradableQuestion,
   makeCode,
   normalizeQuestionRowsForUpsert,
@@ -126,19 +127,84 @@ async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, strin
   };
 }
 
+function logCloudDiagnostic(stage: string, details: Record<string, unknown>) {
+  try {
+    console.warn(`[Papertrail SaveDiagnostic] ${stage}`, details);
+  } catch {}
+}
+
+async function withWriteRetry<T>(
+  operation: string,
+  fn: (attempt: number) => Promise<T>,
+  options: { maxRetries?: number } = {},
+): Promise<T> {
+  const maxRetries = Math.max(0, options.maxRetries ?? 2);
+  const backoffMs = [450, 1100];
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const startedAt = Date.now();
+    try {
+      const result = await fn(attempt);
+      if (attempt > 0) {
+        logCloudDiagnostic(`${operation}.recovered`, {
+          attempt: attempt + 1,
+          elapsedMs: Date.now() - startedAt,
+        });
+      }
+      return result;
+    } catch (error: any) {
+      lastError = error;
+      const classified = classifyWorkspaceError(error);
+      logCloudDiagnostic(`${operation}.failed`, {
+        attempt: attempt + 1,
+        elapsedMs: Date.now() - startedAt,
+        kind: classified.kind,
+        retryable: classified.retryable,
+        status: error?.status ?? null,
+        sqlCode: error?.sqlCode ?? error?.code ?? null,
+        detail: error?.detail || error?.message || '',
+      });
+      if (!classified.retryable || attempt >= maxRetries) {
+        if (error && typeof error === 'object') {
+          error.errorKind = error.errorKind || classified.kind;
+          error.retryable = classified.retryable;
+        }
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt] ?? 1200));
+    }
+  }
+  throw lastError;
+}
+
 async function cloudFetch<T = any>(path: string, init: RequestInit = {}, mode?: SessionMode): Promise<T> {
   const headers = await getCloudHeaders(mode);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 22000) : null;
   let res: Response;
   try {
     res = await fetch(path, {
       ...init,
+      signal: init.signal || controller?.signal,
       headers: {
         ...headers,
         ...(init.headers || {}),
       },
     });
   } catch (networkErr: any) {
-    throw new Error(networkErr?.message || 'Unable to reach Papertrail server. Check your connection and try again.');
+    const isAbort = networkErr?.name === 'AbortError';
+    const err: any = new Error(
+      isAbort
+        ? 'Request timed out waiting for the Papertrail server. Your edits are intact—please retry.'
+        : networkErr?.message || 'Unable to reach Papertrail server. Check your connection and try again.',
+    );
+    err.name = networkErr?.name || (isAbort ? 'AbortError' : 'NetworkError');
+    err.status = isAbort ? 408 : 0;
+    err.errorKind = 'network_timeout';
+    throw err;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -147,6 +213,9 @@ async function cloudFetch<T = any>(path: string, init: RequestInit = {}, mode?: 
     );
     err.status = res.status;
     err.code = data?.code;
+    err.sqlCode = data?.sqlCode;
+    err.detail = data?.detail;
+    err.errorKind = data?.errorKind;
     err.sebConfigUrl = data?.sebConfigUrl;
     throw err;
   }
@@ -318,21 +387,28 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return this.getMe();
     },
 
-    async updateProfile(patch: { username?: string; display_name?: string; palette?: string }) {
-      if (isCloud) {
-        return cloudFetch<{ profile: any }>('/api/cloud/me', {
-          method: 'PATCH',
-          body: JSON.stringify(patch),
-        });
-      }
-      const allowed: Record<string, unknown> = {};
-      if (patch.username !== undefined) allowed.username = patch.username;
-      if (patch.display_name !== undefined) allowed.display_name = patch.display_name;
-      if (Object.keys(allowed).length) {
-        const { error } = await demoOrLegacySb.from('profiles').update(allowed).eq('id', userId);
-        if (error) throw error;
-      }
-      return this.getMe();
+    async updateProfile(patch: {
+      username?: string;
+      display_name?: string;
+      palette?: string;
+      active_view?: 'teacher' | 'student';
+    }) {
+      return withWriteRetry('updateProfile', async () => {
+        if (isCloud) {
+          return cloudFetch<{ profile: any }>('/api/cloud/me', {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          });
+        }
+        const allowed: Record<string, unknown> = {};
+        if (patch.username !== undefined) allowed.username = patch.username;
+        if (patch.display_name !== undefined) allowed.display_name = patch.display_name;
+        if (Object.keys(allowed).length) {
+          const { error } = await demoOrLegacySb.from('profiles').update(allowed).eq('id', userId);
+          if (error) throw error;
+        }
+        return this.getMe();
+      });
     },
 
     /* ---------- Subjects & Criteria ---------- */
@@ -561,19 +637,20 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       form: Record<string, any>;
       questions: any[];
     }) {
-      if (isCloud) {
-        const saved = await cloudFetch<{ paper: any; questions: any[] }>('/api/cloud/assessments', {
-          method: 'POST',
-          body: JSON.stringify({
-            id: params.id || undefined,
-            practiceOnly: params.practiceOnly,
-            lockQuestions: params.lockQuestions,
-            paper: params.form,
-            questions: params.questions,
-          }),
-        });
-        return { ...saved, schemaWarning: '' };
-      }
+      return withWriteRetry('saveAssessment', async () => {
+        if (isCloud) {
+          const saved = await cloudFetch<{ paper: any; questions: any[] }>('/api/cloud/assessments', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: params.id || undefined,
+              practiceOnly: params.practiceOnly,
+              lockQuestions: params.lockQuestions,
+              paper: params.form,
+              questions: params.questions,
+            }),
+          });
+          return { ...saved, schemaWarning: '' };
+        }
 
       const payload = buildAssessmentSavePayload({
         ownerId: userId,
@@ -703,11 +780,12 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           '). Copy and run the upgrade SQL in Supabase SQL Editor to enable unlimited (0) attempt limits, delivery modes, and saved answer guides.'
         : '';
 
-      return {
-        paper: { id, code, ...payload },
-        questions: params.questions,
-        schemaWarning,
-      };
+        return {
+          paper: { id, code, ...payload },
+          questions: params.questions,
+          schemaWarning,
+        };
+      });
     },
 
     async patchAssessment(
@@ -720,15 +798,29 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         peer_anonymize?: boolean;
       },
     ) {
-      if (isCloud) {
-        return cloudFetch<{ paper: any }>(`/api/cloud/assessments/${id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(patch),
-        });
-      }
-      const { error } = await demoOrLegacySb.from('assessments').update(patch).eq('id', id);
-      if (error) throw error;
-      return { paper: { id, ...patch } };
+      return withWriteRetry('patchAssessment', async () => {
+        if (isCloud) {
+          return cloudFetch<{ paper: any }>(`/api/cloud/assessments/${id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          });
+        }
+        const { error } = await demoOrLegacySb.from('assessments').update(patch).eq('id', id);
+        if (error) throw error;
+        if (patch.results_published === true) {
+          await demoOrLegacySb
+            .from('attempts')
+            .update({ result_visibility_override: 'inherit', published_at: new Date().toISOString() })
+            .eq('assessment_id', id)
+            .eq('status', 'submitted');
+        } else if (patch.results_published === false) {
+          await demoOrLegacySb
+            .from('attempts')
+            .update({ result_visibility_override: 'inherit', published_at: null })
+            .eq('assessment_id', id);
+        }
+        return { paper: { id, ...patch } };
+      });
     },
 
     /* ---------- Submissions, Grading Matrix, Extra Time & Publication ---------- */
@@ -868,12 +960,13 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         feedback: string;
       }>,
     ) {
-      if (isCloud) {
-        return cloudFetch(`/api/cloud/attempts/${attemptId}/grades`, {
-          method: 'PUT',
-          body: JSON.stringify({ grades }),
-        });
-      }
+      return withWriteRetry('saveGrades', async () => {
+        if (isCloud) {
+          return cloudFetch(`/api/cloud/attempts/${attemptId}/grades`, {
+            method: 'PUT',
+            body: JSON.stringify({ grades }),
+          });
+        }
       const rows = grades.map((g) => ({
         attempt_id: attemptId,
         question_id: g.question_id,
@@ -883,8 +976,9 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         updated_at: new Date().toISOString(),
       }));
       const { error } = await demoOrLegacySb.from('question_grades').upsert(rows, { onConflict: 'attempt_id,question_id' });
-      if (error) throw error;
-      return { saved: rows.length };
+        if (error) throw error;
+        return { saved: rows.length };
+      });
     },
 
     /* ---------- Peer Assessment Creator Check & Classmate Peer Grading ---------- */
@@ -954,6 +1048,27 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         });
       }
       return this.saveGrades(attemptId, grades);
+    },
+
+    async publishPeerReview(assessmentId: string, attemptId: string, publish = true) {
+      if (isCloud) {
+        return cloudFetch<{
+          attempt_id: string;
+          is_published: boolean;
+          published_at: string | null;
+          count: number;
+        }>(`/api/cloud/peer-reviews/${assessmentId}/attempts/${attemptId}/publish`, {
+          method: 'POST',
+          body: JSON.stringify({ publish }),
+        });
+      }
+      await this.setAttemptPublish(attemptId, publish);
+      return {
+        attempt_id: attemptId,
+        is_published: publish,
+        published_at: publish ? new Date().toISOString() : null,
+        count: 1,
+      };
     },
 
     async getGraderBundle(attempt: any) {
@@ -1168,31 +1283,41 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
 
     async saveExamResponses(
       attemptId: string,
-      items: Array<{ question_id: string; answer: unknown; flagged: boolean }>,
+      items: Array<{
+        question_id: string;
+        answer: unknown;
+        flagged: boolean;
+        confidence_wager?: number | null;
+        telemetry?: Record<string, unknown> | object;
+      }>,
       sebMode = false,
       ownerPreview = false,
     ) {
-      if (isCloud) {
-        const endpoint =
-          sebMode && !ownerPreview
-            ? `/api/exam/${attemptId}/responses`
-            : `/api/cloud/attempts/${attemptId}/responses${ownerPreview ? '?owner_preview=1' : ''}`;
-        return cloudFetch(endpoint, {
-          method: 'PUT',
-          headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined,
-          body: JSON.stringify({ items, owner_preview: ownerPreview }),
-        });
-      }
+      return withWriteRetry('saveExamResponses', async () => {
+        if (isCloud) {
+          const endpoint =
+            sebMode && !ownerPreview
+              ? `/api/exam/${attemptId}/responses`
+              : `/api/cloud/attempts/${attemptId}/responses${ownerPreview ? '?owner_preview=1' : ''}`;
+          return cloudFetch(endpoint, {
+            method: 'PUT',
+            headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined,
+            body: JSON.stringify({ items, owner_preview: ownerPreview }),
+          });
+        }
       const rows = items.map((item) => ({
         attempt_id: attemptId,
         question_id: item.question_id,
         student_id: userId,
         answer: item.answer ?? '',
         flagged: Boolean(item.flagged),
+        confidence_wager: item.confidence_wager ?? null,
+        telemetry: item.telemetry || {},
       }));
       const { error } = await demoOrLegacySb.from('responses').upsert(rows, { onConflict: 'attempt_id,question_id' });
       if (error) throw error;
-      return { saved: rows.length };
+        return { saved: rows.length };
+      });
     },
 
     async submitAttempt(attemptId: string, sebMode = false, ownerPreview = false) {

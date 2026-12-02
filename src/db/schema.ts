@@ -21,6 +21,7 @@ export const users = pgTable('users', {
   passwordHash: text('password_hash'),
   authType: text('auth_type').notNull().default('firebase'),
   role: text('role').notNull().default('student'),
+  activeView: text('active_view').notNull().default('teacher'),
   palette: text('palette').notNull().default('roseberry-mint'),
   studentCode: text('student_code'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -97,12 +98,22 @@ export const questions = pgTable('questions', {
     .references(() => assessments.id, { onDelete: 'cascade' })
     .notNull(),
   position: integer('position').notNull().default(0),
+  parentId: text('parent_id').notNull().default(''),
+  subpartStyle: text('subpart_style').notNull().default('alpha'),
   label: text('label').notNull().default(''),
   prompt: text('prompt').notNull(),
   source: text('source').notNull().default(''),
   imageDataUrl: text('image_data_url').notNull().default(''),
+  mediaCaption: text('media_caption').notNull().default(''),
   videoDataUrl: text('video_data_url').notNull().default(''),
+  youtubeUrl: text('youtube_url').notNull().default(''),
+  youtubeStart: integer('youtube_start').notNull().default(0),
+  youtubeEnd: integer('youtube_end').notNull().default(0),
   geogebraConfig: text('geogebra_config').notNull().default(''),
+  graphConfig: text('graph_config').notNull().default(''),
+  splitStimulus: boolean('split_stimulus').notNull().default(false),
+  proofMode: boolean('proof_mode').notNull().default(false),
+  bloomLevel: text('bloom_level').notNull().default(''),
   referenceFilesJson: jsonb('reference_files_json')
     .$type<Array<{ name: string; mime: string; data_url: string; text_excerpt?: string }>>()
     .notNull()
@@ -149,6 +160,8 @@ export const responses = pgTable(
     studentUid: text('student_uid').notNull(),
     answerJson: jsonb('answer_json').$type<unknown>(),
     flagged: boolean('flagged').notNull().default(false),
+    confidenceWager: integer('confidence_wager'),
+    telemetryJson: jsonb('telemetry_json').$type<Record<string, any>>().notNull().default({}),
     marksAwarded: doublePrecision('marks_awarded'),
     criterionMarks: jsonb('criterion_marks').$type<Record<string, number>>().notNull().default({}),
     feedback: text('feedback').notNull().default(''),
@@ -175,6 +188,8 @@ export const peerReviews = pgTable(
     marksAwarded: doublePrecision('marks_awarded'),
     criterionMarks: jsonb('criterion_marks').$type<Record<string, number>>().notNull().default({}),
     feedback: text('feedback').notNull().default(''),
+    isPublished: boolean('is_published').notNull().default(false),
+    publishedAt: timestamp('published_at'),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [

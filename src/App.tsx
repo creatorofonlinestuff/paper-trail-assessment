@@ -19,7 +19,10 @@ import {
   readLocalJson,
   saveDisplayPreferences,
 } from './lib/storageUtils';
-import { parseUrlAssessmentCode } from './lib/paperUtils';
+import {
+  classifyWorkspaceError,
+  parseUrlAssessmentCode,
+} from './lib/paperUtils';
 import { AIChatbot } from './components/AIChatbot';
 import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
 import { TeacherPortal } from './components/TeacherPortal';
@@ -46,10 +49,35 @@ export default function App() {
   const [chatbotDraft, setChatbotDraft] = useState<{ nonce: number; questions: any[] } | null>(null);
   const [palette, setPalette] = useState<string>(DISPLAY_DEFAULTS.palette);
   const [quotaBanner, setQuotaBanner] = useState(false);
+  const [readingRulerOn, setReadingRulerOn] = useState(false);
+  const [rulerY, setRulerY] = useState<number>(240);
   const urlJoinCode = useMemo(
     () => (typeof window !== 'undefined' ? parseUrlAssessmentCode(window.location.search) : ''),
     [],
   );
+
+  useEffect(() => {
+    const syncPrefs = (ev?: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail && typeof detail.readingRuler === 'boolean') {
+        setReadingRulerOn(detail.readingRuler);
+      } else {
+        setReadingRulerOn(document.documentElement.dataset.appReadingRuler === 'on');
+      }
+    };
+    syncPrefs();
+    window.addEventListener('papertrail:display-prefs', syncPrefs);
+    return () => window.removeEventListener('papertrail:display-prefs', syncPrefs);
+  }, []);
+
+  useEffect(() => {
+    if (!readingRulerOn) return;
+    const onMove = (e: PointerEvent) => {
+      setRulerY(Math.max(24, Math.min(window.innerHeight - 24, e.clientY)));
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onMove);
+  }, [readingRulerOn]);
 
   useEffect(() => {
     const onQuota = () => setQuotaBanner(true);
@@ -139,13 +167,17 @@ export default function App() {
         if (!alive) return;
         setProfile(res.profile);
         setTeacherExists(res.teacherExists);
+        if (res.profile?.active_view === 'student' && !String(res.profile?.id || '').startsWith('guest_')) {
+          setPracticeMode(true);
+        }
         setProfileIssue('');
         setLoading(false);
       })
       .catch((error: any) => {
         if (!alive) return;
+        const classified = classifyWorkspaceError(error);
         setProfile(null);
-        setProfileIssue(error?.message || 'We could not load your workspace account.');
+        setProfileIssue(classified.userMessage);
         setLoading(false);
       });
 
@@ -230,6 +262,18 @@ export default function App() {
             <Button onClick={() => setProfileRetry((value) => value + 1)}>
               <ArrowRight size={15} /> Retry
             </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                try {
+                  localStorage.clear();
+                  sessionStorage.clear();
+                } catch {}
+                window.location.href = window.location.origin;
+              }}
+            >
+              Clear cache &amp; reset
+            </Button>
             <Button variant="secondary" onClick={handleSignOut}>
               Sign out
             </Button>
@@ -239,7 +283,7 @@ export default function App() {
     );
   }
 
-  if (profile.role === 'student' && teacherExists === false) {
+  if (profile.role === 'student' && teacherExists === false && activeSession.mode !== 'guest') {
     return (
       <TeacherClaimScreen
         profile={profile}
@@ -250,8 +294,10 @@ export default function App() {
     );
   }
 
+  const canUseDualWorkspace =
+    profile.role === 'teacher' || (activeSession.mode !== 'guest' && !String(profile.id || '').startsWith('guest_'));
   const effectiveRole: 'teacher' | 'student' =
-    profile.role === 'teacher' && !practiceMode ? 'teacher' : 'student';
+    canUseDualWorkspace && !practiceMode ? 'teacher' : 'student';
 
   return (
     <>
@@ -270,6 +316,14 @@ export default function App() {
         </div>
       )}
 
+      {readingRulerOn && (
+        <div
+          className="reading-ruler-band"
+          style={{ top: `${rulerY - 26}px` }}
+          aria-hidden="true"
+        />
+      )}
+
       {effectiveRole === 'teacher' ? (
         <TeacherPortal
           profile={profile}
@@ -279,6 +333,9 @@ export default function App() {
           onPractice={(assessment) => {
             setPracticeAssessment(assessment || null);
             setPracticeMode(true);
+            if (canUseDualWorkspace && activeSession.mode === 'cloud') {
+              workspace.updateProfile({ active_view: 'student' }).catch(() => {});
+            }
           }}
           onOpenChatbot={() => setChatbotOpen(true)}
           chatbotDraft={chatbotDraft}
@@ -290,9 +347,9 @@ export default function App() {
           profile={profile}
           workspace={workspace}
           demoMode={activeSession.mode === 'demo'}
-          teacherMode={profile.role === 'teacher'}
+          teacherMode={canUseDualWorkspace}
           initialAssessment={
-            profile.role === 'teacher'
+            canUseDualWorkspace
               ? practiceAssessment
               : memorySession?.guestCode
                 ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
@@ -303,6 +360,9 @@ export default function App() {
           onReturnTeacher={() => {
             setPracticeAssessment(null);
             setPracticeMode(false);
+            if (canUseDualWorkspace && activeSession.mode === 'cloud') {
+              workspace.updateProfile({ active_view: 'teacher' }).catch(() => {});
+            }
           }}
           onSignOut={handleSignOut}
           onOpenChatbot={() => setChatbotOpen(true)}
@@ -319,7 +379,7 @@ export default function App() {
         role={effectiveRole}
         workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
         onInsertDraftQuestions={
-          profile.role === 'teacher'
+          canUseDualWorkspace
             ? (draftQuestions) => {
                 setPracticeMode(false);
                 setChatbotDraft({ nonce: Date.now(), questions: draftQuestions });

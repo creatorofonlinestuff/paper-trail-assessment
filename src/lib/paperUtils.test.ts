@@ -33,6 +33,18 @@ import {
   buildRecentProgressPoints,
   shouldShowStrictTimeUpScreen,
   computeAdaptiveDebateState,
+  computeHierarchicalQuestionLabels,
+  resolveDefaultGradingPresetId,
+  computeConfidenceBettingOutcome,
+  summarizeConfidenceBetting,
+  normalizeQuestionTelemetry,
+  summarizeHesitationHeatmap,
+  computeRolledUpQuestionMarks,
+  parseYouTubeEmbed,
+  evaluatePlotterExpression,
+  computePaperRigorRadar,
+  classifyWorkspaceError,
+  computeQuestionHeatStats,
 } from './paperUtils';
 import { hasMathNotation, MATH_SNIPPETS, tokenizeMathText } from './mathFormat';
 import { evaluateSciExpression } from '../components/ScientificCalculator';
@@ -608,11 +620,12 @@ test('multi-board curricula and 100% ultra-strict examiner presets cover IB, Cam
   assert.ok(ULTRA_STRICT_EXAMINER_PROMPT.includes('MAXIMUM CHIEF-EXAMINER STRICTNESS'));
   assert.ok(ULTRA_STRICT_EXAMINER_PROMPT.includes('Cambridge'));
   assert.ok(ULTRA_STRICT_EXAMINER_PROMPT.includes('CBSE'));
-  assert.equal(BUILT_IN_GRADING_PRESETS.length, 6);
+  assert.equal(BUILT_IN_GRADING_PRESETS.length, 7);
   assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_ultra_strict__' && p.strictness === 'ultra_strict'));
   assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_cambridge_strict__' && p.board === 'Cambridge'));
   assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_cbse_strict__' && p.board === 'CBSE'));
   assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_ib_langlit_strict__' && p.id));
+  assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_pyp_early__' && p.strictness === 'balanced'));
 });
 
 test('redactPreviewForScheduledTest conceals questions, points, and instructions while scheduled lock is active', () => {
@@ -791,6 +804,190 @@ test('shouldShowStrictTimeUpScreen & computeAdaptiveDebateState enforce strict t
   assert.equal(computeAdaptiveDebateState([{ claim: 3, evidence: 4, rebuttal: 3 }]).rigor, 'accessible');
   assert.equal(computeAdaptiveDebateState([{ claim: 9, evidence: 8, rebuttal: 8 }]).rigor, 'rigorous');
 });
+
+test('computeHierarchicalQuestionLabels numbers questions as section.question (1.1, 1.2, 2.1) and preserves section TBA', () => {
+  const numbered = computeHierarchicalQuestionLabels([
+    { id: 's1', question_type: 'section', prompt: 'Section 1: Algebra', source: 'Spend 20 mins; show full working' },
+    { id: 'q1', question_type: 'short', prompt: 'Solve 2x = 8', marks: 2 },
+    { id: 'q2', question_type: 'calculation_sci', prompt: 'Integrate x^2', marks: 4 },
+    { id: 's2', question_type: 'section', prompt: 'Section 2: Extended', source: 'Answer one essay only' },
+    { id: 'q3', question_type: 'long', prompt: 'Evaluate impacts', marks: 10 },
+  ]);
+  assert.deepEqual(
+    numbered.map((item) => item.label),
+    ['Section 1', '1.1', '1.2', 'Section 2', '2.1'],
+  );
+
+  const sections = extractPaperSections(numbered);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].tba, 'Spend 20 mins; show full working');
+  assert.equal(sections[0].totalMarks, 6);
+  assert.equal(sections[1].tba, 'Answer one essay only');
+  assert.equal(sections[1].totalMarks, 10);
+});
+
+test('resolveDefaultGradingPresetId automatically picks strict embedded preset by curriculum & level', () => {
+  assert.equal(resolveDefaultGradingPresetId('Kindergarten / Early Years', 'Counting & Shapes'), '__preset_pyp_early__');
+  assert.equal(resolveDefaultGradingPresetId('IB DP HL', 'English Language & Literature'), '__preset_ib_langlit_strict__');
+  assert.equal(resolveDefaultGradingPresetId('Cambridge IGCSE', 'Physics 0625', 'Cambridge'), '__preset_cambridge_strict__');
+  assert.equal(resolveDefaultGradingPresetId('CBSE Class 12', 'Chemistry', 'CBSE'), '__preset_cbse_strict__');
+  assert.equal(resolveDefaultGradingPresetId('IB DP HL', 'Economics HL'), '__preset_brutal_ib__');
+});
+
+test('Confidence Betting computes 2x win, 50-74% push, <50% loss, and aggregates net score', () => {
+  const won = computeConfidenceBettingOutcome({ wager: 50, marksAwarded: 8, maxMarks: 10 });
+  assert.equal(won.outcome, 'won');
+  assert.equal(won.netPoints, 50);
+
+  const push = computeConfidenceBettingOutcome({ wager: 25, marksAwarded: 6, maxMarks: 10 });
+  assert.equal(push.outcome, 'partial');
+  assert.equal(push.netPoints, 0);
+
+  const lost = computeConfidenceBettingOutcome({ wager: 100, marksAwarded: 2, maxMarks: 10 });
+  assert.equal(lost.outcome, 'lost');
+  assert.equal(lost.netPoints, -100);
+
+  const summary = summarizeConfidenceBetting([
+    { confidence_wager: 50, marks_awarded: 9, marks: 10 },
+    { confidence_wager: 25, marks_awarded: 5, marks: 10 },
+    { confidence_wager: 100, marks_awarded: 1, marks: 10 },
+    { confidence_wager: 75, marks_awarded: null, marks: 10 },
+  ]);
+  assert.equal(summary.totalWagered, 250);
+  assert.equal(summary.wins, 1);
+  assert.equal(summary.pushes, 1);
+  assert.equal(summary.losses, 1);
+  assert.equal(summary.pending, 1);
+  assert.equal(summary.netPoints, -50);
+});
+
+test('Panic & Hesitation Heatmap normalizes telemetry and identifies highest friction question', () => {
+  const clean = normalizeQuestionTelemetry({ hoverMs: 4200, focusMs: 18500, backspaces: 14, edits: 22 });
+  assert.deepEqual(clean, { hoverMs: 4200, focusMs: 18500, backspaces: 14, edits: 22 });
+
+  const report = summarizeHesitationHeatmap([
+    { id: 's1', question_type: 'section', label: 'Section 1' },
+    {
+      id: 'q1',
+      question_type: 'short',
+      label: '1.1',
+      telemetry: { hoverMs: 2000, focusMs: 12000, backspaces: 1, edits: 3 },
+    },
+    {
+      id: 'q2',
+      question_type: 'long',
+      label: '1.2',
+      telemetry: { hoverMs: 25000, focusMs: 180000, backspaces: 48, edits: 95 },
+    },
+  ]);
+
+  assert.equal(report.items.length, 2);
+  assert.equal(report.totalBackspaces, 49);
+  assert.equal(report.totalFocusSeconds, 192);
+  assert.equal(report.hottest?.questionId, 'q2');
+  assert.equal(report.hottest?.level, 'high');
+  assert.equal(report.items[0].level, 'calm');
+});
+
+test('nested subparts produce 1.1a/1.1b/1.1(i) labels and computeRolledUpQuestionMarks aggregates parent totals', () => {
+  const labeled = computeHierarchicalQuestionLabels([
+    { id: 'sec-1', question_type: 'section', prompt: 'Section 1' },
+    { id: 'q-parent', question_type: 'long', marks: 2, prompt: 'Main calculus problem' },
+    { id: 'q-sub-a', parent_id: 'q-parent', subpart_style: 'alpha', question_type: 'short', marks: 3, prompt: 'Part a' },
+    { id: 'q-sub-b', parent_id: 'q-parent', subpart_style: 'alpha', question_type: 'short', marks: 4, prompt: 'Part b' },
+    { id: 'q-sub-r', parent_id: 'q-parent', subpart_style: 'roman', question_type: 'short', marks: 2, prompt: 'Part iii' },
+  ]);
+
+  assert.deepEqual(
+    labeled.map((q) => q.label),
+    ['Section 1', '1.1', '1.1a', '1.1b', '1.1(iii)'],
+  );
+
+  const rollup = computeRolledUpQuestionMarks(labeled, 1);
+  assert.equal(rollup.ownMarks, 2);
+  assert.equal(rollup.childCount, 3);
+  assert.equal(rollup.rolledUpMarks, 11);
+});
+
+test('parseYouTubeEmbed produces privacy-enhanced nocookie URLs with timestamps and rejects invalid URLs', () => {
+  const fromWatch = parseYouTubeEmbed('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 15, 90);
+  assert.ok(fromWatch);
+  assert.equal(fromWatch.id, 'dQw4w9WgXcQ');
+  assert.ok(fromWatch.embedUrl.startsWith('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ'));
+  assert.ok(fromWatch.embedUrl.includes('start=15'));
+  assert.ok(fromWatch.embedUrl.includes('end=90'));
+
+  const fromShort = parseYouTubeEmbed('https://youtu.be/M7lc1UVf-VE');
+  assert.equal(fromShort?.id, 'M7lc1UVf-VE');
+  assert.equal(parseYouTubeEmbed('https://evil.example.com/watch?v=dQw4w9WgXcQ'), null);
+});
+
+test('evaluatePlotterExpression safely evaluates polynomials, implicit multiplication, trig, and rejects unsafe input', () => {
+  assert.equal(evaluatePlotterExpression('f(x) = 2x^2 - 3x + 1', 3), 10);
+  assert.ok(Math.abs((evaluatePlotterExpression('y = 2sin(x) + cos(0)', Math.PI / 2) ?? 0) - 3) < 1e-9);
+  assert.equal(evaluatePlotterExpression('1 / x', 0), null);
+  assert.equal(evaluatePlotterExpression('process.exit(1)', 2), null);
+});
+
+test('computePaperRigorRadar summarizes estimated solving minutes and higher-order cognitive weighting', () => {
+  const radar = computePaperRigorRadar(
+    [
+      { question_type: 'multiple_choice', marks: 2, prompt: 'State the SI unit of force.' },
+      { question_type: 'long', marks: 8, prompt: 'Prove that f(x) is strictly increasing and evaluate its limit.' },
+    ],
+    'Answer all questions.',
+  );
+  assert.ok(radar.estimatedMinutes >= 12);
+  assert.equal(radar.higherOrderPercent, 80);
+  assert.equal(radar.recallPercent, 20);
+  assert.ok(radar.summaryPill.includes('80% Higher-Order'));
+});
+
+test('classifyWorkspaceError distinguishes network timeouts, validation failures, auth errors, and conflicts', () => {
+  const timeoutErr = classifyWorkspaceError({ status: 504, message: 'Request timed out' });
+  assert.equal(timeoutErr.kind, 'network_timeout');
+  assert.equal(timeoutErr.retryable, true);
+
+  const schemaErr = classifyWorkspaceError({ status: 400, message: 'invalid input syntax for type uuid' });
+  assert.equal(schemaErr.kind, 'schema_validation');
+  assert.equal(schemaErr.retryable, false);
+
+  const conflictErr = classifyWorkspaceError({ status: 409, message: 'Paper code already taken' });
+  assert.equal(conflictErr.kind, 'conflict');
+
+  const authErr = classifyWorkspaceError({ status: 401, message: 'Unauthorized' });
+  assert.equal(authErr.kind, 'auth');
+});
+
+test('computeQuestionHeatStats calculates Outline X-Ray class averages per gradable question', () => {
+  const stats = computeQuestionHeatStats(
+    [
+      { id: 'q1', question_type: 'short', label: '1.1', marks: 10 },
+      { id: 'q2', question_type: 'long', label: '1.2', marks: 10 },
+      { id: 'q3', question_type: 'short', label: '1.3', marks: 5 },
+    ],
+    [
+      { id: 'a1', status: 'submitted' },
+      { id: 'a2', status: 'in_progress' },
+      { id: 'a3', status: 'joined' },
+    ],
+    [
+      { attempt_id: 'a1', question_id: 'q1', marks_awarded: 9 },
+      { attempt_id: 'a2', question_id: 'q1', marks_awarded: 8 },
+      { attempt_id: 'a1', question_id: 'q2', marks_awarded: 3 },
+      { attempt_id: 'a2', question_id: 'q2', marks_awarded: 4 },
+      { attempt_id: 'a3', question_id: 'q3', marks_awarded: 5 },
+    ],
+  );
+
+  assert.equal(stats.get('q1')?.status, 'mastered');
+  assert.equal(stats.get('q1')?.avgPercent, 85);
+  assert.equal(stats.get('q2')?.status, 'struggle');
+  assert.equal(stats.get('q2')?.avgPercent, 35);
+  assert.equal(stats.get('q3')?.status, 'ungraded');
+});
+
+
 
 
 

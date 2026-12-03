@@ -11,12 +11,16 @@ import {
   Eye,
   EyeOff,
   FileJson,
+  Hourglass,
   Lock,
   MessageSquare,
+  Pause,
+  Play,
   Send,
   Sparkles,
   Square,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import { SavedGradingPrompt, WorkspaceClient } from '../lib/cloudClient';
@@ -713,7 +717,27 @@ export function GradingMatrix({
   const handleForceFinalize = async (row: MatrixRow) => {
     try {
       await workspace.forceFinalizeAttempt(row.attemptId);
-      onNotice(`Finalized submission for ${row.studentName}.`, 'success');
+      onNotice(`Force-submitted script for ${row.studentName}.`, 'success');
+      await onReload();
+    } catch (err) {
+      onNotice(messageOf(err), 'error');
+    }
+  };
+
+  const handleTogglePause = async (row: MatrixRow, paused: boolean) => {
+    try {
+      await workspace.pauseAttempt(row.attemptId, paused);
+      onNotice(paused ? `Paused ${row.studentName}'s timer.` : `Resumed ${row.studentName}'s timer.`, 'success');
+      await onReload();
+    } catch (err) {
+      onNotice(messageOf(err), 'error');
+    }
+  };
+
+  const handleUnlockAttempt = async (row: MatrixRow) => {
+    try {
+      await workspace.unlockAttempt(row.attemptId);
+      onNotice(`Unlocked exam window for ${row.studentName}.`, 'success');
       await onReload();
     } catch (err) {
       onNotice(messageOf(err), 'error');
@@ -1004,6 +1028,34 @@ export function GradingMatrix({
         </div>
       </div>
 
+      {(() => {
+        const flaggedAttempts = (attempts || []).filter(
+          (a) => a.status !== 'submitted' && (Number(a.focus_loss_count || 0) > 0 || Boolean(a.proctor_locked)),
+        );
+        if (!flaggedAttempts.length || readOnly) return null;
+        return (
+          <div className="live-focus-alert-banner" role="alert">
+            <div className="live-focus-alert-head">
+              <AlertTriangle size={18} />
+              <div>
+                <strong>
+                  LIVE PROCTOR ALERT · {flaggedAttempts.length} active student
+                  {flaggedAttempts.length === 1 ? ' has' : 's have'} focus exits or window lock
+                </strong>
+                <span>
+                  {flaggedAttempts
+                    .map(
+                      (a) =>
+                        `${a.student?.display_name || 'Student'} (${a.focus_loss_count || 0} exit${Number(a.focus_loss_count || 0) === 1 ? '' : 's'}${a.proctor_locked ? ' · LOCKED' : ''})`,
+                    )
+                    .join(' · ')}
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       <div className="matrix-scroll" role="region" aria-label="Question by question grading matrix">
         <table className="grading-matrix-table">
           <thead>
@@ -1041,7 +1093,9 @@ export function GradingMatrix({
           <tbody>
             {matrix.rows.map((row) => {
               const attemptObj = attempts.find((a) => a.id === row.attemptId);
-              const lifecycle = computeAttemptLifecycleState({ status: row.status, ends_at: row.endsAt });
+              const lifecycle = computeAttemptLifecycleState(
+                attemptObj || { status: row.status, ends_at: row.endsAt },
+              );
               const rowSelected = selectedAttemptIds.includes(row.attemptId);
               const rowPeers = (peerReviews || []).filter((p) => p.attempt_id === row.attemptId);
               const isPeerPublished = rowPeers.some((p) => Boolean(p.is_published));
@@ -1066,9 +1120,11 @@ export function GradingMatrix({
                         <span>
                           {row.submittedAt
                             ? new Date(row.submittedAt).toLocaleDateString()
-                            : lifecycle === 'time_up'
-                              ? 'Time up (frozen)'
-                              : 'In progress'}
+                            : lifecycle === 'paused'
+                              ? 'Paused by teacher'
+                              : lifecycle === 'time_up'
+                                ? 'Time up (frozen)'
+                                : 'In progress'}
                           {row.extraTimeMinutes > 0 ? ` · +${row.extraTimeMinutes}m` : ''}
                         </span>
                         {(() => {
@@ -1091,6 +1147,8 @@ export function GradingMatrix({
                     <span className={'status-label ' + lifecycle}>
                       {lifecycle === 'submitted' ? (
                         <CheckCircle2 size={13} />
+                      ) : lifecycle === 'paused' ? (
+                        <Hourglass size={13} />
                       ) : lifecycle === 'time_up' ? (
                         <Lock size={13} />
                       ) : (
@@ -1098,9 +1156,11 @@ export function GradingMatrix({
                       )}
                       {lifecycle === 'submitted'
                         ? 'Submitted'
-                        : lifecycle === 'time_up'
-                          ? 'Frozen'
-                          : 'Live'}
+                        : lifecycle === 'paused'
+                          ? 'Paused'
+                          : lifecycle === 'time_up'
+                            ? 'Frozen'
+                            : 'Live'}
                     </span>
                   </td>
                   <td>
@@ -1270,6 +1330,19 @@ export function GradingMatrix({
                         )}
                         {!hideRowControls && row.status === 'in_progress' && (
                           <div className="add-time-control">
+                            {Boolean(attemptObj?.proctor_locked) && (
+                              <Button type="button" variant="primary" onClick={() => handleUnlockAttempt(row)}>
+                                <Unlock size={13} /> Unlock
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => handleTogglePause(row, lifecycle !== 'paused')}
+                            >
+                              {lifecycle === 'paused' ? <Play size={13} /> : <Pause size={13} />}
+                              {lifecycle === 'paused' ? 'Resume' : 'Pause'}
+                            </Button>
                             <select
                               value={extraMinutesMap[row.attemptId] || 10}
                               onChange={(e) =>
@@ -1288,11 +1361,9 @@ export function GradingMatrix({
                             <Button type="button" variant="secondary" onClick={() => handleAddTime(row)}>
                               <Clock3 size={13} /> Add
                             </Button>
-                            {lifecycle === 'time_up' && (
-                              <Button type="button" variant="quiet" onClick={() => handleForceFinalize(row)}>
-                                Finalize
-                              </Button>
-                            )}
+                            <Button type="button" variant="danger" onClick={() => handleForceFinalize(row)}>
+                              Force Submit
+                            </Button>
                           </div>
                         )}
                         {!hideRowControls && row.status === 'submitted' && (

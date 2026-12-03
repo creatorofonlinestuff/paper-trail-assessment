@@ -49,7 +49,8 @@ export interface ParsedQuestion {
     | 'numeric'
     | 'geogebra_graph'
     | 'calculation_sci'
-    | 'multimedia_response';
+    | 'multimedia_response'
+    | 'socratic_interrogation';
   marks: number;
   options: string[];
   criteria: QuestionCriterionLink[];
@@ -326,6 +327,7 @@ export function parseUrlAssessmentCode(search = ''): string {
 export interface ProctorLockState {
   locked: boolean;
   warningsRemaining: number;
+  activeStrikes: number;
   severity: 'clear' | 'caution' | 'locked';
 }
 
@@ -333,19 +335,22 @@ export function computeProctorLockState(params: {
   focusLockEnabled?: boolean;
   maxFocusWarnings?: number;
   focusLossCount?: number;
+  focusLossPardoned?: number;
   proctorLocked?: boolean;
 }): ProctorLockState {
   const focusLockEnabled = params.focusLockEnabled !== false;
   const maxWarnings = Math.max(1, Math.min(20, Number(params.maxFocusWarnings ?? 3)));
   const count = Math.max(0, Number(params.focusLossCount ?? 0));
-  const locked = Boolean(params.proctorLocked) || (focusLockEnabled && count >= maxWarnings);
-  const warningsRemaining = Math.max(0, maxWarnings - count);
+  const pardoned = Math.max(0, Math.min(count, Number(params.focusLossPardoned ?? 0)));
+  const activeStrikes = Math.max(0, count - pardoned);
+  const locked = Boolean(params.proctorLocked) || (focusLockEnabled && activeStrikes >= maxWarnings);
+  const warningsRemaining = Math.max(0, maxWarnings - activeStrikes);
   const severity: ProctorLockState['severity'] = locked
     ? 'locked'
-    : count > 0
+    : activeStrikes > 0
       ? 'caution'
       : 'clear';
-  return { locked, warningsRemaining, severity };
+  return { locked, warningsRemaining, activeStrikes, severity };
 }
 
 export function makeCode(): string {
@@ -626,15 +631,22 @@ export function buildAssessmentSavePayload(params: {
   };
 }
 
-export type AttemptLifecycleState = 'joined' | 'in_progress' | 'time_up' | 'submitted';
+export type AttemptLifecycleState = 'joined' | 'in_progress' | 'paused' | 'time_up' | 'submitted';
 
 export function computeAttemptLifecycleState(
-  attempt: { status?: string | null; ends_at?: string | null; endsAt?: string | null } | null | undefined,
+  attempt: {
+    status?: string | null;
+    ends_at?: string | null;
+    endsAt?: string | null;
+    is_paused?: boolean | null;
+    isPaused?: boolean | null;
+  } | null | undefined,
   nowMs: number = Date.now(),
 ): AttemptLifecycleState {
   if (!attempt) return 'joined';
   if (attempt.status === 'submitted') return 'submitted';
   if (attempt.status === 'joined') return 'joined';
+  if (Boolean(attempt.is_paused ?? attempt.isPaused)) return 'paused';
   const endsRaw = attempt.ends_at ?? attempt.endsAt ?? '';
   const endsMs = endsRaw ? new Date(endsRaw).getTime() : NaN;
   if (Number.isFinite(endsMs) && endsMs <= nowMs) {
@@ -1016,6 +1028,7 @@ export function computeHierarchicalQuestionLabels<T extends Record<string, any>>
 
   let sectionIdx = 0;
   let qInSection = 0;
+  let sawItemsBeforeSection = false;
   const parentBaseLabelByKey = new Map<string, string>();
   const subpartCountsByParent = new Map<string, number>();
 
@@ -1024,7 +1037,7 @@ export function computeHierarchicalQuestionLabels<T extends Record<string, any>>
     const selfKeys = [q?.id, q?.client_id].map((v) => String(v || '').trim()).filter(Boolean);
 
     if (qType === 'section') {
-      sectionIdx += 1;
+      sectionIdx = sawItemsBeforeSection && sectionIdx === 0 ? 2 : sectionIdx + 1;
       qInSection = 0;
       const rawLabel = String(q?.label || '').trim();
       const label =
@@ -1034,11 +1047,13 @@ export function computeHierarchicalQuestionLabels<T extends Record<string, any>>
       return { ...q, label };
     }
     if (qType === 'content') {
+      if (sectionIdx === 0) sawItemsBeforeSection = true;
       const rawLabel = String(q?.label || '').trim();
       const label = rawLabel || (sectionIdx > 0 ? `${sectionIdx}.Info` : 'Source');
       return { ...q, label };
     }
 
+    if (sectionIdx === 0) sawItemsBeforeSection = true;
     const parentKey = String(q?.parent_id || q?.parentId || '').trim();
     if (parentKey && parentBaseLabelByKey.has(parentKey)) {
       const parentBase = parentBaseLabelByKey.get(parentKey)!;
@@ -1116,10 +1131,12 @@ export function extractPaperSections(questions: Array<Record<string, any>>): Pap
     const qType = String(q?.question_type || q?.questionType || 'long');
     if (qType === 'section') {
       const secNum = tabs.length + 1;
+      const rawLabel = String(q.label || '').trim();
+      const resolvedLabel = rawLabel && !/^section\s*\d+$/i.test(rawLabel) ? rawLabel : `Section ${secNum}`;
       current = {
         id: String(q.id || `sec-${idx}`),
-        label: String(q.label || `Section ${secNum}`),
-        title: String(q.prompt || q.label || `Section ${secNum}`).slice(0, 80),
+        label: resolvedLabel,
+        title: String(q.prompt || resolvedLabel).slice(0, 80),
         tba: String(q.source || '').trim(),
         sectionNumber: secNum,
         firstIndex: idx,
@@ -1153,6 +1170,83 @@ export function extractPaperSections(questions: Array<Record<string, any>>): Pap
   });
 
   return tabs;
+}
+
+export interface PaperQuestionSubtab {
+  index: number;
+  id: string;
+  label: string;
+  shortLabel: string;
+  sectionId: string;
+  sectionNumber: number;
+  questionNumber: number;
+  questionType: string;
+  marks: number;
+  gradable: boolean;
+}
+
+export function computeSectionQuestionSubtabs(
+  questions: Array<Record<string, any>>,
+  activeSectionId?: string,
+): {
+  sections: PaperSectionTab[];
+  activeSection: PaperSectionTab | null;
+  subtabs: PaperQuestionSubtab[];
+} {
+  const items = Array.isArray(questions) ? questions : [];
+  const sections = extractPaperSections(items);
+  if (!sections.length) {
+    return { sections: [], activeSection: null, subtabs: [] };
+  }
+  const activeSection =
+    (activeSectionId && activeSectionId !== 'all'
+      ? sections.find((s) => s.id === activeSectionId)
+      : undefined) || sections[0];
+
+  const subtabs: PaperQuestionSubtab[] = [];
+  let qCounter = 0;
+  let contentCounter = 0;
+
+  for (const idx of activeSection.itemIndices) {
+    const item = items[idx];
+    if (!item) continue;
+    const qType = String(item.question_type || item.questionType || 'long');
+    if (qType === 'section') continue;
+    const gradable = isGradableQuestion({ question_type: qType });
+    if (gradable) {
+      qCounter += 1;
+      const code = `${activeSection.sectionNumber}.${qCounter}`;
+      subtabs.push({
+        index: idx,
+        id: String(item.id || item.client_id || `idx-${idx}`),
+        label: code,
+        shortLabel: `Q ${code}`,
+        sectionId: activeSection.id,
+        sectionNumber: activeSection.sectionNumber,
+        questionNumber: qCounter,
+        questionType: qType,
+        marks: Number(item.marks || 0),
+        gradable: true,
+      });
+    } else {
+      contentCounter += 1;
+      const code = `${activeSection.sectionNumber}.Info${contentCounter > 1 ? contentCounter : ''}`;
+      subtabs.push({
+        index: idx,
+        id: String(item.id || item.client_id || `idx-${idx}`),
+        label: code,
+        shortLabel: code,
+        sectionId: activeSection.id,
+        sectionNumber: activeSection.sectionNumber,
+        questionNumber: 0,
+        questionType: qType,
+        marks: 0,
+        gradable: false,
+      });
+    }
+  }
+
+  return { sections, activeSection, subtabs };
 }
 
 export type ExamConnectivityLabel = 'Online' | 'Offline' | 'Syncing';
@@ -1237,7 +1331,7 @@ export function composeMixedAccessCode(paperCode: string, studentCode: string): 
     .replace(/[^A-Z0-9]/g, '');
   if (!p) return s;
   if (!s) return p;
-  return `${p}--${s}`;
+  return `${p}-${s}`;
 }
 
 export function parseMixedAccessCode(rawInput: string): {
@@ -1878,7 +1972,7 @@ export function computePaperRigorRadar(
     totalGradableMarks += marks;
     const qt = String(q.question_type || 'long');
     const factor =
-      qt === 'long' || qt === 'calculation_sci' || qt === 'geogebra_graph'
+      qt === 'long' || qt === 'calculation_sci' || qt === 'geogebra_graph' || qt === 'socratic_interrogation'
         ? 1.5
         : qt === 'short' || qt === 'multimedia_response'
           ? 1.25
@@ -1893,6 +1987,7 @@ export function computePaperRigorRadar(
       qt === 'long' ||
       qt === 'geogebra_graph' ||
       qt === 'calculation_sci' ||
+      qt === 'socratic_interrogation' ||
       /analys|evaluat|creat|synthes/i.test(bloom);
     if (match?.[1]) termSet.add(match[1].toLowerCase());
     if (isHigher) higherMarks += marks;
@@ -2043,6 +2138,281 @@ export function computeQuestionHeatStats(
     });
   }
   return map;
+}
+
+/* ---------- Section & Question Navigator (Section -> Q X.Y Subtabs) ---------- */
+
+export interface NavigatorQuestion {
+  id: string;
+  sectionNumber: number;
+  questionNumberInSection: number;
+  codeLabel: string; // e.g. 'Q 1.1', 'Q 2.3'
+  shortCode: string; // e.g. '1.1'
+  flatIndex: number;
+  marks: number;
+  questionType: string;
+  raw: Record<string, any>;
+}
+
+export interface NavigatorSection {
+  id: string;
+  sectionNumber: number;
+  title: string;
+  description: string;
+  questions: NavigatorQuestion[];
+  totalMarks: number;
+}
+
+export function buildNavigatorSections(items: Array<Record<string, any>>): {
+  sections: NavigatorSection[];
+  flatQuestions: NavigatorQuestion[];
+} {
+  const list = Array.isArray(items) ? items : [];
+  const sections: NavigatorSection[] = [];
+  const flatQuestions: NavigatorQuestion[] = [];
+  let currentSection: NavigatorSection | null = null;
+  let sectionSeq = 0;
+
+  for (const raw of list) {
+    if (!raw) continue;
+    if (raw.question_type === 'section') {
+      sectionSeq += 1;
+      currentSection = {
+        id: String(raw.id || `section-${sectionSeq}`),
+        sectionNumber: sectionSeq,
+        title: String(raw.prompt || raw.label || `Section ${sectionSeq}`).trim() || `Section ${sectionSeq}`,
+        description: String(raw.source || '').trim(),
+        questions: [],
+        totalMarks: 0,
+      };
+      sections.push(currentSection);
+      continue;
+    }
+    if (raw.question_type === 'content') {
+      continue;
+    }
+
+    if (!currentSection) {
+      sectionSeq = 1;
+      currentSection = {
+        id: 'section-1',
+        sectionNumber: 1,
+        title: 'Section 1',
+        description: '',
+        questions: [],
+        totalMarks: 0,
+      };
+      sections.push(currentSection);
+    }
+
+    const qInSection = currentSection.questions.length + 1;
+    const shortCode = `${currentSection.sectionNumber}.${qInSection}`;
+    const navQ: NavigatorQuestion = {
+      id: String(raw.id || `q-${flatQuestions.length}`),
+      sectionNumber: currentSection.sectionNumber,
+      questionNumberInSection: qInSection,
+      codeLabel: `Q ${shortCode}`,
+      shortCode,
+      flatIndex: flatQuestions.length,
+      marks: Number(raw.marks || 0),
+      questionType: String(raw.question_type || 'long'),
+      raw,
+    };
+    currentSection.questions.push(navQ);
+    currentSection.totalMarks += navQ.marks;
+    flatQuestions.push(navQ);
+  }
+
+  return {
+    sections: sections.filter((s) => s.questions.length > 0 || sections.length > 1),
+    flatQuestions,
+  };
+}
+
+/* ---------- 9-Step Assessment Studio Blueprint Planner & Validation ---------- */
+
+export interface BlueprintSectionPlan {
+  id: string;
+  title: string;
+  questionCount: number;
+  targetMarks: number;
+  allowedTypes: string[];
+  difficultyMix: { foundational: number; standard: number; stretch: number };
+  internalChoiceNote?: string;
+}
+
+export interface BlueprintCriterionTarget {
+  criterionId: string;
+  name: string;
+  targetMarks: number;
+  commandTerms: string[];
+}
+
+export interface AssessmentBlueprintPlan {
+  curriculumBoard: string;
+  programme: string;
+  subjectName: string;
+  subSubject: string;
+  grade: string;
+  durationMinutes: number;
+  totalTargetMarks: number;
+  calculatorPolicy: 'none' | 'scientific' | 'graphing' | 'cas';
+  objectivesText: string;
+  criteriaTargets: BlueprintCriterionTarget[];
+  sections: BlueprintSectionPlan[];
+  selectedResourceIds: string[];
+  resourceInfluenceWeight: number;
+}
+
+export function validateBlueprintPlan(plan: AssessmentBlueprintPlan): {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  sectionMarksSum: number;
+  criteriaMarksSum: number;
+  totalQuestionsCount: number;
+} {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const sections = Array.isArray(plan.sections) ? plan.sections : [];
+  const criteriaTargets = Array.isArray(plan.criteriaTargets) ? plan.criteriaTargets : [];
+  const sectionMarksSum = Number(
+    sections.reduce((acc, s) => acc + Math.max(0, Number(s.targetMarks || 0)), 0).toFixed(2),
+  );
+  const criteriaMarksSum = Number(
+    criteriaTargets.reduce((acc, c) => acc + Math.max(0, Number(c.targetMarks || 0)), 0).toFixed(2),
+  );
+  const totalQuestionsCount = sections.reduce((acc, s) => acc + Math.max(0, Number(s.questionCount || 0)), 0);
+  const targetTotal = Number(plan.totalTargetMarks || 0);
+
+  if (targetTotal <= 0) errors.push('Total assessment marks must be greater than 0.');
+  if (sections.length === 0) errors.push('Configure at least 1 section in your paper structure.');
+  if (totalQuestionsCount <= 0) errors.push('Include at least 1 question across your sections.');
+  if (sections.length > 0 && Math.abs(sectionMarksSum - targetTotal) > 0.01) {
+    errors.push(
+      `Section mark targets sum to ${sectionMarksSum}, which must equal total assessment marks (${targetTotal}).`,
+    );
+  }
+  for (const sec of sections) {
+    if (Number(sec.questionCount || 0) <= 0) {
+      errors.push(`"${sec.title || 'Section'}" needs at least 1 question.`);
+    }
+    if (Number(sec.targetMarks || 0) <= 0) {
+      errors.push(`"${sec.title || 'Section'}" needs target marks > 0.`);
+    }
+  }
+  if (criteriaTargets.length > 0 && Math.abs(criteriaMarksSum - targetTotal) > 0.01) {
+    warnings.push(
+      `Criterion point targets sum to ${criteriaMarksSum}, while paper total marks are ${targetTotal}.`,
+    );
+  }
+  if (Number(plan.durationMinutes || 0) < 5) {
+    errors.push('Exam duration must be at least 5 minutes.');
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    sectionMarksSum,
+    criteriaMarksSum,
+    totalQuestionsCount,
+  };
+}
+
+/* ---------- Peer Review Lifecycle State Machine & Anti-Self-Review ---------- */
+
+export type PeerReviewWorkflowStatus =
+  | 'draft'
+  | 'submitted_for_review'
+  | 'under_review'
+  | 'approved'
+  | 'published'
+  | 'archived';
+
+const ALLOWED_PEER_TRANSITIONS: Record<PeerReviewWorkflowStatus, PeerReviewWorkflowStatus[]> = {
+  draft: ['submitted_for_review', 'archived'],
+  submitted_for_review: ['under_review', 'approved', 'draft', 'archived'],
+  under_review: ['approved', 'draft', 'archived'],
+  approved: ['published', 'under_review', 'archived'],
+  published: ['archived', 'approved'],
+  archived: ['draft'],
+};
+
+export function canTransitionPeerReviewStatus(
+  fromStatus: string,
+  toStatus: string,
+  actorRole: 'teacher' | 'student',
+): { allowed: boolean; reason?: string } {
+  const from = (fromStatus || 'draft') as PeerReviewWorkflowStatus;
+  const to = toStatus as PeerReviewWorkflowStatus;
+  if (from === to) return { allowed: true };
+  const validTargets = ALLOWED_PEER_TRANSITIONS[from] || [];
+  if (!validTargets.includes(to)) {
+    return { allowed: false, reason: `Cannot move peer review directly from "${from}" to "${to}".` };
+  }
+  if ((to === 'approved' || to === 'published' || to === 'archived') && actorRole !== 'teacher') {
+    return { allowed: false, reason: 'Teacher moderation and approval is required before publishing peer reviews.' };
+  }
+  return { allowed: true };
+}
+
+export function canReviewAttempt(params: {
+  reviewerUid: string;
+  attemptStudentUid: string;
+  allowSelfReview?: boolean;
+}): { allowed: boolean; reason?: string } {
+  if (!params.allowSelfReview && String(params.reviewerUid) === String(params.attemptStudentUid)) {
+    return { allowed: false, reason: 'Self-review is blocked: students cannot peer-review their own paper.' };
+  }
+  return { allowed: true };
+}
+
+/* ---------- Examination Analytics Pure Aggregation ---------- */
+
+export interface DistributionBucket {
+  range: string;
+  min: number;
+  max: number;
+  count: number;
+}
+
+export function computeScoreDistributionBuckets(percentages: number[]): DistributionBucket[] {
+  const buckets: DistributionBucket[] = [
+    { range: '0–39%', min: 0, max: 39, count: 0 },
+    { range: '40–54%', min: 40, max: 54, count: 0 },
+    { range: '55–69%', min: 55, max: 69, count: 0 },
+    { range: '70–84%', min: 70, max: 84, count: 0 },
+    { range: '85–100%', min: 85, max: 100, count: 0 },
+  ];
+  for (const raw of percentages) {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(raw) || 0)));
+    const bucket = buckets.find((b) => pct >= b.min && pct <= b.max) || buckets[0];
+    bucket.count += 1;
+  }
+  return buckets;
+}
+
+export function assessSampleConfidence(sampleSize: number): {
+  level: 'empty' | 'very_small' | 'moderate' | 'strong';
+  cautionNote: string;
+} {
+  if (sampleSize <= 0) {
+    return { level: 'empty', cautionNote: 'No graded submissions yet.' };
+  }
+  if (sampleSize < 5) {
+    return {
+      level: 'very_small',
+      cautionNote: `Small sample (n = ${sampleSize}): interpret cohort trends cautiously before drawing conclusions.`,
+    };
+  }
+  if (sampleSize < 15) {
+    return {
+      level: 'moderate',
+      cautionNote: `Moderate sample (n = ${sampleSize}): patterns are directional; confirm outliers individually.`,
+    };
+  }
+  return { level: 'strong', cautionNote: `Cohort sample (n = ${sampleSize}).` };
 }
 
 

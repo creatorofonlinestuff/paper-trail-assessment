@@ -425,16 +425,33 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return { subjects: sRes.data || [], criteria: cRes.data || [] };
     },
 
-    async createSubject(name: string) {
+    async createSubject(
+      nameOrInput: string | { name: string; parent_id?: string | null; curriculum?: string; description?: string },
+    ) {
+      const payload =
+        typeof nameOrInput === 'string'
+          ? { name: nameOrInput }
+          : {
+              name: nameOrInput.name,
+              parent_id: nameOrInput.parent_id ?? null,
+              curriculum: nameOrInput.curriculum || '',
+              description: nameOrInput.description || '',
+            };
       if (isCloud) {
         return cloudFetch<{ subject: any }>('/api/cloud/subjects', {
           method: 'POST',
-          body: JSON.stringify({ name }),
+          body: JSON.stringify(payload),
         });
       }
       const { data, error } = await demoOrLegacySb
         .from('subjects')
-        .insert({ owner_id: userId, name: name.trim() })
+        .insert({
+          owner_id: userId,
+          name: payload.name.trim(),
+          parent_id: payload.parent_id,
+          curriculum: payload.curriculum,
+          description: payload.description,
+        })
         .select('*')
         .single();
       if (error) throw error;
@@ -796,6 +813,9 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         allow_peer_viewing?: boolean;
         allow_peer_grading?: boolean;
         peer_anonymize?: boolean;
+        scheduled_start_at?: string | null;
+        clear_schedule?: boolean;
+        peer_rubric?: any;
       },
     ) {
       return withWriteRetry('patchAssessment', async () => {
@@ -805,7 +825,12 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
             body: JSON.stringify(patch),
           });
         }
-        const { error } = await demoOrLegacySb.from('assessments').update(patch).eq('id', id);
+        const demoPatch: Record<string, any> = { ...patch };
+        if (patch.clear_schedule) {
+          demoPatch.scheduled_start_at = null;
+          delete demoPatch.clear_schedule;
+        }
+        const { error } = await demoOrLegacySb.from('assessments').update(demoPatch).eq('id', id);
         if (error) throw error;
         if (patch.results_published === true) {
           await demoOrLegacySb
@@ -819,7 +844,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
             .update({ result_visibility_override: 'inherit', published_at: null })
             .eq('assessment_id', id);
         }
-        return { paper: { id, ...patch } };
+        return { paper: { id, ...demoPatch } };
       });
     },
 
@@ -842,7 +867,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         demoOrLegacySb.from('questions').select('*').eq('assessment_id', assessmentId).order('position'),
         demoOrLegacySb
           .from('attempts')
-          .select('id,assessment_id,student_id,joined_at,started_at,submitted_at,ends_at,status,extra_time_minutes,question_ids,result_visibility_override,focus_loss_count,focus_away_seconds,proctor_locked,student:profiles(display_name)')
+          .select('id,assessment_id,student_id,joined_at,started_at,submitted_at,ends_at,status,extra_time_minutes,question_ids,result_visibility_override,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds,ai_report,marking_status,student:profiles(display_name)')
           .eq('assessment_id', assessmentId)
           .order('started_at', { ascending: false }),
       ]);
@@ -929,10 +954,52 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       }
       const { error } = await demoOrLegacySb
         .from('attempts')
-        .update({ status: 'submitted', submitted_at: new Date().toISOString() })
+        .update({ status: 'submitted', submitted_at: new Date().toISOString(), is_paused: false })
         .eq('id', attemptId);
       if (error) throw error;
-      return { id: attemptId, status: 'submitted' };
+      return { id: attemptId, status: 'submitted', is_paused: false };
+    },
+
+    async pauseAttempt(attemptId: string, paused = true) {
+      if (isCloud) {
+        const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/pause`, {
+          method: 'POST',
+          body: JSON.stringify({ paused }),
+        });
+        return res.attempt;
+      }
+      const { data: att } = await demoOrLegacySb.from('attempts').select('*').eq('id', attemptId).maybeSingle();
+      if (!att) throw new Error('Attempt not found.');
+      if (att.status === 'submitted') throw new Error('Submitted attempts cannot be paused.');
+      if (paused) {
+        const remaining = att.is_paused
+          ? Math.max(0, Number(att.paused_remaining_seconds ?? 0))
+          : Math.max(0, Math.floor((new Date(att.ends_at).getTime() - Date.now()) / 1000));
+        const patch = {
+          is_paused: true,
+          paused_at: new Date().toISOString(),
+          paused_remaining_seconds: remaining,
+        };
+        const { error } = await demoOrLegacySb.from('attempts').update(patch).eq('id', attemptId);
+        if (error) throw error;
+        return { ...att, ...patch };
+      }
+      const resumeSecs = Math.max(
+        15,
+        Number(
+          att.paused_remaining_seconds ??
+            Math.max(0, Math.floor((new Date(att.ends_at).getTime() - Date.now()) / 1000)),
+        ),
+      );
+      const patch = {
+        is_paused: false,
+        paused_at: null,
+        paused_remaining_seconds: null,
+        ends_at: new Date(Date.now() + resumeSecs * 1000).toISOString(),
+      };
+      const { error } = await demoOrLegacySb.from('attempts').update(patch).eq('id', attemptId);
+      if (error) throw error;
+      return { ...att, ...patch };
     },
 
     async setAttemptPublish(attemptId: string, publish: boolean) {
@@ -1039,33 +1106,47 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         marks_awarded: number;
         criterion_marks: Record<string, number>;
         feedback: string;
+        rubric_scores?: Record<string, any>;
       }>,
+      submitForReview = false,
     ) {
       if (isCloud) {
         return cloudFetch(`/api/cloud/peer-reviews/${assessmentId}/attempts/${attemptId}/grades`, {
           method: 'PUT',
-          body: JSON.stringify({ grades }),
+          body: JSON.stringify({ grades, submit_for_review: submitForReview }),
         });
       }
       return this.saveGrades(attemptId, grades);
     },
 
-    async publishPeerReview(assessmentId: string, attemptId: string, publish = true) {
+    async publishPeerReview(
+      assessmentId: string,
+      attemptId: string,
+      publish = true,
+      targetStatus?: string,
+      moderationNote?: string,
+    ) {
       if (isCloud) {
         return cloudFetch<{
           attempt_id: string;
           is_published: boolean;
+          workflow_status?: string;
           published_at: string | null;
           count: number;
         }>(`/api/cloud/peer-reviews/${assessmentId}/attempts/${attemptId}/publish`, {
           method: 'POST',
-          body: JSON.stringify({ publish }),
+          body: JSON.stringify({
+            publish,
+            target_status: targetStatus,
+            moderation_note: moderationNote,
+          }),
         });
       }
       await this.setAttemptPublish(attemptId, publish);
       return {
         attempt_id: attemptId,
         is_published: publish,
+        workflow_status: targetStatus || (publish ? 'published' : 'draft'),
         published_at: publish ? new Date().toISOString() : null,
         count: 1,
       };
@@ -1222,7 +1303,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       }
       const { data, error } = await demoOrLegacySb
         .from('attempts')
-        .select('id,assessment_id,student_id,started_at,ends_at,status,extra_time_minutes,question_ids')
+        .select('id,assessment_id,student_id,started_at,ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds')
         .eq('id', attemptId)
         .maybeSingle();
       if (error) throw error;
@@ -1262,7 +1343,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         demoOrLegacySb.from('responses').select('*').eq('attempt_id', attemptId),
         demoOrLegacySb
           .from('attempts')
-          .select('ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_away_seconds,proctor_locked')
+          .select('ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds')
           .eq('id', attemptId)
           .maybeSingle(),
       ]);
@@ -1585,15 +1666,17 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       const { data: att } = await demoOrLegacySb.from('attempts').select('*').eq('id', attemptId).maybeSingle();
       const isFocus = event.event_type === 'focus_lost' || event.event_type === 'fullscreen_exit' || event.event_type === 'seb_exit_rejoin';
       const nextCount = Number(att?.focus_loss_count || 0) + (isFocus ? 1 : 0);
+      const pardoned = Number(att?.focus_loss_pardoned || 0);
+      const activeStrikes = Math.max(0, nextCount - pardoned);
       const nextAway = Number(att?.focus_away_seconds || 0) + Number(event.duration_seconds || 0);
-      const locked = Boolean(att?.proctor_locked) || nextCount >= 3;
+      const locked = Boolean(att?.proctor_locked) || activeStrikes >= 3;
       if (att) {
         await demoOrLegacySb
           .from('attempts')
           .update({ focus_loss_count: nextCount, focus_away_seconds: nextAway, proctor_locked: locked })
           .eq('id', attemptId);
       }
-      return { attempt: { ...(att || {}), focus_loss_count: nextCount, focus_away_seconds: nextAway, proctor_locked: locked }, locked };
+      return { attempt: { ...(att || {}), focus_loss_count: nextCount, focus_loss_pardoned: pardoned, focus_away_seconds: nextAway, proctor_locked: locked }, locked };
     },
 
     async unlockAttempt(attemptId: string) {
@@ -1603,8 +1686,14 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         });
         return res.attempt;
       }
-      await demoOrLegacySb.from('attempts').update({ proctor_locked: false }).eq('id', attemptId);
-      return { id: attemptId, proctor_locked: false };
+      const { data: att } = await demoOrLegacySb.from('attempts').select('focus_loss_count').eq('id', attemptId).maybeSingle();
+      const pardoned = Number(att?.focus_loss_count || 0);
+      const unlockedAt = new Date().toISOString();
+      await demoOrLegacySb
+        .from('attempts')
+        .update({ proctor_locked: false, focus_loss_pardoned: pardoned, unlocked_at: unlockedAt })
+        .eq('id', attemptId);
+      return { id: attemptId, proctor_locked: false, focus_loss_pardoned: pardoned, unlocked_at: unlockedAt };
     },
 
     async runIntegrityAudit(attemptId: string): Promise<IntegrityAuditResult> {
@@ -1672,6 +1761,200 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         key,
         existing.filter((item) => item.id !== id),
       );
+    },
+
+    /* ---------- Hierarchical Resource Library ---------- */
+    async listResources(): Promise<{ folders: any[]; resources: any[] }> {
+      if (isCloud) {
+        return cloudFetch<{ folders: any[]; resources: any[] }>('/api/cloud/resources');
+      }
+      const [fRes, rRes] = await Promise.all([
+        demoOrLegacySb.from('resource_folders').select('*').order('name'),
+        demoOrLegacySb.from('academic_resources').select('*').order('created_at', { ascending: false }),
+      ]);
+      return { folders: fRes.data || [], resources: rRes.data || [] };
+    },
+
+    async createResourceFolder(input: {
+      name: string;
+      parent_id?: string | null;
+      subject_id?: string | null;
+      term?: string;
+      academic_year?: string;
+      category?: string;
+    }) {
+      if (isCloud) {
+        return cloudFetch<{ folder: any }>('/api/cloud/resource-folders', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        });
+      }
+      const { data, error } = await demoOrLegacySb
+        .from('resource_folders')
+        .insert({
+          owner_id: userId,
+          parent_id: input.parent_id ?? null,
+          subject_id: input.subject_id ?? null,
+          name: input.name.trim(),
+          term: input.term || '',
+          academic_year: input.academic_year || '',
+          category: input.category || '',
+          created_at: new Date().toISOString(),
+        })
+        .select('*')
+        .single();
+      if (error) throw error;
+      return { folder: data };
+    },
+
+    async deleteResourceFolder(id: string) {
+      if (isCloud) {
+        return cloudFetch(`/api/cloud/resource-folders/${id}`, { method: 'DELETE' });
+      }
+      const { error } = await demoOrLegacySb.from('resource_folders').delete().eq('id', id);
+      if (error) throw error;
+      return { deleted: true };
+    },
+
+    async uploadResources(items: Array<Record<string, any>>) {
+      if (isCloud) {
+        return cloudFetch<{ uploaded: any[]; folders: any[]; resources: any[] }>('/api/cloud/resources', {
+          method: 'POST',
+          body: JSON.stringify({ items }),
+        });
+      }
+      const uploaded: any[] = [];
+      for (const raw of items) {
+        const row = {
+          owner_id: userId,
+          folder_id: raw.folder_id || null,
+          subject_id: raw.subject_id || null,
+          title: raw.title || raw.filename || 'Document',
+          filename: raw.filename || 'document.txt',
+          relative_path: raw.relative_path || raw.filename || 'document.txt',
+          mime_type: raw.mime_type || 'text/plain',
+          file_size: Number(raw.file_size || 0),
+          content_hash: raw.content_hash || '',
+          version: 1,
+          term: raw.term || '',
+          academic_year: raw.academic_year || '',
+          category: raw.category || '',
+          tags: Array.isArray(raw.tags) ? raw.tags : [],
+          extracted_text: raw.extracted_text || '',
+          data_url: raw.data_url || '',
+          processing_status: 'ready',
+          created_at: new Date().toISOString(),
+        };
+        const { data } = await demoOrLegacySb.from('academic_resources').insert(row).select('*').single();
+        if (data) uploaded.push({ resource: data, status: 'created' });
+      }
+      const list = await this.listResources();
+      return { uploaded, ...list };
+    },
+
+    async deleteResource(id: string) {
+      if (isCloud) {
+        return cloudFetch(`/api/cloud/resources/${id}`, { method: 'DELETE' });
+      }
+      const { error } = await demoOrLegacySb.from('academic_resources').delete().eq('id', id);
+      if (error) throw error;
+      return { deleted: true };
+    },
+
+    /* ---------- AI Marking Report Approval Gate ---------- */
+    async saveAttemptAiReport(
+      attemptId: string,
+      report: Record<string, any>,
+      markingStatus: 'ai_draft' | 'teacher_reviewed' | 'published',
+    ) {
+      if (isCloud) {
+        const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/ai-report`, {
+          method: 'POST',
+          body: JSON.stringify({ report, marking_status: markingStatus }),
+        });
+        return res.attempt;
+      }
+      const { error } = await demoOrLegacySb
+        .from('attempts')
+        .update({ ai_report: report, marking_status: markingStatus })
+        .eq('id', attemptId);
+      if (error) throw error;
+      return { id: attemptId, ai_report: report, marking_status: markingStatus };
+    },
+
+    /* ---------- Study Artifacts & Examination Analytics ---------- */
+    async listStudyArtifacts(): Promise<any[]> {
+      if (isCloud) {
+        const res = await cloudFetch<{ artifacts: any[] }>('/api/cloud/study-artifacts');
+        return res.artifacts || [];
+      }
+      const { data } = await demoOrLegacySb
+        .from('study_artifacts')
+        .select('*')
+        .eq('owner_id', userId)
+        .order('created_at', { ascending: false });
+      return data || [];
+    },
+
+    async getTeacherAnalytics() {
+      if (isCloud) {
+        return cloudFetch<any>('/api/cloud/analytics/overview');
+      }
+      const ws = await this.listTeacherWorkspace();
+      return {
+        summary: {
+          assessmentCount: ws.assessments.length,
+          submittedCount: ws.assessments.reduce((s: number, a: any) => s + Number(a.submission_count || 0), 0),
+          gradedCount: 0,
+          averagePercent: null,
+          sampleConfidence: { level: 'empty', cautionNote: 'Demo mode shows live counts once students submit graded work.' },
+        },
+        distribution: [
+          { range: '0–39%', min: 0, max: 39, count: 0 },
+          { range: '40–54%', min: 40, max: 54, count: 0 },
+          { range: '55–69%', min: 55, max: 69, count: 0 },
+          { range: '70–84%', min: 70, max: 84, count: 0 },
+          { range: '85–100%', min: 85, max: 100, count: 0 },
+        ],
+        byAssessment: ws.assessments.map((a: any) => ({
+          id: a.id,
+          title: a.title,
+          subject: a.subject_name || 'General',
+          programme: a.ib_programme || 'MYP 4–5',
+          exam_stakes: a.exam_stakes || 'FA',
+          created_at: a.created_at,
+          submitted_count: Number(a.submission_count || 0),
+          graded_count: 0,
+          total_marks: Number(a.total_marks || 0),
+          average_percent: null,
+        })),
+        byCriterion: [],
+        questionHeatmap: [],
+      };
+    },
+
+    async getStudentAnalytics() {
+      if (isCloud) {
+        return cloudFetch<any>('/api/cloud/analytics/student');
+      }
+      const attempts = await this.listStudentAttempts();
+      return {
+        summary: {
+          completedCount: attempts.filter((a: any) => a.status === 'submitted').length,
+          gradedVisibleCount: 0,
+          averagePercent: null,
+          sampleConfidence: { level: 'empty', cautionNote: 'Your completed graded attempts will trend here automatically.' },
+        },
+        distribution: [
+          { range: '0–39%', min: 0, max: 39, count: 0 },
+          { range: '40–54%', min: 40, max: 54, count: 0 },
+          { range: '55–69%', min: 55, max: 69, count: 0 },
+          { range: '70–84%', min: 70, max: 84, count: 0 },
+          { range: '85–100%', min: 85, max: 100, count: 0 },
+        ],
+        trend: [],
+        bySubject: [],
+      };
     },
   };
 }

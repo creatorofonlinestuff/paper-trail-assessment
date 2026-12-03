@@ -191,6 +191,13 @@ export function StatusLabel({ status }: { status: string }) {
       </span>
     );
   }
+  if (status === 'paused') {
+    return (
+      <span className="status-label paused">
+        <Lock size={13} /> Paused
+      </span>
+    );
+  }
   if (status === 'in_progress') {
     return (
       <span className="status-label in_progress">

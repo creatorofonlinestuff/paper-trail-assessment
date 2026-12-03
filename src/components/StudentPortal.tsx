@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   BookMarked,
   BookOpen,
   Brain,
@@ -18,6 +19,7 @@ import {
   FilePlus2,
   FileText,
   Flag,
+  FolderOpen,
   Heading2,
   HelpCircle,
   Hourglass,
@@ -60,11 +62,14 @@ import {
   USER_PALETTES,
   answerMatchesKey,
   answerText,
+  buildNavigatorSections,
   buildRecentProgressPoints,
+  canReviewAttempt,
   computeAttemptLifecycleState,
   computeConfidenceBettingOutcome,
   computeExamConnectivityState,
   computeProctorLockState,
+  computeSectionQuestionSubtabs,
   extractPaperSections,
   formatCountdownHms,
   isGradableQuestion,
@@ -73,7 +78,6 @@ import {
   parseYouTubeEmbed,
   redactPreviewForScheduledTest,
   safeLockdownUrl,
-  shouldShowStrictTimeUpScreen,
   summarizeConfidenceBetting,
   summarizeHesitationHeatmap,
 } from '../lib/paperUtils';
@@ -91,6 +95,9 @@ import {
   saveDisplayPreferences,
   writeLocalJson,
 } from '../lib/storageUtils';
+import { useExamTimer } from '../hooks/useExamTimer';
+import { clearExamStorage } from '../utils/resetSession';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
   Button,
   ConfirmDialog,
@@ -103,12 +110,15 @@ import {
   StatusLabel,
   Toggle,
 } from './UI';
+import { AnalyticsPanel } from './AnalyticsPanel';
 import { Builder } from './Builder';
 import { FunctionPlotter } from './FunctionPlotter';
 import { GeoGebraPanel } from './GeoGebraPanel';
 import { GradingMatrix } from './GradingMatrix';
 import { MathText, MathToolbar } from './MathText';
+import { ResourceLibrary } from './ResourceLibrary';
 import { ScientificCalculator } from './ScientificCalculator';
+import { SectionQuestionNavigator } from './SectionQuestionNavigator';
 import { StudyLibrary } from './StudyLab';
 import { AccountSettings } from './AccountSettings';
 
@@ -137,7 +147,7 @@ export function StudentPortal({
   onChangePalette?: (paletteId: string) => void;
   onQuotaExceeded?: () => void;
 }) {
-  const allowedTabs = ['home', 'enter', 'attempts', 'peer', 'study', 'account', ...(teacherMode ? [] : ['practice'])];
+  const allowedTabs = ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
   const [tab, setTab] = useState(() => {
     const saved = readLocalJson(activeTabKey(profile.id));
     return allowedTabs.includes(saved) ? saved : 'home';
@@ -152,6 +162,7 @@ export function StudentPortal({
   const [resultsAttempt, setResultsAttempt] = useState<any>(null);
   const [restoring, setRestoring] = useState(true);
   const [attemptsVersion, setAttemptsVersion] = useState(0);
+  const [studyPresetResourceIds, setStudyPresetResourceIds] = useState<string[]>([]);
 
   useEffect(() => {
     let alive = true;
@@ -164,22 +175,31 @@ export function StudentPortal({
           if (alive) setRestoring(false);
           return;
         }
-        console.log('[StudentPortal] Restoring active attempt from cache:', storedAttemptId);
+        console.log('[StudentPortal] Checking cached attempt:', storedAttemptId);
         const data = await workspace.getAttemptStatus(storedAttemptId);
         if (!alive) return;
-        if (data?.status === 'in_progress') {
+        const lifecycle = computeAttemptLifecycleState(data);
+        if (data?.status === 'in_progress' && (lifecycle === 'in_progress' || lifecycle === 'paused')) {
           setActiveAttempt(data);
           setExamOpen(true);
           setTab('attempts');
           setVisitedTabs((current) => new Set([...current, 'attempts']));
+        } else if (data?.status === 'in_progress' && lifecycle === 'time_up' && !data.is_paused) {
+          console.info('[StudentPortal] Cached attempt deadline has passed; auto-submitting and clearing stale cache:', storedAttemptId);
+          await workspace
+            .submitAttempt(storedAttemptId, false, Boolean(storedAttempt?.ownerPreview))
+            .catch(() => {});
+          removeLocalValue(attemptDraftKey(storedAttemptId));
+          removeLocalValue(activeAttemptKey(profile.id));
+          setAttemptsVersion((v) => v + 1);
         } else {
+          console.info('[StudentPortal] Clearing completed/stale cached attempt:', storedAttemptId, data?.status);
+          removeLocalValue(attemptDraftKey(storedAttemptId));
           removeLocalValue(activeAttemptKey(profile.id));
         }
       } catch (err) {
-        console.error('[StudentPortal] Error restoring attempt cache, clearing stale state:', err);
-        try {
-          removeLocalValue(activeAttemptKey(profile.id));
-        } catch {}
+        console.error('[StudentPortal] Error restoring attempt cache, clearing stale storage:', err);
+        clearExamStorage(profile.id);
       } finally {
         if (alive) setRestoring(false);
       }
@@ -234,9 +254,11 @@ export function StudentPortal({
     ['home', 'My space', LayoutDashboard],
     ['enter', 'Enter a code', FilePlus2],
     ['attempts', 'My attempts', ClipboardList],
-    ['practice', 'Peer practice', Users],
     ['peer', 'Peer review', UserCheck],
+    ['resources', 'Resource Library', FolderOpen],
     ['study', 'Study lab', Brain],
+    ['analytics', 'Analytics', BarChart3],
+    ['practice', 'Peer practice', Users],
     ['account', 'Account', Settings2],
   ];
   const studentLinks = teacherMode ? allLinks.filter((link) => link[0] !== 'practice') : allLinks;
@@ -275,20 +297,24 @@ export function StudentPortal({
           )}
           {activeAttempt && (
             <div className="exam-mount" hidden={!examOpen}>
-              <ExamAttempt
-                key={activeAttempt.id}
-                workspace={workspace}
-                attempt={activeAttempt}
-                studentId={profile.id}
-                studentName={profile.display_name}
-                isActive={examOpen}
-                onSubmitted={() => {
-                  setAttemptSubmitted(true);
-                  setAttemptsVersion((v) => v + 1);
-                }}
-                onExit={closeAttempt}
-                onChangePalette={onChangePalette}
-              />
+              <ErrorBoundary scope="exam-attempt" onSwitchTeacher={teacherMode ? onReturnTeacher : undefined}>
+                <ExamAttempt
+                  key={activeAttempt.id}
+                  workspace={workspace}
+                  attempt={activeAttempt}
+                  studentId={profile.id}
+                  studentName={profile.display_name}
+                  isActive={examOpen}
+                  teacherMode={teacherMode}
+                  onReturnTeacher={onReturnTeacher}
+                  onSubmitted={() => {
+                    setAttemptSubmitted(true);
+                    setAttemptsVersion((v) => v + 1);
+                  }}
+                  onExit={closeAttempt}
+                  onChangePalette={onChangePalette}
+                />
+              </ErrorBoundary>
             </div>
           )}
           {!examOpen && resultsAttempt && (
@@ -337,12 +363,35 @@ export function StudentPortal({
               )}
               {visitedTabs.has('peer') && (
                 <div className="student-kept-page" hidden={tab !== 'peer'}>
-                  <PeerGradingPage workspace={workspace} />
+                  <PeerGradingPage workspace={workspace} currentUserId={profile.id} />
+                </div>
+              )}
+              {visitedTabs.has('resources') && (
+                <div className="student-kept-page" hidden={tab !== 'resources'}>
+                  <ResourceLibrary
+                    workspace={workspace}
+                    role="student"
+                    onSendToStudy={(ids) => {
+                      setStudyPresetResourceIds(ids);
+                      setVisitedTabs((current) => new Set([...current, 'study']));
+                      setTab('study');
+                    }}
+                  />
                 </div>
               )}
               {visitedTabs.has('study') && (
                 <div className="student-kept-page" hidden={tab !== 'study'}>
-                  <StudyLibrary profile={profile} workspace={workspace} onQuotaExceeded={onQuotaExceeded} />
+                  <StudyLibrary
+                    profile={profile}
+                    workspace={workspace}
+                    onQuotaExceeded={onQuotaExceeded}
+                    presetResourceIds={studyPresetResourceIds}
+                  />
+                </div>
+              )}
+              {visitedTabs.has('analytics') && (
+                <div className="student-kept-page" hidden={tab !== 'analytics'}>
+                  <AnalyticsPanel workspace={workspace} role="student" />
                 </div>
               )}
               {visitedTabs.has('account') && (
@@ -629,7 +678,7 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
   );
 }
 
-function PeerGradingPage({ workspace }: { workspace: WorkspaceClient }) {
+function PeerGradingPage({ workspace, currentUserId }: { workspace: WorkspaceClient; currentUserId: string }) {
   const [papers, setPapers] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [matrix, setMatrix] = useState<any>(null);
@@ -669,6 +718,9 @@ function PeerGradingPage({ workspace }: { workspace: WorkspaceClient }) {
 
   if (selected) {
     const canGrade = Boolean(matrix?.assessment?.is_creator || matrix?.assessment?.allow_peer_grading);
+    const eligibleAttempts = (matrix?.attempts || []).filter(
+      (a: any) => matrix?.assessment?.is_creator || canReviewAttempt({ reviewerUid: currentUserId, attemptStudentUid: a.student_id }).allowed,
+    );
     return (
       <div className="page-stack">
         <div className="builder-head">
@@ -684,34 +736,41 @@ function PeerGradingPage({ workspace }: { workspace: WorkspaceClient }) {
           </button>
           <div>
             <div className="eyebrow">
-              {selected.is_creator ? 'CREATOR INSPECTION' : canGrade ? 'TEACHER-ENABLED PEER GRADING' : 'PEER VIEWING'}
+              {selected.is_creator ? 'CREATOR INSPECTION' : canGrade ? 'TEACHER-ENABLED PEER GRADING · MODERATED' : 'PEER VIEWING'}
             </div>
             <h1>{selected.title}</h1>
           </div>
         </div>
         {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+        {!selected.is_creator && canGrade && (
+          <Notice tone="info">
+            Self-review is automatically disabled. Peer grades you submit enter &ldquo;Awaiting Teacher Approval&rdquo; before publication.
+          </Notice>
+        )}
         {matrixBusy ? (
           <div className="loading-inline">
             <span className="spinner" /> Loading scripts…
           </div>
-        ) : matrix && matrix.attempts?.length ? (
+        ) : matrix && eligibleAttempts.length ? (
           <section className="section-card">
             <GradingMatrix
               workspace={workspace}
               assessment={matrix.assessment}
               questions={matrix.questions || []}
               criteria={matrix.criteria || []}
-              attempts={matrix.attempts || []}
+              attempts={eligibleAttempts}
               responses={matrix.responses || []}
               peerReviews={matrix.peer_reviews || []}
               readOnly={!canGrade}
               hideExport
               hideRowControls
               onSaveAttemptGrades={(attemptId, grades) =>
-                workspace.savePeerReviewGrades(selected.id, attemptId, grades)
+                workspace.savePeerReviewGrades(selected.id, attemptId, grades, !selected.is_creator)
               }
-              onPublishPeerAttempt={(attemptId, publish) =>
-                workspace.publishPeerReview(selected.id, attemptId, publish)
+              onPublishPeerAttempt={
+                selected.is_creator
+                  ? (attemptId, publish) => workspace.publishPeerReview(selected.id, attemptId, publish)
+                  : undefined
               }
               onReload={() => openPaper(selected)}
               onNotice={(text) => setNotice(text)}
@@ -1641,6 +1700,8 @@ function ExamAttempt({
   studentId,
   studentName,
   isActive,
+  teacherMode = false,
+  onReturnTeacher,
   onSubmitted,
   onExit,
   onChangePalette,
@@ -1650,6 +1711,8 @@ function ExamAttempt({
   studentId: string;
   studentName?: string;
   isActive: boolean;
+  teacherMode?: boolean;
+  onReturnTeacher?: () => void;
   onSubmitted?: () => void;
   onExit: () => void;
   onChangePalette?: (paletteId: string) => void;
@@ -1659,7 +1722,6 @@ function ExamAttempt({
   const [questions, setQuestions] = useState<any[]>([]);
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [current, setCurrent] = useState(0);
-  const [seconds, setSeconds] = useState(0);
   const [busy, setBusy] = useState(true);
   const [sebRecoveryUrl, setSebRecoveryUrl] = useState('');
   const [saving, setSaving] = useState(false);
@@ -1680,8 +1742,10 @@ function ExamAttempt({
   const [soundMuted, setSoundMuted] = useState(false);
   const [timedAlert, setTimedAlert] = useState<string>('');
   const [focusLossCount, setFocusLossCount] = useState(Number(attempt.focus_loss_count || 0));
+  const [focusLossPardoned, setFocusLossPardoned] = useState(Number(attempt.focus_loss_pardoned || 0));
   const [awaySeconds, setAwaySeconds] = useState(Number(attempt.focus_away_seconds || 0));
   const [proctorLocked, setProctorLocked] = useState(Boolean(attempt.proctor_locked));
+  const [unlockChecking, setUnlockChecking] = useState(false);
   const [interruptionOverlay, setInterruptionOverlay] = useState<{
     lastAwaySeconds: number;
     totalExits: number;
@@ -1699,6 +1763,10 @@ function ExamAttempt({
   const [submitted, setSubmitted] = useState(false);
   const [notice, setNotice] = useState('');
   const [endsAt, setEndsAt] = useState(attempt.ends_at);
+  const [isPaused, setIsPaused] = useState(Boolean(attempt.is_paused));
+  const [pausedRemainingSeconds, setPausedRemainingSeconds] = useState<number | null>(
+    attempt.paused_remaining_seconds != null ? Number(attempt.paused_remaining_seconds) : null,
+  );
   const [extraTime, setExtraTime] = useState(Number(attempt.extra_time_minutes || 0));
   const [lightboxMedia, setLightboxMedia] = useState<{ src: string; caption?: string } | null>(null);
   const [splitLayoutMode, setSplitLayoutMode] = useState<'auto' | 'split' | 'stack'>('auto');
@@ -1784,19 +1852,33 @@ function ExamAttempt({
         scrollTopRef.current = Number(savedDraft?.scrollTop || 0);
         const currentEnd = bundle.attempt?.ends_at || attempt.ends_at;
         setEndsAt(currentEnd);
+        setIsPaused(Boolean(bundle.attempt?.is_paused));
+        setPausedRemainingSeconds(
+          bundle.attempt?.paused_remaining_seconds != null
+            ? Number(bundle.attempt.paused_remaining_seconds)
+            : null,
+        );
         setExtraTime(Number(bundle.attempt?.extra_time_minutes || attempt.extra_time_minutes || 0));
-        setFocusLossCount(Number(bundle.attempt?.focus_loss_count || 0));
+        const initFocusCount = Number(bundle.attempt?.focus_loss_count || 0);
+        const initFocusPardoned = Number(bundle.attempt?.focus_loss_pardoned || 0);
+        setFocusLossCount(initFocusCount);
+        setFocusLossPardoned(initFocusPardoned);
         setAwaySeconds(Number(bundle.attempt?.focus_away_seconds || 0));
-        const isLockedFromServer = Boolean(bundle.attempt?.proctor_locked);
+        const isLockedFromServer = computeProctorLockState({
+          focusLockEnabled: bundle.assessment?.focus_lock_enabled !== false,
+          maxFocusWarnings: bundle.assessment?.max_focus_warnings ?? 3,
+          focusLossCount: initFocusCount,
+          focusLossPardoned: initFocusPardoned,
+          proctorLocked: Boolean(bundle.attempt?.proctor_locked),
+        }).locked;
         setProctorLocked(isLockedFromServer);
         if (isLockedFromServer) {
           setInterruptionOverlay({
             lastAwaySeconds: 0,
-            totalExits: Number(bundle.attempt?.focus_loss_count || 0),
+            totalExits: initFocusCount,
             locked: true,
           });
         }
-        setSeconds(Math.max(0, Math.floor((new Date(currentEnd).getTime() - Date.now()) / 1000)));
         setSubmitted(bundle.attempt?.status === 'submitted' || attempt.status === 'submitted');
         writeLocalJson(attemptDraftKey(attempt.id), {
           currentQuestionId: savedDraft?.currentQuestionId || attemptQuestions[0]?.id || null,
@@ -1967,17 +2049,21 @@ function ExamAttempt({
     ],
   );
 
-  useEffect(() => {
-    if (submitted || busy) return;
-    const timerId = setInterval(
-      () => setSeconds(Math.max(0, Math.floor((new Date(endsAt).getTime() - Date.now()) / 1000))),
-      1000,
-    );
-    return () => clearInterval(timerId);
-  }, [endsAt, submitted, busy]);
+  const { seconds } = useExamTimer({
+    endsAt,
+    isPaused,
+    pausedRemainingSeconds,
+    submitted,
+    busy,
+    onTimeExpire: () => {
+      console.info('[ExamAttempt] Timer reached zero — forcing submission of current answers & Socratic threads.');
+      void executeSubmit(true);
+    },
+  });
 
   useEffect(() => {
     if (submitted || busy) return;
+    const intervalMs = proctorLocked || isPaused ? 2000 : 4000;
     const pollId = setInterval(async () => {
       try {
         const data = await workspace.getAttemptStatus(attempt.id);
@@ -1985,27 +2071,36 @@ function ExamAttempt({
           const nextEndMs = new Date(data.ends_at).getTime();
           const wasTimeUp = timeUpShownRef.current;
           setEndsAt(data.ends_at);
+          setIsPaused(Boolean(data.is_paused));
+          setPausedRemainingSeconds(
+            data.paused_remaining_seconds != null ? Number(data.paused_remaining_seconds) : null,
+          );
           setExtraTime(Number(data.extra_time_minutes || 0));
-          if (typeof data.focus_loss_count === 'number') {
-            setFocusLossCount(Number(data.focus_loss_count));
+          const serverCount = typeof data.focus_loss_count === 'number' ? Number(data.focus_loss_count) : focusLossCount;
+          const serverPardoned =
+            typeof data.focus_loss_pardoned === 'number' ? Number(data.focus_loss_pardoned) : focusLossPardoned;
+          if (typeof data.focus_loss_count === 'number') setFocusLossCount(serverCount);
+          if (typeof data.focus_loss_pardoned === 'number') setFocusLossPardoned(serverPardoned);
+          if (typeof data.focus_away_seconds === 'number') setAwaySeconds(Number(data.focus_away_seconds));
+
+          const serverLockState = computeProctorLockState({
+            focusLockEnabled: assessment?.focus_lock_enabled !== false,
+            maxFocusWarnings: assessment?.max_focus_warnings ?? 3,
+            focusLossCount: serverCount,
+            focusLossPardoned: serverPardoned,
+            proctorLocked: Boolean(data.proctor_locked),
+          });
+          setProctorLocked(serverLockState.locked);
+          if (!serverLockState.locked) {
+            setInterruptionOverlay((prev) => (prev?.locked ? null : prev));
+          } else {
+            setInterruptionOverlay((prev) => ({
+              lastAwaySeconds: prev?.lastAwaySeconds ?? 0,
+              totalExits: serverCount,
+              locked: true,
+            }));
           }
-          if (typeof data.focus_away_seconds === 'number') {
-            setAwaySeconds(Number(data.focus_away_seconds));
-          }
-          if (typeof data.proctor_locked === 'boolean') {
-            setProctorLocked(data.proctor_locked);
-            if (!data.proctor_locked) {
-              setInterruptionOverlay((prev) => (prev?.locked ? null : prev));
-            } else {
-              setInterruptionOverlay((prev) => ({
-                lastAwaySeconds: prev?.lastAwaySeconds ?? 0,
-                totalExits: Number(data.focus_loss_count ?? prev?.totalExits ?? 0),
-                locked: true,
-              }));
-            }
-          }
-          if (nextEndMs > Date.now()) {
-            setSeconds(Math.max(0, Math.floor((nextEndMs - Date.now()) / 1000)));
+          if (nextEndMs > Date.now() && !data.is_paused) {
             if (wasTimeUp) {
               timeUpShownRef.current = false;
               setTimeUpModalOpen(false);
@@ -2015,9 +2110,9 @@ function ExamAttempt({
           if (data.status === 'submitted') setSubmitted(true);
         }
       } catch {}
-    }, 4000);
+    }, intervalMs);
     return () => clearInterval(pollId);
-  }, [attempt.id, submitted, busy, workspace]);
+  }, [attempt.id, submitted, busy, proctorLocked, isPaused, assessment, focusLossCount, focusLossPardoned, workspace]);
 
   useEffect(() => {
     if (submitted || busy || !assessment) return;
@@ -2100,17 +2195,6 @@ function ExamAttempt({
     if (chatOpen) setLastSeenChatCount(chatMessages.length);
   }, [chatOpen, chatMessages.length]);
 
-  useEffect(() => {
-    if (seconds === 0 && !busy && !submitted) {
-      if (assessment?.auto_submit) {
-        executeSubmit(true);
-      } else if (!timeUpShownRef.current) {
-        timeUpShownRef.current = true;
-        setTimeUpModalOpen(true);
-      }
-    }
-  }, [seconds, busy, submitted, assessment?.auto_submit, executeSubmit]);
-
   // Real Focus-Loss Proctoring & Anti-Cheat Clipboard Guard
   useEffect(() => {
     if (busy || submitted || !loaded.current || ownerPreview || !assessment) return;
@@ -2127,15 +2211,23 @@ function ExamAttempt({
           detail: reason,
         });
         const nextCount = Number(res?.attempt?.focus_loss_count ?? 1);
+        const nextPardoned = Number(res?.attempt?.focus_loss_pardoned ?? focusLossPardoned);
         const nextAway = Number(res?.attempt?.focus_away_seconds ?? awaySec);
-        const nextLocked = Boolean(res?.locked || res?.attempt?.proctor_locked);
+        const lockCalc = computeProctorLockState({
+          focusLockEnabled: assessment.focus_lock_enabled !== false,
+          maxFocusWarnings: assessment.max_focus_warnings ?? 3,
+          focusLossCount: nextCount,
+          focusLossPardoned: nextPardoned,
+          proctorLocked: Boolean(res?.locked || res?.attempt?.proctor_locked),
+        });
         setFocusLossCount((prev) => Math.max(prev + 1, nextCount));
+        setFocusLossPardoned(nextPardoned);
         setAwaySeconds((prev) => Math.max(prev + awaySec, nextAway));
-        setProctorLocked(nextLocked);
+        setProctorLocked(lockCalc.locked);
         setInterruptionOverlay({
           lastAwaySeconds: awaySec,
           totalExits: nextCount,
-          locked: nextLocked,
+          locked: lockCalc.locked,
         });
       } catch {
         setFocusLossCount((prev) => {
@@ -2144,6 +2236,7 @@ function ExamAttempt({
             focusLockEnabled: assessment.focus_lock_enabled !== false,
             maxFocusWarnings: assessment.max_focus_warnings ?? 3,
             focusLossCount: nextCount,
+            focusLossPardoned,
             proctorLocked: false,
           });
           setProctorLocked(lockCalc.locked);
@@ -2305,10 +2398,11 @@ function ExamAttempt({
         focusLockEnabled: assessment?.focus_lock_enabled !== false,
         maxFocusWarnings: assessment?.max_focus_warnings ?? 3,
         focusLossCount,
+        focusLossPardoned,
         proctorLocked,
       }).locked);
 
-  const isFrozen = (seconds <= 0 && !submitted) || isProctorBlocked;
+  const isFrozen = isPaused || (seconds <= 0 && !submitted) || isProctorBlocked;
 
   // Panic & Hesitation telemetry: track active dwell seconds per gradable question without forcing re-renders
   useEffect(() => {
@@ -2490,6 +2584,11 @@ function ExamAttempt({
             <Button variant="secondary" onClick={onExit}>
               <ArrowLeft size={14} /> Back
             </Button>
+            {teacherMode && onReturnTeacher && (
+              <Button type="button" onClick={onReturnTeacher}>
+                Switch to Teacher view
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -2506,13 +2605,26 @@ function ExamAttempt({
         <p>
           Your work has been saved. You will not see your answers, marks or feedback until your teacher publishes results.
         </p>
-        <Button onClick={onExit}>Back to my space</Button>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+          <Button onClick={onExit}>Back to my space</Button>
+          {teacherMode && onReturnTeacher && (
+            <Button variant="secondary" onClick={onReturnTeacher}>
+              Teacher view
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
 
   const question = questions[current];
   const gradableQuestions = questions.filter(isGradableQuestion);
+  const incompleteSocraticQuestions = gradableQuestions.filter((item) => {
+    if (item.question_type !== 'socratic_interrogation') return false;
+    const ans = answers[item.id]?.answer;
+    return !(ans && typeof ans === 'object' && String(ans.finalAssessment || '').trim());
+  });
+  const submitLockedBySocratic = incompleteSocraticQuestions.length > 0 && seconds > 0 && !isPaused;
   const completed = gradableQuestions.filter((item) => {
     const answer = answers[item.id]?.answer;
     if (item.question_type === 'socratic_interrogation') {
@@ -2537,11 +2649,14 @@ function ExamAttempt({
     isFrozen,
   });
 
-  const paperSections = extractPaperSections(questions);
-  const activeSectionIdx = Math.max(
+  const { sections: navSections, flatQuestions: navFlatQuestions } = buildNavigatorSections(questions);
+  const currentQuestionId = String(question?.id || navFlatQuestions[0]?.id || '');
+  const navActiveSectionIdx = Math.max(
     0,
-    paperSections.findIndex((sec) => sec.itemIndices.includes(current)),
+    navSections.findIndex((sec) => sec.questions.some((nq) => nq.id === currentQuestionId)),
   );
+  const currentNavFlatIdx = navFlatQuestions.findIndex((nq) => nq.id === currentQuestionId);
+  const examTotalMarks = gradableQuestions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
   const examFiles: ReferenceFileItem[] = Array.isArray(assessment?.reference_files)
     ? assessment.reference_files
     : [];
@@ -2614,11 +2729,21 @@ function ExamAttempt({
             )}
             <span>{connectivity.label}</span>
           </div>
-          <div className={'timer-chip ' + (seconds < 300 ? 'urgent' : '')} role="timer" aria-label={'Time remaining ' + timeText}>
-            {isFrozen ? <Lock size={16} /> : <Clock3 size={16} />}
+          <div className={'timer-chip ' + (seconds < 300 && !isPaused ? 'urgent' : '')} role="timer" aria-label={'Time remaining ' + timeText}>
+            {isPaused ? <Hourglass size={16} /> : isFrozen ? <Lock size={16} /> : <Clock3 size={16} />}
             <strong>{timeText}</strong>
-            <span>{isFrozen ? 'frozen' : 'remaining'}</span>
+            <span>{isPaused ? 'paused' : isFrozen ? 'frozen' : 'remaining'}</span>
           </div>
+          {teacherMode && onReturnTeacher && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={onReturnTeacher}
+              title="Exit student exam view and return directly to Teacher Studio"
+            >
+              <ArrowLeft size={14} /> Teacher view
+            </Button>
+          )}
           <button
             type="button"
             className="icon-button"
@@ -2680,8 +2805,17 @@ function ExamAttempt({
           <Button className="exam-display-trigger" variant="secondary" onClick={() => setDisplayOpen((open) => !open)}>
             <Settings2 size={14} /> Display
           </Button>
-          <Button variant="secondary" onClick={() => setConfirmSubmitOpen(true)}>
-            Submit paper
+          <Button
+            variant="secondary"
+            disabled={submitLockedBySocratic}
+            title={
+              submitLockedBySocratic
+                ? 'Complete Socratic Interrogation dialogue until AI Examiner issues a final assessment first.'
+                : 'Submit completed assessment'
+            }
+            onClick={() => setConfirmSubmitOpen(true)}
+          >
+            {submitLockedBySocratic ? 'Complete Socratic first' : 'Submit paper'}
           </Button>
         </header>
         {shortcutsOpen && (
@@ -2885,121 +3019,49 @@ function ExamAttempt({
           </div>
         </div>
       )}
-      <div className="exam-layout">
-        <aside className="exam-navigation">
-          <div className="exam-progress-head">
-            <span>QUESTIONS</span>
-            <strong>
-              {completed}/{gradableQuestions.length}
-            </strong>
-          </div>
-          <div className="exam-number-grid">
-            {questions.map((item, index) => {
-              const isNonGradable = !isGradableQuestion(item);
-              const answered = answers[item.id]?.answer;
-              const hasAnswer =
-                !isNonGradable &&
-                (Array.isArray(answered) ? answered.length > 0 : answered != null && String(answered).trim() !== '');
-              const shortTag =
-                item.question_type === 'section'
-                  ? item.label || 'SEC'
-                  : item.question_type === 'content'
-                    ? item.label || 'TXT'
-                    : item.label || index + 1;
-              return (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={
-                    'exam-number ' +
-                    (isNonGradable ? 'exam-nav-item-non-q ' : '') +
-                    (index === current ? 'current ' : '') +
-                    (hasAnswer ? 'answered ' : '') +
-                    (!isNonGradable && answers[item.id]?.flagged ? 'flagged' : '')
-                  }
-                  onClick={() => setCurrentQuestion(index)}
-                  aria-label={
-                    item.question_type === 'section'
-                      ? `Section ${item.label || index + 1}`
-                      : item.question_type === 'content'
-                        ? `Content ${item.label || index + 1}`
-                        : 'Question ' + (item.label || index + 1)
-                  }
-                >
-                  {shortTag}
-                  {!isNonGradable && answers[item.id]?.flagged && <Flag size={10} fill="currentColor" />}
-                </button>
-              );
-            })}
-          </div>
-          <div className="exam-legend">
-            <span>
-              <i className="legend-current" /> Current
-            </span>
-            <span>
-              <i className="legend-answered" /> Answered
-            </span>
-            <span>
-              <Flag size={12} /> Flagged
-            </span>
-          </div>
-          <div className={'save-status ' + syncState}>
-            <span className="save-dot" />
-            {isFrozen
-              ? 'Frozen · read-only'
-              : saving
-                ? 'Saving…'
-                : syncState === 'offline'
-                  ? 'Offline · saved here'
-                  : syncState === 'queued'
-                    ? 'Changes queued'
-                    : 'Saved'}
-          </div>
-        </aside>
+      <div className="exam-layout exam-layout-focused">
         <section className="exam-question-area">
-          {paperSections.length > 1 && (
-            <div className="section-tabs-bar" role="tablist" aria-label="Assessment sections">
-              <div className="section-tabs-scroll">
-                {paperSections.map((sec, sIdx) => (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={sIdx === activeSectionIdx}
-                    className={'section-tab-btn ' + (sIdx === activeSectionIdx ? 'active' : '')}
-                    onClick={() => setCurrentQuestion(sec.firstIndex)}
-                  >
-                    <strong>{sec.label}</strong>
-                    {sec.gradableCount > 0 && <small>{sec.gradableCount} Q</small>}
-                  </button>
-                ))}
-              </div>
-              <div className="section-step-btns">
-                <button
-                  type="button"
-                  className="button secondary small"
-                  disabled={activeSectionIdx <= 0}
-                  onClick={() => {
-                    const prevSec = paperSections[activeSectionIdx - 1];
-                    if (prevSec) setCurrentQuestion(prevSec.firstIndex);
-                  }}
-                >
-                  <ArrowLeft size={13} /> Prev Section
-                </button>
-                <button
-                  type="button"
-                  className="button secondary small"
-                  disabled={activeSectionIdx >= paperSections.length - 1}
-                  onClick={() => {
-                    const nextSec = paperSections[activeSectionIdx + 1];
-                    if (nextSec) setCurrentQuestion(nextSec.firstIndex);
-                  }}
-                >
-                  Next Section <ArrowRight size={13} />
-                </button>
-              </div>
-            </div>
-          )}
+          <div className="exam-focus-statusbar">
+            <span className={'save-status ' + syncState}>
+              <span className="save-dot" />
+              {isFrozen
+                ? 'Frozen · read-only'
+                : saving
+                  ? 'Saving…'
+                  : syncState === 'offline'
+                    ? 'Offline · saved here'
+                    : syncState === 'queued'
+                      ? 'Changes queued'
+                      : 'Saved'}
+            </span>
+            <span className="exam-focus-counter">
+              Answered <strong>{completed}</strong> of {gradableQuestions.length}
+            </span>
+          </div>
+
+          <SectionQuestionNavigator
+            sections={navSections}
+            activeSectionIdx={navActiveSectionIdx}
+            activeQuestionId={currentQuestionId}
+            responses={answers}
+            totalMarks={examTotalMarks}
+            canPrev={current > 0}
+            canNext={current < questions.length - 1}
+            onPrev={() => setCurrentQuestion(current - 1)}
+            onNext={() => setCurrentQuestion(current + 1)}
+            onSelectSection={(secIdx) => {
+              const targetSec = navSections[secIdx];
+              const firstQ = targetSec?.questions?.[0];
+              if (firstQ) {
+                const idx = questions.findIndex((q) => q.id === firstQ.id);
+                if (idx >= 0) setCurrentQuestion(idx);
+              }
+            }}
+            onSelectQuestion={(qId) => {
+              const idx = questions.findIndex((q) => q.id === qId);
+              if (idx >= 0) setCurrentQuestion(idx);
+            }}
+          />
           {examFiles.length > 0 && (
             <div className="ref-files-list" aria-label="Assessment reference files">
               <strong>
@@ -3301,17 +3363,17 @@ function ExamAttempt({
 
               return (
                 <>
-                  {paperSections[activeSectionIdx] && (paperSections.length > 1 || paperSections[activeSectionIdx].tba) && (
+                  {navSections[navActiveSectionIdx] && (navSections.length > 1 || navSections[navActiveSectionIdx].description) && (
                     <div className="exam-section-tba-banner">
                       <strong>
-                        {paperSections[activeSectionIdx].label}
-                        {paperSections[activeSectionIdx].title &&
-                        paperSections[activeSectionIdx].title !== paperSections[activeSectionIdx].label
-                          ? ` · ${paperSections[activeSectionIdx].title}`
+                        Section {navSections[navActiveSectionIdx].sectionNumber}
+                        {navSections[navActiveSectionIdx].title &&
+                        navSections[navActiveSectionIdx].title !== `Section ${navSections[navActiveSectionIdx].sectionNumber}`
+                          ? ` · ${navSections[navActiveSectionIdx].title}`
                           : ''}
                       </strong>
-                      {paperSections[activeSectionIdx].tba && (
-                        <span>{paperSections[activeSectionIdx].tba}</span>
+                      {navSections[navActiveSectionIdx].description && (
+                        <span>{navSections[navActiveSectionIdx].description}</span>
                       )}
                     </div>
                   )}
@@ -3450,6 +3512,30 @@ function ExamAttempt({
         </div>
       )}
 
+      {isPaused && !submitted && (
+        <div className="proctor-lock-overlay" role="dialog" aria-modal="true" aria-label="Assessment paused by teacher">
+          <div className="frozen-timeup-card">
+            <div className="frozen-timeup-icon">
+              <Hourglass size={28} />
+            </div>
+            <div className="eyebrow">SESSION PAUSED BY TEACHER</div>
+            <h2>Your assessment clock is paused</h2>
+            <p>
+              Your remaining time ({timeText}) and all saved answers are preserved. Wait for your teacher to resume the
+              assessment or send them a message below.
+            </p>
+            <div className="frozen-timeup-actions">
+              <Button variant="secondary" onClick={() => setChatOpen(true)}>
+                <MessageSquare size={15} /> Message teacher
+              </Button>
+              {teacherMode && onReturnTeacher && (
+                <Button onClick={onReturnTeacher}>Switch to Teacher view</Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {(interruptionOverlay || isProctorBlocked) && !submitted && (
         <div className="proctor-lock-overlay" role="dialog" aria-modal="true" aria-label="Exam window focus alert">
           <div className="frozen-timeup-card">
@@ -3470,7 +3556,7 @@ function ExamAttempt({
                 : `You left the exam screen for ${interruptionOverlay?.lastAwaySeconds ?? 1}s. Exit ${focusLossCount} of ${assessment?.max_focus_warnings ?? 3} has been logged to your teacher’s live telemetry.`}
             </p>
             <div className="frozen-timeup-actions">
-              {!isProctorBlocked && (
+              {!isProctorBlocked ? (
                 <Button
                   onClick={() => {
                     setInterruptionOverlay(null);
@@ -3481,6 +3567,42 @@ function ExamAttempt({
                 >
                   Return to exam window
                 </Button>
+              ) : (
+                <Button
+                  disabled={unlockChecking}
+                  onClick={async () => {
+                    setUnlockChecking(true);
+                    try {
+                      const data = await workspace.getAttemptStatus(attempt.id);
+                      if (data) {
+                        const sCount = Number(data.focus_loss_count ?? focusLossCount);
+                        const sPardoned = Number(data.focus_loss_pardoned ?? focusLossPardoned);
+                        setFocusLossCount(sCount);
+                        setFocusLossPardoned(sPardoned);
+                        const calc = computeProctorLockState({
+                          focusLockEnabled: assessment?.focus_lock_enabled !== false,
+                          maxFocusWarnings: assessment?.max_focus_warnings ?? 3,
+                          focusLossCount: sCount,
+                          focusLossPardoned: sPardoned,
+                          proctorLocked: Boolean(data.proctor_locked),
+                        });
+                        setProctorLocked(calc.locked);
+                        if (!calc.locked) {
+                          setInterruptionOverlay(null);
+                          setNotice('Your teacher unlocked your exam session. You may continue.');
+                        } else {
+                          setNotice('Still awaiting teacher unlock. Please ask your invigilator or wait a moment.');
+                        }
+                      }
+                    } catch (err) {
+                      setNotice(messageOf(err));
+                    } finally {
+                      setUnlockChecking(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={15} /> {unlockChecking ? 'Checking…' : 'Check unlock status'}
+                </Button>
               )}
               <Button
                 variant="secondary"
@@ -3490,6 +3612,11 @@ function ExamAttempt({
               >
                 <MessageSquare size={15} /> Message teacher
               </Button>
+              {teacherMode && onReturnTeacher && (
+                <Button variant="secondary" onClick={onReturnTeacher}>
+                  Switch to Teacher view
+                </Button>
+              )}
             </div>
           </div>
         </div>
@@ -3634,6 +3761,161 @@ function serializeProofSteps(steps: ProofStepItem[]): string {
   return steps
     .map((s, idx) => `Step ${idx + 1}: ${s.statement.trim()} — [${s.justification || 'Given'}]`)
     .join('\n');
+}
+
+function SocraticInterrogationInput({
+  workspace,
+  question,
+  value,
+  disabled = false,
+  onChange,
+}: {
+  workspace?: WorkspaceClient;
+  question: any;
+  value: any;
+  disabled?: boolean;
+  onChange: (value: any) => void;
+}) {
+  const thread =
+    typeof value === 'object' && value !== null && Array.isArray(value.turns)
+      ? value
+      : {
+          turns: [
+            {
+              role: 'ai',
+              text:
+                question.prompt ||
+                'Welcome to Socratic Interrogation. Share your opening claim and reasoning so we can examine it step by step.',
+            },
+          ],
+          finalAssessment: '',
+        };
+  const [socraticInput, setSocraticInput] = useState('');
+  const [socraticBusy, setSocraticBusy] = useState(false);
+
+  useEffect(() => {
+    setSocraticInput('');
+    setSocraticBusy(false);
+  }, [question.id]);
+
+  const handleSendTurn = async () => {
+    const text = socraticInput.trim();
+    if (!text || socraticBusy || disabled) return;
+    setSocraticBusy(true);
+    const nextTurns = [...(thread.turns || []), { role: 'student', text }];
+    setSocraticInput('');
+    try {
+      const aiRes = await invokeLearningAI(workspace?.rawSb || null, {
+        task: 'socratic_turn',
+        prompt: question.prompt || '',
+        turns: nextTurns,
+      });
+      const reply = String(
+        aiRes?.reply ||
+          aiRes?.text ||
+          'That is a thoughtful angle. What concrete evidence or formal step proves that premise holds?',
+      );
+      const studentTurnsCount = nextTurns.filter((t: any) => t.role === 'student').length;
+      const isConcluding = Boolean(aiRes?.concluding || studentTurnsCount >= 3);
+      const finalAssessment = isConcluding
+        ? String(
+            aiRes?.assessment ||
+              aiRes?.reply ||
+              'Socratic dialogue completed. Your reasoning thread has been locked for grading.',
+          )
+        : '';
+      onChange({
+        turns: [...nextTurns, { role: 'ai', text: reply }],
+        finalAssessment,
+      });
+    } catch {
+      const studentTurnsCount = nextTurns.filter((t: any) => t.role === 'student').length;
+      const isConcluding = studentTurnsCount >= 3;
+      onChange({
+        turns: [
+          ...nextTurns,
+          {
+            role: 'ai',
+            text: isConcluding
+              ? 'Thank you for defending your reasoning across these turns. Your final interrogation thread is now recorded.'
+              : 'Could you justify why that premise holds under counter-examples or boundary conditions?',
+          },
+        ],
+        finalAssessment: isConcluding
+          ? 'Socratic dialogue completed across 3 student reasoning turns and recorded for examiner grading.'
+          : '',
+      });
+    } finally {
+      setSocraticBusy(false);
+    }
+  };
+
+  const hasFinal = Boolean(thread.finalAssessment);
+
+  return (
+    <div className="socratic-exam-container">
+      <div className="focus-mode-note">
+        <Brain size={15} /> Socratic Interrogation: Engage in back-and-forth dialogue with the AI examiner. Submitting is
+        unlocked once the AI issues its final assessment thread (or if exam time expires, your thread saves automatically).
+      </div>
+      <div className="socratic-chat-thread">
+        {(thread.turns || []).map((t: any, idx: number) => (
+          <div key={idx} className={`socratic-message ${t.role}`}>
+            <strong>{t.role === 'ai' ? 'AI Examiner' : 'You'}</strong>
+            <MathText as="p" text={String(t.text || '')} />
+          </div>
+        ))}
+        {socraticBusy && (
+          <div className="socratic-message ai loading">
+            <span className="spinner" /> AI Examiner is formulating a challenge…
+          </div>
+        )}
+      </div>
+      {hasFinal ? (
+        <div className="socratic-final-box">
+          <strong>Final Assessment &amp; Grading Thread</strong>
+          <MathText as="p" text={String(thread.finalAssessment)} />
+          <span className="badge success">Socratic thread completed &amp; ready to submit</span>
+        </div>
+      ) : (
+        !disabled && (
+          <div className="socratic-input-bar">
+            <textarea
+              rows={3}
+              value={socraticInput}
+              onChange={(e) => setSocraticInput(e.target.value)}
+              placeholder="Reply to the AI examiner's challenge or question…"
+            />
+            <div className="socratic-actions">
+              <Button type="button" disabled={socraticBusy || !socraticInput.trim()} onClick={handleSendTurn}>
+                <Send size={14} /> Send to AI Examiner
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={socraticBusy || (thread.turns || []).filter((t: any) => t.role === 'student').length < 1}
+                onClick={() => {
+                  onChange({
+                    ...thread,
+                    finalAssessment:
+                      'Student concluded Socratic dialogue session after defending reasoning turns.',
+                  });
+                }}
+              >
+                Conclude &amp; Lock Thread
+              </Button>
+            </div>
+          </div>
+        )
+      )}
+      {!hasFinal && (
+        <div className="notice warning">
+          <AlertTriangle size={14} /> <strong>Submit locked:</strong> Continue the Socratic dialogue until the AI
+          examiner provides its final assessment thread before manually submitting.
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ExamAnswer({
@@ -3837,107 +4119,14 @@ function ExamAnswer({
   }
 
   if (question.question_type === 'socratic_interrogation') {
-    const thread = typeof value === 'object' && value !== null ? value : { turns: [{ role: 'ai', text: question.prompt || 'Welcome to Socratic Interrogation. Let us discuss your initial thoughts on this topic.' }], finalAssessment: '' };
-    const [socraticInput, setSocraticInput] = useState('');
-    const [socraticBusy, setSocraticBusy] = useState(false);
-
-    const handleSendTurn = async () => {
-      const text = socraticInput.trim();
-      if (!text || socraticBusy) return;
-      setSocraticBusy(true);
-      const nextTurns = [...(thread.turns || []), { role: 'student', text }];
-      setSocraticInput('');
-      try {
-        const aiRes = workspace?.rawSb
-          ? await invokeLearningAI(workspace.rawSb, {
-              task: 'socratic_turn',
-              prompt: question.prompt,
-              turns: nextTurns,
-            })
-          : {
-              reply: 'That is a thoughtful argument. What evidence supports this claim?',
-              concluding: nextTurns.length >= 4,
-              assessment: 'Socratic dialogue successfully concluded.',
-            };
-        const reply = aiRes?.reply || 'That is an interesting perspective. How would you justify that assumption with evidence?';
-        const isConcluding = Boolean(aiRes?.concluding || nextTurns.length >= 5);
-        const finalAssessment = isConcluding ? (aiRes?.assessment || 'Socratic thread successfully completed and verified.') : '';
-        onChange({
-          turns: [...nextTurns, { role: 'ai', text: reply }],
-          finalAssessment,
-        });
-      } catch (err) {
-        onChange({
-          ...thread,
-          turns: [...nextTurns, { role: 'ai', text: 'Could you elaborate further on how that addresses the core premise?' }],
-        });
-      } finally {
-        setSocraticBusy(false);
-      }
-    };
-
-    const hasFinal = Boolean(thread.finalAssessment);
-
     return (
-      <div className="socratic-exam-container">
-        <div className="focus-mode-note">
-          <Brain size={15} /> Socratic Interrogation: Engage in back-and-forth dialogue with the AI examiner. The final answer is unlocked once the AI provides its final assessment thread.
-        </div>
-        <div className="socratic-chat-thread">
-          {(thread.turns || []).map((t: any, idx: number) => (
-            <div key={idx} className={`socratic-message ${t.role}`}>
-              <strong>{t.role === 'ai' ? 'AI Examiner' : 'You'}</strong>
-              <MathText as="p" text={t.text} />
-            </div>
-          ))}
-          {socraticBusy && (
-            <div className="socratic-message ai loading">
-              <span className="spinner" /> AI Examiner is formulating a challenge…
-            </div>
-          )}
-        </div>
-        {hasFinal ? (
-          <div className="socratic-final-box">
-            <strong>Final Assessment &amp; Grading Thread</strong>
-            <MathText as="p" text={thread.finalAssessment} />
-            <span className="badge success">Socratic thread completed &amp; ready to submit!</span>
-          </div>
-        ) : (
-          !disabled && (
-            <div className="socratic-input-bar">
-              <textarea
-                rows={3}
-                value={socraticInput}
-                onChange={(e) => setSocraticInput(e.target.value)}
-                placeholder="Reply to the AI examiner's challenge or question…"
-              />
-              <div className="socratic-actions">
-                <Button type="button" disabled={socraticBusy || !socraticInput.trim()} onClick={handleSendTurn}>
-                  <Send size={14} /> Send to AI Examiner
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={socraticBusy}
-                  onClick={() => {
-                    onChange({
-                      ...thread,
-                      finalAssessment: 'Student concluded Socratic dialogue session.',
-                    });
-                  }}
-                >
-                  Conclude &amp; Lock Thread
-                </Button>
-              </div>
-            </div>
-          )
-        )}
-        {!hasFinal && (
-          <div className="notice warning">
-            <AlertTriangle size={14} /> <strong>Submit locked:</strong> You must complete the Socratic dialogue and receive the AI examiner's final assessment before this question can be submitted.
-          </div>
-        )}
-      </div>
+      <SocraticInterrogationInput
+        workspace={workspace}
+        question={question}
+        value={value}
+        disabled={disabled}
+        onChange={onChange}
+      />
     );
   }
 

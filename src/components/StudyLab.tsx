@@ -43,10 +43,12 @@ export function StudyLibrary({
   profile,
   workspace,
   onQuotaExceeded,
+  presetResourceIds = [],
 }: {
   profile: { id: string };
   workspace: WorkspaceClient;
   onQuotaExceeded?: () => void;
+  presetResourceIds?: string[];
 }) {
   const [section, setSection] = useState<'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena'>('sources');
   const sections: Array<

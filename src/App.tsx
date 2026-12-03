@@ -18,13 +18,16 @@ import {
   normalizePalette,
   readLocalJson,
   saveDisplayPreferences,
+  withTimeout,
 } from './lib/storageUtils';
 import {
   classifyWorkspaceError,
   parseUrlAssessmentCode,
 } from './lib/paperUtils';
+import { clearExamStorage, readPreferredView, writePreferredView } from './utils/resetSession';
 import { AIChatbot } from './components/AIChatbot';
 import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { TeacherPortal } from './components/TeacherPortal';
 import { StudentPortal } from './components/StudentPortal';
 import { Button } from './components/UI';
@@ -102,23 +105,55 @@ export default function App() {
   }, [urlJoinCode]);
 
   useEffect(() => {
-    const unsubFirebase = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user || null);
-      setFirebaseReady(true);
-    });
+    console.info('[AuthInit] Subscribing to Firebase, memory, and Supabase auth listeners.');
+    const safetyTimer = setTimeout(() => {
+      setFirebaseReady((prev) => {
+        if (!prev) console.warn('[AuthInit] Firebase auth readiness fallback triggered after 6s.');
+        return true;
+      });
+      setSbReady((prev) => {
+        if (!prev) console.warn('[AuthInit] Local/Supabase auth readiness fallback triggered after 6s.');
+        return true;
+      });
+    }, 6000);
+
+    const unsubFirebase = onAuthStateChanged(
+      auth,
+      (user) => {
+        console.info('[AuthInit] Firebase onAuthStateChanged:', user ? `uid=${user.uid}` : 'signed_out');
+        setFirebaseUser(user || null);
+        setFirebaseReady(true);
+      },
+      (err) => {
+        console.error('[AuthInit] Firebase onAuthStateChanged error:', err);
+        setFirebaseUser(null);
+        setFirebaseReady(true);
+      },
+    );
     const unsubMemory = subscribeInMemoryAuth((session) => {
+      console.info('[AuthInit] Memory session changed:', session ? `${session.mode}:${session.userId}` : 'none');
       setMemorySession(session);
     });
-    sb.auth.getSession().then(({ data }: any) => {
-      setSbSession(data?.session || null);
-      setSbReady(true);
-    });
+    sb.auth
+      .getSession()
+      .then(({ data }: any) => {
+        console.info('[AuthInit] sb.auth.getSession resolved:', data?.session?.user?.id || 'none');
+        setSbSession(data?.session || null);
+        setSbReady(true);
+      })
+      .catch((err: unknown) => {
+        console.error('[AuthInit] sb.auth.getSession failed:', err);
+        setSbSession(null);
+        setSbReady(true);
+      });
     const { data: listener } = sb.auth.onAuthStateChange((event: string, nextSession: any) => {
+      console.info('[AuthInit] sb.auth.onAuthStateChange:', event, nextSession?.user?.id || 'none');
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       setSbSession(nextSession || null);
       setSbReady(true);
     });
     return () => {
+      clearTimeout(safetyTimer);
       unsubFirebase();
       unsubMemory();
       listener.subscription.unsubscribe();
@@ -147,6 +182,7 @@ export default function App() {
     if (!firebaseReady || !sbReady) return;
     let alive = true;
     if (!workspace || !activeSession) {
+      console.info('[AuthInit] No active session; showing AuthPage.');
       setProfile(null);
       setProfileIssue('');
       setTeacherExists(null);
@@ -160,26 +196,50 @@ export default function App() {
 
     setLoading(true);
     setProfileIssue('');
+    console.info('[AuthInit] Fetching workspace.getMe() for', activeSession);
 
-    workspace
-      .getMe()
-      .then((res) => {
+    (async () => {
+      try {
+        const res = await withTimeout(
+          workspace.getMe(),
+          10000,
+          'Workspace profile request timed out. Please retry or clear stale exam cache.',
+        );
         if (!alive) return;
+        console.info('[AuthInit] workspace.getMe() succeeded:', {
+          id: res.profile?.id,
+          role: res.profile?.role,
+          active_view: res.profile?.active_view,
+          teacherExists: res.teacherExists,
+        });
         setProfile(res.profile);
         setTeacherExists(res.teacherExists);
-        if (res.profile?.active_view === 'student' && !String(res.profile?.id || '').startsWith('guest_')) {
-          setPracticeMode(true);
-        }
+
+        const isGuest = activeSession.mode === 'guest' || String(res.profile?.id || '').startsWith('guest_');
+        const preferredView = readPreferredView();
+        const shouldOpenStudent =
+          isGuest ||
+          preferredView === 'student' ||
+          (!preferredView &&
+            (res.profile?.active_view === 'student' ||
+              res.profile?.role === 'student'));
+
+        console.info('[AuthInit] Initial portal resolution:', { preferredView, shouldOpenStudent, isGuest });
+        setPracticeMode(Boolean(shouldOpenStudent));
         setProfileIssue('');
-        setLoading(false);
-      })
-      .catch((error: any) => {
+      } catch (error: any) {
         if (!alive) return;
+        console.error('[AuthInit] workspace.getMe() failed:', error);
         const classified = classifyWorkspaceError(error);
         setProfile(null);
         setProfileIssue(classified.userMessage);
-        setLoading(false);
-      });
+      } finally {
+        if (alive) {
+          console.info('[AuthInit] Setting loading = false.');
+          setLoading(false);
+        }
+      }
+    })();
 
     return () => {
       alive = false;
@@ -219,6 +279,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    writePreferredView(null);
     if (!activeSession) return;
     await signOutActiveSession(activeSession.mode);
   };
@@ -265,6 +326,7 @@ export default function App() {
             <Button
               variant="secondary"
               onClick={() => {
+                clearExamStorage();
                 try {
                   localStorage.clear();
                   sessionStorage.clear();
@@ -299,6 +361,15 @@ export default function App() {
   const effectiveRole: 'teacher' | 'student' =
     canUseDualWorkspace && !practiceMode ? 'teacher' : 'student';
 
+  const switchToTeacherView = () => {
+    setPracticeAssessment(null);
+    setPracticeMode(false);
+    writePreferredView('teacher');
+    if (canUseDualWorkspace && activeSession.mode === 'cloud') {
+      workspace.updateProfile({ active_view: 'teacher' }).catch(() => {});
+    }
+  };
+
   return (
     <>
       {quotaBanner && (
@@ -325,51 +396,53 @@ export default function App() {
       )}
 
       {effectiveRole === 'teacher' ? (
-        <TeacherPortal
-          profile={profile}
-          workspace={workspace}
-          demoMode={activeSession.mode === 'demo'}
-          onSignOut={handleSignOut}
-          onPractice={(assessment) => {
-            setPracticeAssessment(assessment || null);
-            setPracticeMode(true);
-            if (canUseDualWorkspace && activeSession.mode === 'cloud') {
-              workspace.updateProfile({ active_view: 'student' }).catch(() => {});
-            }
-          }}
-          onOpenChatbot={() => setChatbotOpen(true)}
-          chatbotDraft={chatbotDraft}
-          palette={palette}
-          onChangePalette={handleChangePalette}
-        />
+        <ErrorBoundary scope="teacher-portal">
+          <TeacherPortal
+            profile={profile}
+            workspace={workspace}
+            demoMode={activeSession.mode === 'demo'}
+            onSignOut={handleSignOut}
+            onPractice={(assessment) => {
+              setPracticeAssessment(assessment || null);
+              setPracticeMode(true);
+              writePreferredView('student');
+              if (canUseDualWorkspace && activeSession.mode === 'cloud') {
+                workspace.updateProfile({ active_view: 'student' }).catch(() => {});
+              }
+            }}
+            onOpenChatbot={() => setChatbotOpen(true)}
+            chatbotDraft={chatbotDraft}
+            palette={palette}
+            onChangePalette={handleChangePalette}
+          />
+        </ErrorBoundary>
       ) : (
-        <StudentPortal
-          profile={profile}
-          workspace={workspace}
-          demoMode={activeSession.mode === 'demo'}
-          teacherMode={canUseDualWorkspace}
-          initialAssessment={
-            canUseDualWorkspace
-              ? practiceAssessment
-              : memorySession?.guestCode
-                ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
-                : urlJoinCode
-                  ? { code: urlJoinCode }
-                  : null
-          }
-          onReturnTeacher={() => {
-            setPracticeAssessment(null);
-            setPracticeMode(false);
-            if (canUseDualWorkspace && activeSession.mode === 'cloud') {
-              workspace.updateProfile({ active_view: 'teacher' }).catch(() => {});
+        <ErrorBoundary
+          scope="student-portal"
+          onSwitchTeacher={canUseDualWorkspace ? switchToTeacherView : undefined}
+        >
+          <StudentPortal
+            profile={profile}
+            workspace={workspace}
+            demoMode={activeSession.mode === 'demo'}
+            teacherMode={canUseDualWorkspace}
+            initialAssessment={
+              canUseDualWorkspace
+                ? practiceAssessment
+                : memorySession?.guestCode
+                  ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
+                  : urlJoinCode
+                    ? { code: urlJoinCode }
+                    : null
             }
-          }}
-          onSignOut={handleSignOut}
-          onOpenChatbot={() => setChatbotOpen(true)}
-          palette={palette}
-          onChangePalette={handleChangePalette}
-          onQuotaExceeded={() => setQuotaBanner(true)}
-        />
+            onReturnTeacher={switchToTeacherView}
+            onSignOut={handleSignOut}
+            onOpenChatbot={() => setChatbotOpen(true)}
+            palette={palette}
+            onChangePalette={handleChangePalette}
+            onQuotaExceeded={() => setQuotaBanner(true)}
+          />
+        </ErrorBoundary>
       )}
 
       <AIChatbot

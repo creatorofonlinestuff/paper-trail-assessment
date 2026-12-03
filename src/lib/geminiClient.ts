@@ -66,7 +66,7 @@ export async function sendChatMessage(params: {
     | 'chief_examiner_langlit'
     | 'toughest_paper_author'
     | 'general';
-  model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+  model: 'gemini-2.5-flash' | 'gemini-2.5-flash-lite';
   history: ChatTurnInput[];
   role?: 'teacher' | 'student';
   context?: string;
@@ -231,4 +231,108 @@ export async function translateStudyText(params: {
   }
   return payload;
 }
+
+export interface ResourceBundleAnalysis {
+  bundle_summary: string;
+  key_concepts: string[];
+  learning_objectives: string[];
+  terminology: string[];
+  question_styles: string[];
+  cross_document_links: string[];
+  misconception_alerts: string[];
+}
+
+export async function analyzeResourceBundle(resourceIds: string[]): Promise<{
+  analysis: ResourceBundleAnalysis;
+  analyzed_count: number;
+}> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/analyze-resource-bundle', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify({ resource_ids: resourceIds }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Resource bundle analysis failed.');
+  }
+  return payload;
+}
+
+export async function generateBlueprintPaper(params: {
+  blueprint: Record<string, any>;
+  criteria?: any[];
+}): Promise<{ paper: any }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/generate-blueprint-paper', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Blueprint exam generation failed.');
+  }
+  return payload;
+}
+
+export async function regenerateSingleQuestion(params: {
+  question: Record<string, any>;
+  instruction?: string;
+  subject?: string;
+  programme?: string;
+}): Promise<{ question: Record<string, any> }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/regenerate-question', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not regenerate this question.');
+  }
+  return payload;
+}
+
+export async function markAttemptComprehensive(params: {
+  attempt_id: string;
+  assessment_title?: string;
+  subject?: string;
+  programme?: string;
+  criteria?: any[];
+  items: Array<Record<string, any>>;
+}): Promise<{ report: any; attempt: any }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/mark-attempt-comprehensive', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Comprehensive AI marking failed.');
+  }
+  return payload;
+}
+
+export async function runStudyCompanion(params: {
+  mode: 'notes' | 'summary' | 'quiz' | 'concept_explain' | 'study_plan' | 'gap_check';
+  subject: string;
+  topic: string;
+  resource_ids?: string[];
+}): Promise<{ artifact: any }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/study-companion', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Study companion request failed.');
+  }
+  return payload;
+}
+
 

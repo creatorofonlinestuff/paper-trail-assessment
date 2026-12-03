@@ -16,12 +16,15 @@ import {
   Globe2,
   Heading2,
   HelpCircle,
+  Hourglass,
   ImagePlus,
   KeyRound,
   LineChart,
   Link2,
   Lock,
   MessageSquare,
+  Pause,
+  Play,
   Plus,
   Printer,
   RefreshCw,
@@ -41,6 +44,7 @@ import {
   Upload,
   Users,
   Video,
+  X,
 } from 'lucide-react';
 import {
   AiTrainingExampleRecord,
@@ -72,6 +76,7 @@ import {
   computeProctorLockState,
   computeQuestionHeatStats,
   computeRolledUpQuestionMarks,
+  computeSectionQuestionSubtabs,
   extractPaperSections,
   isGradableQuestion,
   parsePaper,
@@ -259,8 +264,9 @@ export function Builder({
   const [auditByAttempt, setAuditByAttempt] = useState<Record<string, IntegrityAuditResult>>({});
   const [auditBusyId, setAuditBusyId] = useState('');
   const [unlockBusyId, setUnlockBusyId] = useState('');
+  const [pauseBusyId, setPauseBusyId] = useState('');
   const [matrixLoading, setMatrixLoading] = useState(false);
-  const [studentFilter, setStudentFilter] = useState<'all' | 'joined' | 'in_progress' | 'time_up' | 'submitted'>('all');
+  const [studentFilter, setStudentFilter] = useState<'all' | 'joined' | 'in_progress' | 'paused' | 'time_up' | 'submitted'>('all');
   const [messages, setMessages] = useState<ExamMessageRecord[]>([]);
   const [chatAttemptId, setChatAttemptId] = useState('');
   const [chatDraft, setChatDraft] = useState('');
@@ -1468,9 +1474,31 @@ export function Builder({
               marks: 1,
               criteria: [],
             };
-    setQuestions((list) => computeHierarchicalQuestionLabels([...list, newItem], { preserveCustomNonNumeric: true }));
-    setSectionFilterId('all');
-    setOpenQuestion(nextIndex);
+    if (kind === 'section') {
+      setQuestions((list) =>
+        computeHierarchicalQuestionLabels([...list, newItem], { preserveCustomNonNumeric: true }),
+      );
+      setSectionFilterId('all');
+      setOpenQuestion(nextIndex);
+      return;
+    }
+
+    const sectionsList = extractPaperSections(questions);
+    const activeSec = sectionFilterId !== 'all' ? sectionsList.find((s) => s.id === sectionFilterId) : null;
+    if (activeSec && activeSec.itemIndices.length > 0) {
+      const insertAt = Math.max(...activeSec.itemIndices) + 1;
+      setQuestions((list) => {
+        const nextList = [...list.slice(0, insertAt), newItem, ...list.slice(insertAt)];
+        return computeHierarchicalQuestionLabels(nextList, { preserveCustomNonNumeric: true });
+      });
+      setOpenQuestion(insertAt);
+    } else {
+      setQuestions((list) =>
+        computeHierarchicalQuestionLabels([...list, newItem], { preserveCustomNonNumeric: true }),
+      );
+      setSectionFilterId('all');
+      setOpenQuestion(nextIndex);
+    }
   };
 
   const addSubpart = (parentIndex: number, style: 'alpha' | 'roman' = 'alpha') => {
@@ -1571,10 +1599,21 @@ export function Builder({
       all: attemptSummaries.length,
       joined: attemptSummaries.filter((a) => a.lifecycle === 'joined').length,
       in_progress: attemptSummaries.filter((a) => a.lifecycle === 'in_progress').length,
+      paused: attemptSummaries.filter((a) => a.lifecycle === 'paused').length,
       time_up: attemptSummaries.filter((a) => a.lifecycle === 'time_up').length,
       submitted: attemptSummaries.filter((a) => a.lifecycle === 'submitted').length,
     };
   }, [attemptSummaries]);
+
+  const liveFocusAlerts = useMemo(
+    () =>
+      attemptSummaries.filter(
+        (a) =>
+          a.status !== 'submitted' &&
+          (Number(a.focus_loss_count || 0) > 0 || Boolean(a.proctor_locked)),
+      ),
+    [attemptSummaries],
+  );
 
   const filteredAttempts = useMemo(() => {
     if (studentFilter === 'all') return attemptSummaries;
@@ -1597,10 +1636,26 @@ export function Builder({
     }
   };
 
+  const togglePauseAttempt = async (attemptId: string, paused: boolean, studentLabel: string) => {
+    setPauseBusyId(attemptId);
+    try {
+      await workspace.pauseAttempt(attemptId, paused);
+      showToast(
+        paused ? `Paused assessment timer for ${studentLabel}.` : `Resumed assessment timer for ${studentLabel}.`,
+        'success',
+      );
+      await loadLiveMonitoring(true);
+    } catch (err) {
+      showToast(messageOf(err), 'error');
+    } finally {
+      setPauseBusyId('');
+    }
+  };
+
   const forceFinalize = async (attemptId: string) => {
     try {
       await workspace.forceFinalizeAttempt(attemptId);
-      showToast('Attempt finalized as submitted.', 'success');
+      showToast('Force-submitted student attempt successfully.', 'success');
       await loadLiveMonitoring(true);
     } catch (err) {
       showToast(messageOf(err), 'error');
@@ -1909,31 +1964,43 @@ export function Builder({
           ))}
 
         {quickGuideOpen && (
-          <section className="zero-confusion-guide" role="region" aria-label="Zero-Confusion Teacher Quick Guide">
-            <div className="zero-confusion-head">
-              <div>
-                <strong>New to creating tests? Follow 3 tiny steps — no tech jargon needed</strong>
-                <span>Every button has plain labels, and you can undo or edit anything before students see it.</span>
+          <div className="modal-backdrop zero-confusion-backdrop" onClick={() => setQuickGuideOpen(false)}>
+            <section
+              className="zero-confusion-guide zero-confusion-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Teacher Studio Quick Guide"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="zero-confusion-head">
+                <div>
+                  <strong>Studio Help — Everything in Plain English</strong>
+                  <span>Works across Questions &amp; Sections, Security, Students &amp; Chat, and Grading &amp; AI.</span>
+                </div>
+                <button type="button" className="icon-button" aria-label="Close guide" onClick={() => setQuickGuideOpen(false)}>
+                  <X size={16} />
+                </button>
               </div>
-              <button type="button" className="icon-button" aria-label="Close guide" onClick={() => setQuickGuideOpen(false)}>
-                ×
-              </button>
-            </div>
-            <div className="zero-confusion-steps">
-              <article>
-                <strong>1. Name &amp; Pick or Ask AI</strong>
-                <p>Type a title at the top left, then click “+ Question” or type a topic on the right panel to let AI build a full draft.</p>
-              </article>
-              <article>
-                <strong>2. Add Equations, Tables &amp; Diagrams</strong>
-                <p>Click “Insert Math” for clean fractions/powers, click “Table” for neatly aligned tables, or drag any diagram image right onto a question.</p>
-              </article>
-              <article>
-                <strong>3. Click “Publish &amp; Get Code”</strong>
-                <p>Click the top-right green button once finished. Share the short code with students — or click your left sidebar toggle to test it as a Student yourself!</p>
-              </article>
-            </div>
-          </section>
+              <div className="zero-confusion-steps zero-confusion-4col">
+                <article>
+                  <strong>1. Sections &amp; Questions (2.1, 2.2…)</strong>
+                  <p>Click “+ Section” to group questions with TBA notes. Questions auto-number as Section.Question (e.g. Q 2.3) using two-tier section &amp; question subtabs.</p>
+                </article>
+                <article>
+                  <strong>2. Equations, Tables &amp; Modes</strong>
+                  <p>Use Math &amp; Table templates or pick “Socratic Interrogation” for multi-turn AI oral defense essays before grading.</p>
+                </article>
+                <article>
+                  <strong>3. Live Students, Pause &amp; Force Submit</strong>
+                  <p>In “3. Students &amp; Chat”, watch live red tab-exit alerts, Unlock blocked windows, Pause/Resume clocks, grant +5/10/15m, message 1-on-1, or Force Submit anytime.</p>
+                </article>
+                <article>
+                  <strong>4. Publish &amp; Dual View</strong>
+                  <p>Click “Publish &amp; Get Code” to share the join link, or use the left sidebar toggle to switch cleanly between Teacher Studio and Student Portal.</p>
+                </article>
+              </div>
+            </section>
+          </div>
         )}
 
         {!practiceOnly && form.status === 'open' && accessCode && publishBannerOpen && (
@@ -2157,66 +2224,100 @@ export function Builder({
               )}
 
               {(() => {
-                const sections = extractPaperSections(questions);
-                const activeSecIdx = sections.findIndex((s) => s.id === sectionFilterId);
-                if (sections.length <= 1 && !questions.some((q) => q.question_type === 'section')) return null;
+                const { sections, activeSection, subtabs } = computeSectionQuestionSubtabs(
+                  questions,
+                  sectionFilterId === 'all'
+                    ? extractPaperSections(questions).find((s) => s.itemIndices.includes(openQuestion))?.id
+                    : sectionFilterId,
+                );
+                const activeSecIdx = sections.findIndex((s) => s.id === (sectionFilterId === 'all' ? 'all' : activeSection?.id));
+                const showSectionsRow = sections.length > 1 || questions.some((q) => q.question_type === 'section');
+                if (!showSectionsRow && subtabs.length <= 1) return null;
                 return (
-                  <div className="section-tabs-bar" role="tablist" aria-label="Paper sections">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={sectionFilterId === 'all'}
-                      className={'section-tab-btn ' + (sectionFilterId === 'all' ? 'active' : '')}
-                      onClick={() => setSectionFilterId('all')}
-                    >
-                      All Items ({questions.length})
-                    </button>
-                    {sections.map((sec) => (
-                      <button
-                        type="button"
-                        key={sec.id}
-                        role="tab"
-                        aria-selected={sectionFilterId === sec.id}
-                        className={'section-tab-btn ' + (sectionFilterId === sec.id ? 'active' : '')}
-                        onClick={() => {
-                          setSectionFilterId(sec.id);
-                          setOpenQuestion(sec.firstIndex);
-                        }}
-                      >
-                        {sec.label}
-                        {sec.gradableCount > 0 ? ` (${sec.gradableCount} Q · ${sec.totalMarks}m)` : ''}
-                      </button>
-                    ))}
-                    {sections.length > 1 && (
-                      <div className="section-step-btns">
-                        <button
-                          type="button"
-                          className="section-step-btn"
-                          disabled={activeSecIdx <= 0}
-                          onClick={() => {
-                            const prev = sections[Math.max(0, activeSecIdx - 1)];
-                            if (prev) {
-                              setSectionFilterId(prev.id);
-                              setOpenQuestion(prev.firstIndex);
-                            }
-                          }}
-                        >
-                          Prev Section
-                        </button>
-                        <button
-                          type="button"
-                          className="section-step-btn"
-                          disabled={activeSecIdx >= sections.length - 1}
-                          onClick={() => {
-                            const next = sections[activeSecIdx < 0 ? 0 : Math.min(sections.length - 1, activeSecIdx + 1)];
-                            if (next) {
-                              setSectionFilterId(next.id);
-                              setOpenQuestion(next.firstIndex);
-                            }
-                          }}
-                        >
-                          Next Section
-                        </button>
+                  <div className="section-navigation-stack">
+                    {showSectionsRow && (
+                      <div className="section-tabs-bar" role="tablist" aria-label="Paper sections">
+                        <div className="section-tabs-scroll">
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={sectionFilterId === 'all'}
+                            className={'section-tab-btn ' + (sectionFilterId === 'all' ? 'active' : '')}
+                            onClick={() => setSectionFilterId('all')}
+                          >
+                            All Items ({questions.length})
+                          </button>
+                          {sections.map((sec) => (
+                            <button
+                              type="button"
+                              key={sec.id}
+                              role="tab"
+                              aria-selected={sectionFilterId === sec.id}
+                              className={'section-tab-btn ' + (sectionFilterId === sec.id ? 'active' : '')}
+                              onClick={() => {
+                                setSectionFilterId(sec.id);
+                                setOpenQuestion(sec.firstIndex);
+                              }}
+                            >
+                              <strong>{sec.label}</strong>
+                              {sec.gradableCount > 0 ? <small>{sec.gradableCount} Q · {sec.totalMarks}m</small> : null}
+                            </button>
+                          ))}
+                        </div>
+                        {sections.length > 1 && (
+                          <div className="section-step-btns">
+                            <button
+                              type="button"
+                              className="section-step-btn"
+                              disabled={activeSecIdx <= 0}
+                              onClick={() => {
+                                const prev = sections[Math.max(0, activeSecIdx - 1)];
+                                if (prev) {
+                                  setSectionFilterId(prev.id);
+                                  setOpenQuestion(prev.firstIndex);
+                                }
+                              }}
+                            >
+                              Prev Section
+                            </button>
+                            <button
+                              type="button"
+                              className="section-step-btn"
+                              disabled={activeSecIdx >= sections.length - 1}
+                              onClick={() => {
+                                const next = sections[activeSecIdx < 0 ? 0 : Math.min(sections.length - 1, activeSecIdx + 1)];
+                                if (next) {
+                                  setSectionFilterId(next.id);
+                                  setOpenQuestion(next.firstIndex);
+                                }
+                              }}
+                            >
+                              Next Section
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {subtabs.length > 0 && (
+                      <div className="question-subtabs-bar" role="tablist" aria-label="Section question subtabs">
+                        <span className="question-subtabs-label">
+                          {activeSection?.label || 'Section'}:
+                        </span>
+                        <div className="question-subtabs-scroll">
+                          {subtabs.map((sub) => (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={openQuestion === sub.index}
+                              className={'question-subtab-btn ' + (openQuestion === sub.index ? 'active' : '')}
+                              onClick={() => setOpenQuestion(sub.index)}
+                            >
+                              <span>{sub.shortLabel}</span>
+                              {sub.gradable && <small>{sub.marks}m</small>}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2250,6 +2351,7 @@ export function Builder({
                     geogebra_graph: 'GeoGebra interactive graph',
                     calculation_sci: 'Scientific calculation',
                     multimedia_response: 'Multimedia / file response',
+                    socratic_interrogation: 'Socratic Interrogation (AI dialogue)',
                   };
                   const summary =
                     (question.prompt || '').trim().split('\n')[0] ||
@@ -2356,6 +2458,7 @@ export function Builder({
                                 <option value="calculation_sci">Scientific calculation</option>
                                 <option value="geogebra_graph">GeoGebra interactive graph</option>
                                 <option value="multimedia_response">Multimedia / video response</option>
+                                <option value="socratic_interrogation">Socratic Interrogation (AI dialogue)</option>
                               </select>
                             </Field>
                             {!isSection && !isContent ? (
@@ -3738,6 +3841,28 @@ export function Builder({
               </section>
             ) : (
               <>
+                {liveFocusAlerts.length > 0 && (
+                  <div className="live-focus-alert-banner" role="alert">
+                    <div className="live-focus-alert-head">
+                      <AlertTriangle size={18} />
+                      <div>
+                        <strong>
+                          LIVE PROCTOR RED ALERT · {liveFocusAlerts.length} student
+                          {liveFocusAlerts.length === 1 ? ' has' : 's have'} left or locked the exam window
+                        </strong>
+                        <span>
+                          {liveFocusAlerts
+                            .map(
+                              (a) =>
+                                `${a.student?.display_name || 'Student'} (${a.focus_loss_count || 0} exit${Number(a.focus_loss_count || 0) === 1 ? '' : 's'}${a.proctor_locked ? ' · LOCKED' : ''})`,
+                            )
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="stat-grid">
                   <div className="stat-card">
                     <div className="stat-top">
@@ -3753,7 +3878,7 @@ export function Builder({
                       <Clock3 size={16} />
                     </div>
                     <strong>{countsByState.in_progress}</strong>
-                    <small>Active timer running</small>
+                    <small>Active timer running{countsByState.paused ? ` · ${countsByState.paused} paused` : ''}</small>
                   </div>
                   <div className="stat-card">
                     <div className="stat-top">
@@ -3761,7 +3886,7 @@ export function Builder({
                       <Lock size={16} />
                     </div>
                     <strong>{countsByState.time_up}</strong>
-                    <small>Can add extra time or finalize</small>
+                    <small>Can add extra time or force submit</small>
                   </div>
                   <div className="stat-card">
                     <div className="stat-top">
@@ -3778,7 +3903,7 @@ export function Builder({
                     <div className="section-heading">
                       <div>
                         <h2>Live Student Roster</h2>
-                        <p>Track who opened the code vs started, grant extra time, or message any examinee.</p>
+                        <p>Track tab switches, pause/resume timers, add extra time, unlock blocked windows, force submit, or chat 1-on-1.</p>
                       </div>
                       <Button type="button" variant="secondary" onClick={() => loadLiveMonitoring(false)} disabled={matrixLoading}>
                         <RefreshCw size={14} /> Refresh
@@ -3791,6 +3916,7 @@ export function Builder({
                           ['all', `All (${countsByState.all})`],
                           ['joined', `Joined (${countsByState.joined})`],
                           ['in_progress', `Started (${countsByState.in_progress})`],
+                          ['paused', `Paused (${countsByState.paused})`],
                           ['time_up', `Time Up (${countsByState.time_up})`],
                           ['submitted', `Submitted (${countsByState.submitted})`],
                         ] as const
@@ -3823,25 +3949,30 @@ export function Builder({
                           });
                           const awaySeconds = Number(att.focus_away_seconds || 0);
                           const focusCount = Number(att.focus_loss_count || 0);
+                          const isActiveSession =
+                            att.lifecycle === 'in_progress' || att.lifecycle === 'paused' || att.lifecycle === 'time_up';
+                          const studentNameLabel = att.student?.display_name || 'Student';
                           return (
                             <article
                               key={att.id}
                               className={
                                 'studio-roster-row ' +
                                 (isChatSelected ? 'selected ' : '') +
-                                (lockState.locked ? 'proctor-flagged' : '')
+                                (lockState.locked || focusCount > 0 ? 'proctor-flagged' : '')
                               }
                             >
                               <div className="matrix-student-cell">
-                                <div className="avatar small-avatar">{initials(att.student?.display_name || 'Student')}</div>
+                                <div className="avatar small-avatar">{initials(studentNameLabel)}</div>
                                 <div>
-                                  <strong>{att.student?.display_name || 'Student'}</strong>
+                                  <strong>{studentNameLabel}</strong>
                                   <span>
                                     {att.lifecycle === 'joined'
                                       ? `Joined ${new Date(att.joined_at || att.started_at).toLocaleTimeString()}`
                                       : att.lifecycle === 'submitted'
                                         ? `Submitted ${att.submitted_at ? new Date(att.submitted_at).toLocaleTimeString() : ''}`
-                                        : `Ends ${new Date(att.ends_at).toLocaleTimeString()}`}
+                                        : att.lifecycle === 'paused'
+                                          ? `Paused (${att.paused_remaining_seconds ?? 0}s left)`
+                                          : `Ends ${new Date(att.ends_at).toLocaleTimeString()}`}
                                     {Number(att.extra_time_minutes || 0) > 0 ? ` · +${att.extra_time_minutes}m added` : ''}
                                     {focusCount > 0 ? ` · ${focusCount} focus exit${focusCount === 1 ? '' : 's'} (${awaySeconds}s away)` : ''}
                                   </span>
@@ -3849,11 +3980,15 @@ export function Builder({
                               </div>
                               <div className="studio-roster-status-group">
                                 <StatusLabel status={att.lifecycle} />
-                                {lockState.locked && (
+                                {lockState.locked ? (
                                   <span className="proctor-lock-tag">
                                     <AlertTriangle size={12} /> LOCKED
                                   </span>
-                                )}
+                                ) : focusCount > 0 ? (
+                                  <span className="proctor-lock-tag">
+                                    <AlertTriangle size={12} /> {focusCount} TAB EXIT{focusCount === 1 ? '' : 'S'}
+                                  </span>
+                                ) : null}
                               </div>
                               <div className="studio-roster-actions">
                                 {lockState.locked && (
@@ -3861,7 +3996,7 @@ export function Builder({
                                     type="button"
                                     variant="primary"
                                     disabled={unlockBusyId === att.id}
-                                    onClick={() => unlockStudentAttempt(att.id, att.student?.display_name || 'Student')}
+                                    onClick={() => unlockStudentAttempt(att.id, studentNameLabel)}
                                   >
                                     <Unlock size={13} /> {unlockBusyId === att.id ? 'Unlocking…' : 'Unlock'}
                                   </Button>
@@ -3877,23 +4012,33 @@ export function Builder({
                                     <ShieldAlert size={13} /> {auditBusyId === att.id ? 'Auditing…' : 'Integrity audit'}
                                   </Button>
                                 )}
-                                {(att.lifecycle === 'in_progress' || att.lifecycle === 'time_up') && (
+                                {isActiveSession && (
                                   <>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      disabled={pauseBusyId === att.id}
+                                      onClick={() => togglePauseAttempt(att.id, att.lifecycle !== 'paused', studentNameLabel)}
+                                      title={att.lifecycle === 'paused' ? 'Resume exam timer' : 'Pause exam timer'}
+                                    >
+                                      {att.lifecycle === 'paused' ? <Play size={13} /> : <Pause size={13} />}
+                                      {att.lifecycle === 'paused' ? 'Resume' : 'Pause'}
+                                    </Button>
                                     <Button type="button" variant="secondary" onClick={() => grantExtraTime(att.id, 5)}>
                                       +5m
                                     </Button>
                                     <Button type="button" variant="secondary" onClick={() => grantExtraTime(att.id, 10)}>
                                       +10m
                                     </Button>
-                                    <Button type="button" variant="secondary" onClick={() => grantExtraTime(att.id, 15)}>
-                                      +15m
+                                    <Button
+                                      type="button"
+                                      variant="danger"
+                                      onClick={() => forceFinalize(att.id)}
+                                      title="Immediately force-submit this student's paper right now"
+                                    >
+                                      Force Submit
                                     </Button>
                                   </>
-                                )}
-                                {att.lifecycle === 'time_up' && (
-                                  <Button type="button" variant="quiet" onClick={() => forceFinalize(att.id)}>
-                                    Finalize
-                                  </Button>
                                 )}
                                 <Button
                                   type="button"

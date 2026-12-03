@@ -11,10 +11,15 @@ import {
 import { parseMixedAccessCode } from '../lib/paperUtils';
 import { sb } from '../lib/supabaseClient';
 import { messageOf } from '../lib/storageUtils';
+import { readPreferredView, writePreferredView } from '../utils/resetSession';
 import { Button, Field, Notice } from './UI';
 
 export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; initialCode?: string }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'guest'>(initialCode ? 'guest' : 'login');
+  const [portalView, setPortalView] = useState<'teacher' | 'student'>(() => {
+    if (initialCode) return 'student';
+    return readPreferredView() || 'teacher';
+  });
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -25,9 +30,15 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
   const [tone, setTone] = useState<'error' | 'success'>('error');
   const [busy, setBusy] = useState(false);
 
+  const selectPortal = (next: 'teacher' | 'student') => {
+    setPortalView(next);
+    writePreferredView(next);
+  };
+
   const handleGoogleSignIn = async () => {
     setBusy(true);
     setNotice('');
+    writePreferredView(portalView);
     try {
       await signInWithGoogleCloud();
     } catch (error) {
@@ -41,6 +52,7 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
   const enterDemo = async (role: 'teacher' | 'student') => {
     setBusy(true);
     setNotice('');
+    writePreferredView(role);
     const credentials =
       role === 'teacher'
         ? { email: 'teacher@papertrail.demo', password: 'teacher123' }
@@ -59,6 +71,7 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
     setNotice('');
     try {
       if (mode === 'guest') {
+        writePreferredView('student');
         const cleanCode = guestCode.trim().toUpperCase();
         const parsed = parseMixedAccessCode(cleanCode);
         if (parsed.isMixed) {
@@ -70,6 +83,7 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
           });
         }
       } else if (mode === 'signup') {
+        writePreferredView(portalView);
         await registerCloudAccount({
           display_name: name.trim(),
           username: username.trim().toLowerCase(),
@@ -77,6 +91,7 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
           password,
         });
       } else {
+        writePreferredView(portalView);
         await loginCloudAccount({
           identifier: email.trim(),
           password,
@@ -137,13 +152,33 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
             Sign in with Google, log in with a simple username/email, or enter a paper code directly as a guest.
           </p>
 
+          <div className="portal-intent-picker" role="group" aria-label="Choose workspace after sign-in">
+            <span className="portal-intent-label">Open after sign-in:</span>
+            <div className="portal-intent-buttons">
+              <button
+                type="button"
+                className={portalView === 'teacher' ? 'selected' : ''}
+                onClick={() => selectPortal('teacher')}
+              >
+                Teacher Studio
+              </button>
+              <button
+                type="button"
+                className={portalView === 'student' ? 'selected' : ''}
+                onClick={() => selectPortal('student')}
+              >
+                Student Portal
+              </button>
+            </div>
+          </div>
+
           <div className="cloud-auth-box">
             <Button type="button" className="full-width google-auth-btn" disabled={busy} onClick={handleGoogleSignIn}>
               <Globe size={16} />
-              Sign in with Google (Cloud Sync)
+              Sign in with Google as {portalView === 'teacher' ? 'Teacher' : 'Student'}
             </Button>
             <small className="cloud-auth-hint">
-              <Cloud size={12} /> Syncs papers, attempts, Q-by-Q grades, and AI chat history across all computers.
+              <Cloud size={12} /> Verified accounts can switch between Teacher Studio and Student Portal anytime.
             </small>
           </div>
 

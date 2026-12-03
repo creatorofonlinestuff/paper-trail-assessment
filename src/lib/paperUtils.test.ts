@@ -45,7 +45,10 @@ import {
   computePaperRigorRadar,
   classifyWorkspaceError,
   computeQuestionHeatStats,
+  computeSectionQuestionSubtabs,
 } from './paperUtils';
+import { computeRemainingSeconds } from '../hooks/useExamTimer';
+import { clearExamStorageFromStore } from '../utils/resetSession';
 import { hasMathNotation, MATH_SNIPPETS, tokenizeMathText } from './mathFormat';
 import { evaluateSciExpression } from '../components/ScientificCalculator';
 import { computeSebConfigKeyHash, computeSebRequestHash, decodeSebFileBuffer, verifySebRequestHash } from './sebHash';
@@ -547,19 +550,19 @@ test('parseUrlAssessmentCode, computeProctorLockState, BUILT_IN_GRADING_PRESETS,
 
   assert.deepEqual(
     computeProctorLockState({ focusLockEnabled: true, maxFocusWarnings: 3, focusLossCount: 0 }),
-    { locked: false, warningsRemaining: 3, severity: 'clear' },
+    { locked: false, warningsRemaining: 3, activeStrikes: 0, severity: 'clear' },
   );
   assert.deepEqual(
     computeProctorLockState({ focusLockEnabled: true, maxFocusWarnings: 3, focusLossCount: 2 }),
-    { locked: false, warningsRemaining: 1, severity: 'caution' },
+    { locked: false, warningsRemaining: 1, activeStrikes: 2, severity: 'caution' },
   );
   assert.deepEqual(
     computeProctorLockState({ focusLockEnabled: true, maxFocusWarnings: 3, focusLossCount: 3 }),
-    { locked: true, warningsRemaining: 0, severity: 'locked' },
+    { locked: true, warningsRemaining: 0, activeStrikes: 3, severity: 'locked' },
   );
   assert.deepEqual(
     computeProctorLockState({ focusLockEnabled: false, maxFocusWarnings: 2, focusLossCount: 5 }),
-    { locked: false, warningsRemaining: 0, severity: 'caution' },
+    { locked: false, warningsRemaining: 0, activeStrikes: 5, severity: 'caution' },
   );
 
   assert.ok(BUILT_IN_GRADING_PRESETS.some((p) => p.id === '__preset_brutal_ib__'));
@@ -987,8 +990,99 @@ test('computeQuestionHeatStats calculates Outline X-Ray class averages per grada
   assert.equal(stats.get('q3')?.status, 'ungraded');
 });
 
+test('computeAttemptLifecycleState recognizes teacher-paused attempts even past nominal ends_at', () => {
+  const now = new Date('2026-06-01T10:30:00Z').getTime();
+  assert.equal(
+    computeAttemptLifecycleState({ status: 'in_progress', is_paused: true, ends_at: '2026-06-01T10:00:00Z' }, now),
+    'paused',
+  );
+  assert.equal(
+    computeAttemptLifecycleState({ status: 'in_progress', isPaused: true, ends_at: '2026-06-01T10:00:00Z' }, now),
+    'paused',
+  );
+  assert.equal(
+    computeAttemptLifecycleState({ status: 'submitted', is_paused: true, ends_at: '2026-06-01T10:00:00Z' }, now),
+    'submitted',
+  );
+});
 
+test('computeSectionQuestionSubtabs generates 2-tier section and question subtabs (2.1, 2.2, 2.3)', () => {
+  const items = [
+    { id: 'sec-1', question_type: 'section', prompt: 'Foundations' },
+    { id: 'q1', question_type: 'short', prompt: 'Define opportunity cost', marks: 2 },
+    { id: 'sec-2', question_type: 'section', prompt: 'Analysis & Modeling' },
+    { id: 'q2', question_type: 'long', prompt: 'Derive equilibrium', marks: 6 },
+    { id: 'q3', question_type: 'calculation_sci', prompt: 'Calculate elasticity', marks: 4 },
+    { id: 'q4', question_type: 'socratic_interrogation', prompt: 'Defend policy stance', marks: 8 },
+  ];
+  const res = computeSectionQuestionSubtabs(items, 'sec-2');
+  assert.equal(res.sections.length, 2);
+  assert.equal(res.activeSection?.id, 'sec-2');
+  assert.deepEqual(
+    res.subtabs.map((t) => t.shortLabel),
+    ['Q 2.1', 'Q 2.2', 'Q 2.3'],
+  );
+  assert.deepEqual(
+    res.subtabs.map((t) => t.label),
+    ['2.1', '2.2', '2.3'],
+  );
+  assert.equal(res.subtabs[2].questionType, 'socratic_interrogation');
+});
 
+test('computeRemainingSeconds freezes during pause and returns 0 upon expiry', () => {
+  const now = new Date('2026-06-01T10:00:00Z').getTime();
+  assert.equal(
+    computeRemainingSeconds({
+      endsAt: '2026-06-01T10:05:00Z',
+      isPaused: false,
+      nowMs: now,
+    }),
+    300,
+  );
+  assert.equal(
+    computeRemainingSeconds({
+      endsAt: '2026-06-01T09:50:00Z',
+      isPaused: true,
+      pausedRemainingSeconds: 412,
+      nowMs: now,
+    }),
+    412,
+  );
+  assert.equal(
+    computeRemainingSeconds({
+      endsAt: '2026-06-01T09:59:59Z',
+      isPaused: false,
+      nowMs: now,
+    }),
+    0,
+  );
+});
 
-
+test('clearExamStorageFromStore purges cached exam state while preserving unrelated preferences', () => {
+  const data = new Map<string, string>([
+    ['papertrail:active-attempt:stu-1', '{"id":"att-99"}'],
+    ['papertrail:attempt-draft:att-99', '{"q1":"Draft"}'],
+    ['papertrail:active-tab:stu-1', 'exams'],
+    ['papertrail:preferred-view', 'teacher'],
+    ['papertrail:display-prefs', '{"palette":"roseberry-mint"}'],
+  ]);
+  const fakeStore: Pick<Storage, 'length' | 'key' | 'removeItem'> = {
+    get length() {
+      return data.size;
+    },
+    key(index: number) {
+      return Array.from(data.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      data.delete(key);
+    },
+  };
+  const removed = clearExamStorageFromStore(fakeStore, 'stu-1');
+  assert.equal(removed.length, 3);
+  assert.equal(data.has('papertrail:active-attempt:stu-1'), false);
+  assert.equal(data.has('papertrail:attempt-draft:att-99'), false);
+  assert.equal(data.has('papertrail:active-tab:stu-1'), false);
+  assert.equal(data.get('papertrail:preferred-view'), 'teacher');
+  assert.equal(data.get('papertrail:display-prefs'), '{"palette":"roseberry-mint"}');
+});
 

@@ -31,6 +31,9 @@ export const subjects = pgTable('subjects', {
   id: uuid('id').primaryKey().defaultRandom(),
   ownerUid: text('owner_uid').notNull(),
   name: text('name').notNull(),
+  parentId: text('parent_id'),
+  curriculum: text('curriculum').notNull().default('IB MYP'),
+  description: text('description').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -80,6 +83,11 @@ export const assessments = pgTable('assessments', {
   scheduledStartAt: timestamp('scheduled_start_at'),
   referenceFilesJson: jsonb('reference_files_json')
     .$type<Array<{ name: string; mime: string; data_url: string; text_excerpt?: string }>>()
+    .notNull()
+    .default([]),
+  blueprintJson: jsonb('blueprint_json').$type<Record<string, any> | null>(),
+  peerRubricJson: jsonb('peer_rubric_json')
+    .$type<Array<{ id: string; title: string; maxPoints: number; guidance: string }>>()
     .notNull()
     .default([]),
   globalContext: text('global_context').notNull().default(''),
@@ -143,8 +151,15 @@ export const attempts = pgTable('attempts', {
   resultVisibilityOverride: text('result_visibility_override').notNull().default('inherit'),
   publishedAt: timestamp('published_at'),
   focusLossCount: integer('focus_loss_count').notNull().default(0),
+  focusLossPardoned: integer('focus_loss_pardoned').notNull().default(0),
+  unlockedAt: timestamp('unlocked_at'),
   focusAwaySeconds: integer('focus_away_seconds').notNull().default(0),
   proctorLocked: boolean('proctor_locked').notNull().default(false),
+  isPaused: boolean('is_paused').notNull().default(false),
+  pausedAt: timestamp('paused_at'),
+  pausedRemainingSeconds: integer('paused_remaining_seconds'),
+  aiReportJson: jsonb('ai_report_json').$type<Record<string, any> | null>(),
+  markingStatus: text('marking_status').notNull().default('pending'),
 });
 
 export const responses = pgTable(
@@ -187,7 +202,11 @@ export const peerReviews = pgTable(
     reviewerName: text('reviewer_name').notNull().default(''),
     marksAwarded: doublePrecision('marks_awarded'),
     criterionMarks: jsonb('criterion_marks').$type<Record<string, number>>().notNull().default({}),
+    rubricScoresJson: jsonb('rubric_scores_json').$type<Record<string, number>>().notNull().default({}),
     feedback: text('feedback').notNull().default(''),
+    workflowStatus: text('workflow_status').notNull().default('draft'),
+    moderatedBy: text('moderated_by'),
+    moderationNote: text('moderation_note').notNull().default(''),
     isPublished: boolean('is_published').notNull().default(false),
     publishedAt: timestamp('published_at'),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -268,6 +287,58 @@ export const aiTrainingExamples = pgTable('ai_training_examples', {
   studentSample: text('student_sample').notNull(),
   awardedScore: text('awarded_score').notNull(),
   examinerNotes: text('examiner_notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const resourceFolders = pgTable('resource_folders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  parentId: text('parent_id'),
+  name: text('name').notNull(),
+  folderType: text('folder_type').notNull().default('topic'),
+  subjectId: text('subject_id'),
+  term: text('term').notNull().default(''),
+  academicYear: text('academic_year').notNull().default(''),
+  category: text('category').notNull().default(''),
+  startDate: timestamp('start_date'),
+  endDate: timestamp('end_date'),
+  tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const academicResources = pgTable('academic_resources', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  folderId: uuid('folder_id').references(() => resourceFolders.id, { onDelete: 'set null' }),
+  subjectId: text('subject_id'),
+  title: text('title').notNull(),
+  filename: text('filename').notNull(),
+  relativePath: text('relative_path').notNull().default(''),
+  mimeType: text('mime_type').notNull().default('text/plain'),
+  fileSize: integer('file_size').notNull().default(0),
+  contentHash: text('content_hash').notNull().default(''),
+  version: integer('version').notNull().default(1),
+  term: text('term').notNull().default(''),
+  academicYear: text('academic_year').notNull().default(''),
+  category: text('category').notNull().default(''),
+  tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
+  extractedText: text('extracted_text').notNull().default(''),
+  dataUrl: text('data_url').notNull().default(''),
+  processingStatus: text('processing_status').notNull().default('ready'),
+  analysisJson: jsonb('analysis_json').$type<Record<string, any> | null>(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const studyArtifacts = pgTable('study_artifacts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  artifactType: text('artifact_type').notNull().default('notes'),
+  title: text('title').notNull(),
+  subject: text('subject').notNull().default(''),
+  topic: text('topic').notNull().default(''),
+  resourceIdsJson: jsonb('resource_ids_json').$type<string[]>().notNull().default([]),
+  contentJson: jsonb('content_json').$type<Record<string, any>>().notNull().default({}),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

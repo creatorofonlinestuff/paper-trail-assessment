@@ -118,7 +118,7 @@ export function AIChatbot({
   onInsertDraftQuestions?: (questions: any[]) => void;
 }) {
   const [mode, setMode] = useState<ChatMode>(role === 'teacher' ? 'paper_maker' : 'standout_arguments');
-  const [model, setModel] = useState<'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'>('gemini-4-hydrogen');
+  const [model, setModel] = useState<'gemini-2.5-flash' | 'gemini-2.5-flash-lite'>('gemini-2.5-flash');
   const [useSearch, setUseSearch] = useState(true);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
@@ -167,7 +167,7 @@ export function AIChatbot({
       mode === 'search_stats' ||
       mode === 'standout_arguments' ||
       mode === 'toughest_paper_author';
-    const effectiveModel = enableSearch ? 'gemini-4-hydrogen' : model;
+    const effectiveModel = enableSearch ? 'gemini-2.5-flash' : model;
 
     try {
       const res = await sendChatMessage({
@@ -267,10 +267,10 @@ export function AIChatbot({
             <select
               id="chatbot-model-select"
               value={model}
-              onChange={(e) => setModel(e.target.value as 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite')}
+              onChange={(e) => setModel(e.target.value as 'gemini-2.5-flash' | 'gemini-2.5-flash-lite')}
             >
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen · Deep reasoning &amp; Search</option>
-              <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite · Fast tips</option>
+              <option value="gemini-2.5-flash">Gemini 2.5 Flash · Deep reasoning &amp; Search</option>
+              <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite · Fast tips</option>
             </select>
           </div>
           <label className="chatbot-search-toggle">

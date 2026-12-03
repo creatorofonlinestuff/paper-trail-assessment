@@ -58,7 +58,7 @@ function seed() {
       assessment_codes: [{ assessment_id: assessmentId, code: 'TEA2026', created_at: stamp() }],
       questions: [
         { id: q1, assessment_id: assessmentId, position: 0, label: '1', prompt: 'Explain one way that access to freshwater can affect where people live.', source: '', question_type: 'long', options: [], marks: 4 },
-        { id: q2, assessment_id: assessmentId, position: 1, label: '2.1', prompt: 'Using the source, describe one challenge caused by unequal access to water.', source: 'In the region, rainfall is uneven across the year. Some communities rely on seasonal rivers, while others depend on groundwater.', question_type: 'short', options: [], marks: 4 },
+        { id: q2, assessment_id: assessmentId, position: 1, label: '2', prompt: 'Using the source, describe one challenge caused by unequal access to water.', source: 'In the region, rainfall is uneven across the year. Some communities rely on seasonal rivers, while others depend on groundwater.', question_type: 'short', options: [], marks: 4 },
       ],
       question_criteria: [
         { question_id: q1, criterion_id: criterionA, max_marks: 4 },
@@ -69,6 +69,10 @@ function seed() {
       question_grades: [] as any[],
       practice_answer_keys: [] as any[],
       study_cards: [] as any[],
+      resource_folders: [] as any[],
+      academic_resources: [] as any[],
+      study_artifacts: [] as any[],
+      peer_reviews: [] as any[],
     } as Record<string, any[]>,
   };
 }
@@ -183,7 +187,7 @@ function canRead(table: string, row: any): boolean {
         (!teacher &&
           row.student_id === userId &&
           attempt?.status === 'in_progress' &&
-          new Date(attempt.ends_at) > new Date() &&
+          (Boolean(attempt.is_paused) || new Date(attempt.ends_at) > new Date()) &&
           (!attempt.question_ids || attempt.question_ids.includes(row.question_id))),
     );
   }
@@ -204,6 +208,12 @@ function canRead(table: string, row: any): boolean {
     );
   }
   if (table === 'study_cards') return row.owner_id === userId;
+  if (table === 'resource_folders' || table === 'academic_resources' || table === 'study_artifacts') {
+    return row.owner_id === userId;
+  }
+  if (table === 'peer_reviews') {
+    return row.reviewer_uid === userId || ownsAssessment(row.assessment_id);
+  }
   return false;
 }
 
@@ -267,7 +277,16 @@ function canWrite(table: string, row: any, action: string): boolean {
     const question = store.tables.questions.find((item: any) => item.id === row.question_id && item.assessment_id === row.assessment_id);
     return row.owner_id === userId && ownsAssessment(row.assessment_id) && Boolean(question);
   }
+  if (table === 'attempts') {
+    return (teacher && ownsAssessment(row.assessment_id)) || row.student_id === userId;
+  }
   if (table === 'study_cards') return row.owner_id === userId;
+  if (table === 'resource_folders' || table === 'academic_resources' || table === 'study_artifacts') {
+    return row.owner_id === userId;
+  }
+  if (table === 'peer_reviews') {
+    return row.reviewer_uid === userId || ownsAssessment(row.assessment_id);
+  }
   return false;
 }
 
@@ -608,6 +627,9 @@ export function createDemoClient() {
         const codeRow = tables.assessment_codes.find((item: any) => item.code === code);
         const assessment = codeRow && tables.assessments.find((item: any) => item.id === codeRow.assessment_id);
         if (!assessment || assessment.status !== 'open') return throwError('That assessment code was not found or is not open.');
+        const isScheduledFuture = Boolean(
+          assessment.scheduled_start_at && new Date(assessment.scheduled_start_at).getTime() > Date.now(),
+        );
         const subject = tables.subjects.find((item: any) => item.id === assessment.subject_id);
         const questions = tables.questions.filter((item: any) => item.assessment_id === assessment.id && isGradableQuestion(item));
         return {
@@ -615,11 +637,12 @@ export function createDemoClient() {
             id: assessment.id,
             owner_uid: assessment.owner_id,
             title: assessment.title,
-            topic: assessment.topic,
+            topic: isScheduledFuture ? '' : assessment.topic,
             grade: assessment.grade,
-            instructions: assessment.instructions,
+            instructions: isScheduledFuture ? '' : assessment.instructions,
             duration_minutes: assessment.duration_minutes,
             status: assessment.status,
+            scheduled_start_at: assessment.scheduled_start_at || null,
             subject: subject?.name || assessment.subject_label || null,
             delivery_mode: assessment.delivery_mode || 'browser',
             lockdown_url: assessment.lockdown_url || null,
@@ -667,6 +690,9 @@ export function createDemoClient() {
         const codeRow = tables.assessment_codes.find((item: any) => item.code === String(args.p_code || '').trim().toUpperCase());
         const assessment = codeRow && tables.assessments.find((item: any) => item.id === codeRow.assessment_id && item.status === 'open');
         if (!assessment) return throwError('Assessment not found or not open.');
+        if (assessment.scheduled_start_at && new Date(assessment.scheduled_start_at).getTime() > Date.now() && assessment.owner_id !== userId) {
+          return throwError('This paper is scheduled for a later start time. Ask your teacher to unlock it now if needed.');
+        }
         const previous = tables.attempts.filter((item: any) => item.assessment_id === assessment.id && item.student_id === userId);
         const active = previous.find((item: any) => item.status === 'in_progress');
         if (active) {
@@ -681,6 +707,9 @@ export function createDemoClient() {
               status: active.status,
               student_id: active.student_id,
               question_ids: active.question_ids || null,
+              focus_loss_count: Number(active.focus_loss_count || 0),
+              focus_loss_pardoned: Number(active.focus_loss_pardoned || 0),
+              proctor_locked: Boolean(active.proctor_locked),
             },
             error: null,
           };
@@ -709,6 +738,9 @@ export function createDemoClient() {
               status: existingJoined.status,
               student_id: existingJoined.student_id,
               question_ids: null,
+              focus_loss_count: Number(existingJoined.focus_loss_count || 0),
+              focus_loss_pardoned: Number(existingJoined.focus_loss_pardoned || 0),
+              proctor_locked: Boolean(existingJoined.proctor_locked),
             },
             error: null,
           };
@@ -726,6 +758,13 @@ export function createDemoClient() {
           question_ids: null,
           result_visibility_override: 'inherit',
           published_at: null,
+          focus_loss_count: 0,
+          focus_loss_pardoned: 0,
+          unlocked_at: null,
+          focus_away_seconds: 0,
+          proctor_locked: false,
+          ai_report: null,
+          marking_status: 'pending',
         };
         tables.attempts.push(attempt);
         persist();
@@ -737,6 +776,9 @@ export function createDemoClient() {
             status: attempt.status,
             student_id: attempt.student_id,
             question_ids: null,
+            focus_loss_count: 0,
+            focus_loss_pardoned: 0,
+            proctor_locked: false,
           },
           error: null,
         };

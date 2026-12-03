@@ -38,12 +38,17 @@ import {
   createAiTrainingExample,
   createCriterion,
   createGradingPrompt,
+  createResourceFolder,
+  createStudyArtifact,
   createSubject,
+  deleteAcademicResource,
   deleteAiTrainingExample,
   deleteCriterion,
   deleteGradingPrompt,
+  deleteResourceFolder,
   deleteStudyCard,
   deleteSubject,
+  ensureNestedFolderPath,
   forceFinalizeAttempt,
   getAssessmentForEdit,
   getAssessmentProctoringEvents,
@@ -54,7 +59,9 @@ import {
   getAttemptSebConfig,
   getAttemptStatus,
   getPeerReviewMatrix,
+  getStudentPersonalAnalytics,
   getStudentPublishedResults,
+  getTeacherAnalyticsOverview,
   getTeacherAssessmentMatrix,
   insertStudyCards,
   joinAssessmentAttempt,
@@ -64,17 +71,21 @@ import {
   listGradingPrompts,
   listPeerReviewAssessments,
   listPracticePapers,
+  listResourceFoldersAndFiles,
   listStudentAttempts,
+  listStudyArtifacts,
   listStudyCards,
   listTeacherAssessmentMessages,
   listTeacherAssessments,
   listTeacherSubjectsAndCriteria,
   lookupAssessmentByCode,
   lookupAssessmentSebConfig,
+  pauseOrResumeAttempt,
   publishPeerReviewAttempt,
   recordProctorEvent,
   renameSubject,
   saveAssessmentWithQuestions,
+  saveAttemptAiReport,
   saveGradesForAttempt,
   savePeerReviewGrades,
   sendAttemptMessage,
@@ -83,9 +94,11 @@ import {
   startTargetedRetry,
   submitAttempt,
   unlockProctoredAttempt,
+  updateAcademicResourceAnalysis,
   updateAssessmentPatch,
   updateCriterion,
   updateStudyCardReview,
+  upsertAcademicResource,
   upsertAttemptResponses,
 } from './src/db/repositories.ts';
 
@@ -136,6 +149,9 @@ function toSubjectDto(s: any) {
     id: s.id,
     owner_id: s.ownerUid,
     name: s.name,
+    parent_id: s.parentId || null,
+    curriculum: s.curriculum || 'IB MYP',
+    description: s.description || '',
     created_at: s.createdAt,
   };
 }
@@ -189,6 +205,8 @@ function toAssessmentDto(a: any) {
     weight_percent: Number(a.weightPercent ?? 100),
     scheduled_start_at: a.scheduledStartAt ? new Date(a.scheduledStartAt).toISOString() : null,
     reference_files: Array.isArray(a.referenceFilesJson) ? a.referenceFilesJson : [],
+    blueprint: a.blueprintJson || null,
+    peer_rubric: Array.isArray(a.peerRubricJson) ? a.peerRubricJson : [],
     global_context: a.globalContext || '',
     ib_programme: a.ibProgramme || 'MYP 4–5',
     school_profile: a.schoolProfile || '',
@@ -215,7 +233,11 @@ function toPeerReviewDto(p: any) {
     reviewer_name: p.reviewerName || 'Peer',
     marks_awarded: Number(p.marksAwarded ?? 0),
     criterion_marks: p.criterionMarks || {},
+    rubric_scores: p.rubricScoresJson || {},
     feedback: p.feedback || '',
+    workflow_status: p.workflowStatus || (p.isPublished ? 'published' : 'draft'),
+    moderated_by: p.moderatedBy || null,
+    moderation_note: p.moderationNote || '',
     is_published: Boolean(p.isPublished),
     published_at: p.publishedAt ? new Date(p.publishedAt).toISOString() : null,
     updated_at: p.updatedAt,
@@ -269,8 +291,15 @@ function toAttemptDto(a: any) {
     result_visibility_override: a.resultVisibilityOverride || 'inherit',
     published_at: a.publishedAt || null,
     focus_loss_count: Number(a.focusLossCount ?? 0),
+    focus_loss_pardoned: Number(a.focusLossPardoned ?? 0),
+    unlocked_at: a.unlockedAt || null,
     focus_away_seconds: Number(a.focusAwaySeconds ?? 0),
     proctor_locked: Boolean(a.proctorLocked),
+    is_paused: Boolean(a.isPaused),
+    paused_at: a.pausedAt || null,
+    paused_remaining_seconds: a.pausedRemainingSeconds ?? null,
+    ai_report: a.aiReportJson || null,
+    marking_status: a.markingStatus || 'pending',
     earned_marks: a.earned_marks ?? null,
     total_marks: a.total_marks ?? null,
     score_percent: a.score_percent ?? null,
@@ -929,7 +958,7 @@ function buildLearningTask(
     const board = inferCurriculumBoard(String(body.programme || ''), String(body.board || ''));
     return {
       systemInstruction:
-        `You are an expert ${board} curriculum coordinator. Suggest 3–5 core assessment criteria (e.g. Criterion A, B, C, D) for "${subjectName}" under ${board} standards, with max level (typically 8) and a concise descriptor.`,
+        `You are an expert ${board} curriculum coordinator. Return official, verified real curriculum assessment criteria (such as IB MYP Criterion A: Knowing and understanding, Criterion B: Investigating, Criterion C: Communicating, Criterion D: Thinking critically, each with max level 8) for "${subjectName}" under ${board} standards. Do not invent fake criteria.`,
       prompt: `Subject: ${subjectName}\nBoard: ${board}`,
       responseSchema: {
         type: Type.OBJECT,
@@ -1011,6 +1040,33 @@ function buildLearningTask(
           },
         },
         required: ['review'],
+      },
+    };
+  }
+
+  if (task === 'socratic_turn') {
+    const turns = Array.isArray(body.turns) ? body.turns : [];
+    const studentTurnCount = turns.filter((t: any) => t?.role === 'student').length;
+    return {
+      systemInstruction:
+        'You are an insightful Socratic Examiner conducting an interactive oral-style interrogation on an essay/exam question. ' +
+        'Engage in a crisp back-and-forth dialogue: ask ONE pointed clarifying or challenging question at a time that probes the student\'s reasoning, evidence, or hidden assumptions. ' +
+        'Do NOT lecture or reveal model answers mid-dialogue. ' +
+        'Format any math using $...$ or $$...$$ and tables using valid GitHub-flavored Markdown tables. ' +
+        (studentTurnCount >= 3
+          ? 'The student has completed enough dialogue turns; you may now conclude (`concluding: true`) if their reasoning is clear, and provide a structured `assessment` summary with strengths, gaps, and Markdown feedback.'
+          : 'Continue probing (`concluding: false`) unless the student gave a remarkably comprehensive final defense (`concluding: true`).'),
+      prompt:
+        `Question Prompt: ${String(body.prompt || '')}\n` +
+        `Dialogue History:\n${JSON.stringify(turns.slice(-10))}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reply: { type: Type.STRING },
+          concluding: { type: Type.BOOLEAN },
+          assessment: { type: Type.STRING },
+        },
+        required: ['reply', 'concluding', 'assessment'],
       },
     };
   }
@@ -1140,7 +1196,7 @@ async function generateWithFallback(
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       return await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents: params.contents,
         config: {
           ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
@@ -1163,7 +1219,7 @@ async function generateWithFallback(
 
   try {
     return await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
+      model: 'gemini-2.5-flash-lite',
       contents: params.contents,
       config: {
         ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
@@ -1498,7 +1554,7 @@ async function startServer() {
             `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
 
           const groundRes = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: 'gemini-2.5-flash',
             contents: searchPrompt,
             config: {
               tools: [{ googleSearch: {} }],
@@ -1745,7 +1801,7 @@ async function startServer() {
             '. Give: (1) 3 non-obvious, high-band thesis angles that go well beyond cliché textbook claims, (2) sharp counter-arguments & memorable rebuttals, (3) 3–4 verified real-world statistics/case studies from web search to anchor the reasoning, and (4) a brief sample top-band topic sentence.';
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents: instruction,
         config: {
           tools: [{ googleSearch: {} }],
@@ -1783,9 +1839,9 @@ async function startServer() {
       const useSearch =
         Boolean(req.body?.useSearch) || mode === 'standout_arguments' || mode === 'search_stats';
       const requestedModel =
-        useSearch || req.body?.model !== 'gemini-3.1-flash-lite'
-          ? 'gemini-4-hydrogen'
-          : 'gemini-3.1-flash-lite';
+        useSearch || req.body?.model !== 'gemini-2.5-flash-lite'
+          ? 'gemini-2.5-flash'
+          : 'gemini-2.5-flash-lite';
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-24) : [];
       const history = rawHistory
@@ -1801,7 +1857,7 @@ async function startServer() {
         config: {
           systemInstruction: buildChatSystemInstruction(mode, roleContext, extraContext),
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(requestedModel === 'gemini-4-hydrogen'
+          ...(requestedModel === 'gemini-2.5-flash'
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
         },
@@ -1855,7 +1911,7 @@ async function startServer() {
       const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-2.5-flash',
         contents:
           `Provide an IB Individuals & Societies / Geography fieldwork overview and notable real-world sites for: ${query}. ` +
           'Include specific site characteristics, environmental or urban themes, and how students can investigate them.',
@@ -2333,7 +2389,11 @@ async function startServer() {
         res.status(400).json({ error: 'Subject name is required.' });
         return;
       }
-      const row = await createSubject(req.uid!, name);
+      const row = await createSubject(req.uid!, name, {
+        parentId: req.body?.parent_id ? String(req.body.parent_id) : null,
+        curriculum: req.body?.curriculum ? String(req.body.curriculum) : undefined,
+        description: req.body?.description ? String(req.body.description) : undefined,
+      });
       res.json({ subject: toSubjectDto(row) });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to create subject.' });
@@ -2502,6 +2562,8 @@ async function startServer() {
         allowPeerViewing: req.body?.allow_peer_viewing,
         allowPeerGrading: req.body?.allow_peer_grading,
         peerAnonymize: req.body?.peer_anonymize,
+        scheduledStartAt: req.body?.scheduled_start_at,
+        clearSchedule: Boolean(req.body?.clear_schedule),
       });
       if (!updated) {
         res.status(404).json({ error: 'Assessment not found.' });
@@ -2652,6 +2714,7 @@ async function startServer() {
         req.params.id,
         req.params.attemptId,
         gradesList,
+        Boolean(req.body?.submit_for_review),
       );
       res.json(result);
     } catch (error: any) {
@@ -2666,6 +2729,8 @@ async function startServer() {
         req.params.id,
         req.params.attemptId,
         req.body?.publish !== false,
+        req.body?.target_status ? String(req.body.target_status) : undefined,
+        req.body?.moderation_note ? String(req.body.moderation_note) : undefined,
       );
       res.json(result);
     } catch (error: any) {
@@ -2688,6 +2753,16 @@ async function startServer() {
       res.json({ attempt: toAttemptDto(updated) });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not finalize attempt.' });
+    }
+  });
+
+  app.post('/api/cloud/attempts/:id/pause', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const paused = req.body?.paused !== false;
+      const updated = await pauseOrResumeAttempt(req.uid!, req.params.id, paused);
+      res.json({ attempt: toAttemptDto(updated) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not update exam pause state.' });
     }
   });
 
@@ -3187,7 +3262,630 @@ async function startServer() {
     }
   });
 
-  /* ---------- Static SPA / Vite Middleware ---------- */
+  /* ---------- Hierarchical Academic Resource Library (/api/cloud/resources*) ---------- */
+
+  const toFolderDto = (f: any) => ({
+    id: f.id,
+    owner_id: f.ownerUid,
+    parent_id: f.parentId || null,
+    name: f.name,
+    folder_type: f.folderType || 'topic',
+    subject_id: f.subjectId || null,
+    term: f.term || '',
+    academic_year: f.academicYear || '',
+    category: f.category || '',
+    start_date: f.startDate ? new Date(f.startDate).toISOString() : null,
+    end_date: f.endDate ? new Date(f.endDate).toISOString() : null,
+    tags: Array.isArray(f.tagsJson) ? f.tagsJson : [],
+    created_at: f.createdAt,
+  });
+
+  const toResourceDto = (r: any) => ({
+    id: r.id,
+    owner_id: r.ownerUid,
+    folder_id: r.folderId || null,
+    subject_id: r.subjectId || null,
+    title: r.title,
+    filename: r.filename,
+    relative_path: r.relativePath || r.filename,
+    mime_type: r.mimeType || 'text/plain',
+    file_size: Number(r.fileSize || 0),
+    content_hash: r.contentHash || '',
+    version: Number(r.version || 1),
+    term: r.term || '',
+    academic_year: r.academicYear || '',
+    category: r.category || '',
+    tags: Array.isArray(r.tagsJson) ? r.tagsJson : [],
+    extracted_text: r.extractedText || '',
+    data_url: r.dataUrl || '',
+    processing_status: r.processingStatus || 'ready',
+    analysis: r.analysisJson || null,
+    created_at: r.createdAt,
+    updated_at: r.updatedAt,
+  });
+
+  app.get('/api/cloud/resources', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const data = await listResourceFoldersAndFiles(req.uid!);
+      res.json({
+        folders: data.folders.map(toFolderDto),
+        resources: data.files.map(toResourceDto),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load academic resource library.' });
+    }
+  });
+
+  app.post('/api/cloud/resource-folders', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const created = await createResourceFolder(req.uid!, req.body || {});
+      res.json({ folder: toFolderDto(created) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to create folder.' });
+    }
+  });
+
+  app.delete('/api/cloud/resource-folders/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const deleted = await deleteResourceFolder(req.uid!, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Folder not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to delete folder.' });
+    }
+  });
+
+  app.post('/api/cloud/resources', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const items = Array.isArray(req.body?.items) ? req.body.items : [req.body];
+      const results: Array<{ resource: any; status: string }> = [];
+
+      for (const raw of items.slice(0, 40)) {
+        if (!raw || !raw.filename) continue;
+        const filename = String(raw.filename).trim();
+        const relativePath = String(raw.relative_path || filename).trim();
+        const mimeType = String(raw.mime_type || 'text/plain').toLowerCase();
+        let extractedText = String(raw.extracted_text || '').trim();
+        const dataBase64 = String(raw.data_base64 || '').trim();
+
+        let contentHash = String(raw.content_hash || '').trim();
+        if (dataBase64 && !extractedText) {
+          try {
+            const buffer = Buffer.from(dataBase64, 'base64');
+            if (!contentHash) {
+              const cryptoMod = await import('crypto');
+              contentHash = cryptoMod.createHash('sha256').update(buffer).digest('hex');
+            }
+            const lower = filename.toLowerCase();
+            if (lower.endsWith('.docx')) {
+              const parsed = await mammoth.extractRawText({ buffer });
+              extractedText = parsed.value || '';
+            } else if (lower.endsWith('.xlsx') || lower.endsWith('.pptx')) {
+              const zip = await JSZip.loadAsync(buffer);
+              const xmlEntries = Object.keys(zip.files)
+                .filter(
+                  (name) =>
+                    name.endsWith('.xml') &&
+                    (name.startsWith('xl/sharedStrings') ||
+                      name.startsWith('xl/worksheets/sheet') ||
+                      name.startsWith('ppt/slides/slide') ||
+                      name.startsWith('ppt/notesSlides/notesSlide')),
+                )
+                .sort()
+                .slice(0, 40);
+              const chunks: string[] = [];
+              for (const entryName of xmlEntries) {
+                const rawXml = await zip.files[entryName].async('text');
+                const stripped = rawXml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                if (stripped) chunks.push(`[${entryName.split('/').pop()}] ${stripped}`);
+              }
+              extractedText = chunks.join('\n');
+            } else if (!mimeType.startsWith('image/') && !lower.endsWith('.pdf')) {
+              extractedText = buffer.toString('utf8');
+            }
+          } catch {}
+        } else if (extractedText && !contentHash) {
+          const cryptoMod = await import('crypto');
+          contentHash = cryptoMod.createHash('sha256').update(extractedText).digest('hex');
+        }
+
+        // Preserve directory hierarchy from folder upload relative_path
+        let targetFolderId: string | null = raw.folder_id ? String(raw.folder_id) : null;
+        if (!targetFolderId && relativePath.includes('/')) {
+          const parts = relativePath.split('/').filter(Boolean);
+          parts.pop(); // drop filename
+          if (parts.length > 0) {
+            targetFolderId = await ensureNestedFolderPath(req.uid!, parts, {
+              subject_id: raw.subject_id || null,
+              term: String(raw.term || ''),
+              academic_year: String(raw.academic_year || ''),
+              category: String(raw.category || ''),
+            });
+          }
+        }
+
+        const saved = await upsertAcademicResource(req.uid!, {
+          folder_id: targetFolderId,
+          subject_id: raw.subject_id || null,
+          title: raw.title || filename.replace(/\.[^.]+$/, ''),
+          filename,
+          relative_path: relativePath,
+          mime_type: mimeType,
+          file_size: Number(raw.file_size || 0),
+          content_hash: contentHash,
+          term: raw.term || '',
+          academic_year: raw.academic_year || '',
+          category: raw.category || '',
+          tags: Array.isArray(raw.tags) ? raw.tags : [],
+          extracted_text: extractedText,
+          data_url: raw.data_url || (dataBase64 && mimeType.startsWith('image/') ? `data:${mimeType};base64,${dataBase64}` : ''),
+          duplicate_strategy: raw.duplicate_strategy === 'skip' ? 'skip' : 'version',
+        });
+        results.push({ resource: toResourceDto(saved.resource), status: saved.status });
+      }
+
+      const data = await listResourceFoldersAndFiles(req.uid!);
+      res.json({
+        uploaded: results,
+        folders: data.folders.map(toFolderDto),
+        resources: data.files.map(toResourceDto),
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Resource upload failed.' });
+    }
+  });
+
+  app.delete('/api/cloud/resources/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const deleted = await deleteAcademicResource(req.uid!, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Resource not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to delete resource.' });
+    }
+  });
+
+  app.post('/api/ai/analyze-resource-bundle', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ai = createGeminiClient();
+      const resourceIds = Array.isArray(req.body?.resource_ids) ? req.body.resource_ids.map(String) : [];
+      const data = await listResourceFoldersAndFiles(req.uid!);
+      const selected = resourceIds.length
+        ? data.files.filter((f) => resourceIds.includes(f.id))
+        : data.files.slice(0, 12);
+
+      if (!selected.length) {
+        res.status(400).json({ error: 'Select or upload at least one resource document first.' });
+        return;
+      }
+
+      const corpus = selected
+        .map(
+          (f, i) =>
+            `[DOC ${i + 1}: ${f.title} (${f.filename}) | Term: ${f.term || 'N/A'} | Path: ${f.relativePath}]\n` +
+            `${(f.extractedText || '(binary visual/PDF attachment)').slice(0, 6000)}`,
+        )
+        .join('\n\n---\n\n');
+
+      const response = await generateWithFallback(ai, {
+        contents: `Analyze this academic resource bundle for teaching, original assessment setting, and student study:\n\n${corpus.slice(0, 32000)}`,
+        systemInstruction:
+          'You are a Principal Curriculum Architect. Extract clear structured intelligence across these documents without inventing facts not present: key concepts, learning objectives, core terminology, typical question styles, cross-document conceptual links, and source-traceability notes.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            bundle_summary: { type: Type.STRING },
+            key_concepts: { type: Type.ARRAY, items: { type: Type.STRING } },
+            learning_objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+            terminology: { type: Type.ARRAY, items: { type: Type.STRING } },
+            question_styles: { type: Type.ARRAY, items: { type: Type.STRING } },
+            cross_document_links: { type: Type.ARRAY, items: { type: Type.STRING } },
+            misconception_alerts: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: [
+            'bundle_summary',
+            'key_concepts',
+            'learning_objectives',
+            'terminology',
+            'question_styles',
+            'cross_document_links',
+            'misconception_alerts',
+          ],
+        },
+      });
+
+      const analysis = JSON.parse(response.text || '{}');
+      for (const resRow of selected.slice(0, 12)) {
+        await updateAcademicResourceAnalysis(req.uid!, resRow.id, {
+          ...analysis,
+          analyzed_at: new Date().toISOString(),
+        });
+      }
+      res.json({ analysis, analyzed_count: selected.length });
+    } catch (error: any) {
+      const formatted = formatGeminiError(error, 'Resource bundle analysis failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /* ---------- 9-Step Blueprint Paper Generation & Single-Question Regeneration ---------- */
+
+  app.post('/api/ai/generate-blueprint-paper', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ai = createGeminiClient();
+      const blueprint = req.body?.blueprint || {};
+      const criteriaList = Array.isArray(req.body?.criteria) ? req.body.criteria : [];
+      const resourceIds = Array.isArray(blueprint.selectedResourceIds)
+        ? blueprint.selectedResourceIds.map(String)
+        : [];
+      const resData = await listResourceFoldersAndFiles(req.uid!);
+      const linkedResources = resourceIds.length
+        ? resData.files.filter((f) => resourceIds.includes(f.id))
+        : [];
+
+      const sourceCorpus = linkedResources
+        .map(
+          (f, i) =>
+            `[SOURCE DOC ${i + 1}: ${f.title} (${f.filename}) | Term: ${f.term || 'N/A'}]\n` +
+            `${(f.extractedText || '').slice(0, 4500)}`,
+        )
+        .join('\n\n---\n\n');
+
+      const promptSpec =
+        `Generate a rigorous, original assessment paper matching this exact Teacher Blueprint:\n` +
+        `Subject: ${blueprint.subjectName || 'General'} / Sub-subject: ${blueprint.subSubject || 'General'}\n` +
+        `Curriculum Board & Programme: ${blueprint.curriculumBoard || 'IB'} — ${blueprint.programme || 'MYP 4–5'}\n` +
+        `Grade/Level: ${blueprint.grade || 'Secondary'} | Duration: ${blueprint.durationMinutes || 60} minutes\n` +
+        `Calculator Policy: ${blueprint.calculatorPolicy || 'scientific'}\n` +
+        `Learning Objectives:\n${blueprint.objectivesText || 'Cover unit objectives thoroughly.'}\n\n` +
+        `Criteria & Mark Targets:\n${JSON.stringify(blueprint.criteriaTargets || criteriaList || [])}\n\n` +
+        `Exact Paper Structure Required (Sections & Questions & Marks):\n${JSON.stringify(blueprint.sections || [])}\n\n` +
+        `Total Marks Required: ${blueprint.totalTargetMarks || 40}\n` +
+        (sourceCorpus
+          ? `\nReference Resource Corpus (Influence weight ${blueprint.resourceInfluenceWeight ?? 80}% — create UNSEEN original questions synthesizing concepts across these docs, NEVER verbatim copies):\n${sourceCorpus.slice(0, 26000)}`
+          : '');
+
+      const response = await generateWithFallback(ai, {
+        contents: promptSpec,
+        systemInstruction:
+          'You are a Principal Examination Setter. Output a complete, publication-grade exam JSON strictly respecting the section count, question counts per section, exact marks totals per section, and criterion targets. ' +
+          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). ' +
+          'Format ALL equations strictly with LaTeX `$...$` or `$$...$$` and quantitative/rubric data as valid Markdown tables (`| Col | Col |`). ' +
+          'Whenever reference documents were provided, synthesize UNSEEN original scenarios & numbers while tagging each question’s `source_trace` with the exact reference doc/concept it targets.',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            topic: { type: Type.STRING },
+            instructions: { type: Type.STRING },
+            coverage_report: { type: Type.STRING },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  prompt: { type: Type.STRING },
+                  source: { type: Type.STRING },
+                  source_trace: { type: Type.STRING },
+                  question_type: {
+                    type: Type.STRING,
+                    enum: [
+                      'section',
+                      'content',
+                      'long',
+                      'short',
+                      'fill_blank',
+                      'multiple_choice',
+                      'multiple_select',
+                      'true_false',
+                      'numeric',
+                      'calculation_sci',
+                      'geogebra_graph',
+                      'socratic_interrogation',
+                    ],
+                  },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  marks: { type: Type.NUMBER },
+                  criterion_name: { type: Type.STRING },
+                  bloom_level: { type: Type.STRING },
+                  answer_key: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['label', 'prompt', 'question_type', 'marks', 'answer_key', 'explanation'],
+              },
+            },
+          },
+          required: ['title', 'topic', 'instructions', 'coverage_report', 'questions'],
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}');
+      res.json({ paper: parsed });
+    } catch (error: any) {
+      const formatted = formatGeminiError(error, 'Blueprint exam generation failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/regenerate-question', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ai = createGeminiClient();
+      const q = req.body?.question || {};
+      const instruction = String(req.body?.instruction || 'Generate a fresh unseen alternative testing the same objective with equal rigor and marks.').trim();
+      const subject = String(req.body?.subject || 'General');
+      const programme = String(req.body?.programme || 'MYP 4–5');
+
+      const response = await generateWithFallback(ai, {
+        contents:
+          `Subject: ${subject} (${programme})\nCurrent question (${q.label || 'Q'}, ${q.marks || 4} marks, type ${q.question_type || 'long'}):\n` +
+          `Prompt: ${q.prompt || ''}\nMarkscheme: ${q.answer_key || ''}\n\nTeacher regeneration direction: ${instruction}`,
+        systemInstruction:
+          'Regenerate this single assessment question so it tests the same target skill at the exact same mark weighting with completely fresh wording/data, clean `$...$` LaTeX math, and a step-by-step markscheme.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            question: {
+              type: Type.OBJECT,
+              properties: {
+                prompt: { type: Type.STRING },
+                source: { type: Type.STRING },
+                options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                marks: { type: Type.NUMBER },
+                bloom_level: { type: Type.STRING },
+                answer_key: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+              },
+              required: ['prompt', 'marks', 'answer_key', 'explanation'],
+            },
+          },
+          required: ['question'],
+        },
+      });
+      res.json(JSON.parse(response.text || '{}'));
+    } catch (error: any) {
+      const formatted = formatGeminiError(error, 'Question regeneration failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /* ---------- Comprehensive AI Marking Report + Teacher Approval Gate ---------- */
+
+  app.post('/api/ai/mark-attempt-comprehensive', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ai = createGeminiClient();
+      const attemptId = String(req.body?.attempt_id || '');
+      const paperTitle = String(req.body?.assessment_title || 'Assessment');
+      const subject = String(req.body?.subject || 'General');
+      const programme = String(req.body?.programme || 'MYP 4–5');
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      const criteriaList = Array.isArray(req.body?.criteria) ? req.body.criteria : [];
+      if (!attemptId || !items.length) {
+        res.status(400).json({ error: 'Provide an attempt ID and response items to mark.' });
+        return;
+      }
+
+      const response = await generateWithFallback(ai, {
+        contents:
+          `Assessment: ${paperTitle} (${programme} · ${subject})\n` +
+          `Subject Criteria: ${JSON.stringify(criteriaList)}\n` +
+          `Questions, Markschemes, & Student Responses:\n${JSON.stringify(items.slice(0, 35))}`,
+        systemInstruction:
+          'You are an expert examiner producing a comprehensive marking draft for teacher review (NOT yet visible to the student until teacher approval). ' +
+          'Evaluate genuine conceptual reasoning, step-by-step application, and criterion mastery—never shallow keyword matching. ' +
+          'For each question award accurate partial marks, pinpoint specific misconceptions, and give clear next steps. ' +
+          'Produce an overall diagnostic summary using clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`) where relevant.',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            question_grades: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question_id: { type: Type.STRING },
+                  marks_awarded: { type: Type.NUMBER },
+                  feedback: { type: Type.STRING },
+                  misconception: { type: Type.STRING },
+                  next_step: { type: Type.STRING },
+                },
+                required: ['question_id', 'marks_awarded', 'feedback', 'misconception', 'next_step'],
+              },
+            },
+            overall_report_markdown: { type: Type.STRING },
+            strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+            priority_gaps: { type: Type.ARRAY, items: { type: Type.STRING } },
+            recommended_study_focus: { type: Type.STRING },
+          },
+          required: ['question_grades', 'overall_report_markdown', 'strengths', 'priority_gaps', 'recommended_study_focus'],
+        },
+      });
+
+      const report = JSON.parse(response.text || '{}');
+      const saved = await saveAttemptAiReport(req.uid!, attemptId, {
+        ...report,
+        generated_at: new Date().toISOString(),
+      }, 'ai_draft');
+
+      res.json({
+        report,
+        attempt: toAttemptDto(saved),
+      });
+    } catch (error: any) {
+      const formatted = formatGeminiError(error, 'Comprehensive AI marking failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/cloud/attempts/:id/ai-report', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const report = req.body?.report || {};
+      const markingStatus =
+        req.body?.marking_status === 'published'
+          ? 'published'
+          : req.body?.marking_status === 'teacher_reviewed'
+            ? 'teacher_reviewed'
+            : 'ai_draft';
+      const updated = await saveAttemptAiReport(req.uid!, req.params.id, report, markingStatus);
+      res.json({ attempt: toAttemptDto(updated) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not update AI report approval status.' });
+    }
+  });
+
+  /* ---------- Connected Study Mode & Saved Study Artifacts ---------- */
+
+  app.get('/api/cloud/study-artifacts', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rows = await listStudyArtifacts(req.uid!);
+      res.json({
+        artifacts: rows.map((r) => ({
+          id: r.id,
+          artifact_type: r.artifactType,
+          title: r.title,
+          subject: r.subject,
+          topic: r.topic,
+          resource_ids: r.resourceIdsJson || [],
+          content: r.contentJson || {},
+          created_at: r.createdAt,
+        })),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to load study artifacts.' });
+    }
+  });
+
+  app.post('/api/ai/study-companion', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const ai = createGeminiClient();
+      const mode = String(req.body?.mode || 'notes'); // notes | summary | quiz | concept_explain | study_plan | gap_check
+      const subject = String(req.body?.subject || 'General');
+      const topic = String(req.body?.topic || 'Selected Study Pack');
+      const resourceIds = Array.isArray(req.body?.resource_ids) ? req.body.resource_ids.map(String) : [];
+
+      const resData = await listResourceFoldersAndFiles(req.uid!);
+      const selectedDocs = resourceIds.length
+        ? resData.files.filter((f) => resourceIds.includes(f.id))
+        : [];
+      const docCorpus = selectedDocs
+        .map(
+          (f, i) =>
+            `[RESOURCE ${i + 1}: ${f.title} (${f.filename})]\n${(f.extractedText || '').slice(0, 4500)}`,
+        )
+        .join('\n\n');
+
+      const response = await generateWithFallback(ai, {
+        contents:
+          `Study Mode Request: ${mode}\nSubject: ${subject}\nTopic / Prompt: ${topic}\n` +
+          (docCorpus ? `\nGrounded Academic Resources:\n${docCorpus.slice(0, 24000)}` : ''),
+        systemInstruction:
+          'You are an encouraging, crystal-clear personal study coach inside Papertrail Study Mode (low-stakes formative learning—strictly separate from formal graded exams). ' +
+          'Format equations cleanly in LaTeX (`$...$` / `$$...$$`) and comparison tables in valid Markdown tables (`| ... |`). ' +
+          'Ground explanations and citations in the student’s uploaded Resource Library documents whenever provided. Produce rich structured output with markdown content, flashcards, and self-check practice questions.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            markdown_content: { type: Type.STRING },
+            key_takeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
+            flashcards: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  front: { type: Type.STRING },
+                  back: { type: Type.STRING },
+                },
+                required: ['front', 'back'],
+              },
+            },
+            practice_quiz: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  answer: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['question', 'options', 'answer', 'explanation'],
+              },
+            },
+          },
+          required: ['title', 'markdown_content', 'key_takeaways', 'flashcards', 'practice_quiz'],
+        },
+      });
+
+      const generated = JSON.parse(response.text || '{}');
+      const saved = await createStudyArtifact(req.uid!, {
+        artifact_type: mode,
+        title: String(generated.title || `${subject}: ${topic}`),
+        subject,
+        topic,
+        resource_ids: resourceIds,
+        content: generated,
+      });
+
+      res.json({
+        artifact: {
+          id: saved.id,
+          artifact_type: saved.artifactType,
+          title: saved.title,
+          subject: saved.subject,
+          topic: saved.topic,
+          resource_ids: saved.resourceIdsJson || [],
+          content: saved.contentJson || generated,
+          created_at: saved.createdAt,
+        },
+      });
+    } catch (error: any) {
+      const formatted = formatGeminiError(error, 'Study companion generation failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /* ---------- Examination Analytics (/api/cloud/analytics/*) ---------- */
+
+  app.get('/api/cloud/analytics/overview', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const overview = await getTeacherAnalyticsOverview(req.uid!);
+      res.json(overview);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to compute teacher analytics.' });
+    }
+  });
+
+  app.get('/api/cloud/analytics/student', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const analytics = await getStudentPersonalAnalytics(req.uid!);
+      res.json(analytics);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Failed to compute student analytics.' });
+    }
+  });
+
+  /* ---------- Unmatched API JSON Fallback & Static SPA / Vite Middleware ---------- */
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
 
   const distDir = path.resolve(__dirname, 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);

@@ -77,7 +77,18 @@ export async function ensureDatabaseSchema(): Promise<void> {
           AND EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'questions' AND column_name = 'proof_mode'
-          ) AS ready;
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'attempts' AND column_name = 'is_paused'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'attempts' AND column_name = 'focus_loss_pardoned'
+          )
+          AND to_regclass('public.resource_folders') IS NOT NULL
+          AND to_regclass('public.academic_resources') IS NOT NULL
+          AND to_regclass('public.study_artifacts') IS NOT NULL AS ready;
       `);
       if (checkRes.rows[0]?.ready) {
         return;
@@ -206,6 +217,9 @@ export async function ensureDatabaseSchema(): Promise<void> {
         `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS focus_loss_count INTEGER NOT NULL DEFAULT 0;`,
         `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS focus_away_seconds INTEGER NOT NULL DEFAULT 0;`,
         `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS proctor_locked BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS is_paused BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS paused_remaining_seconds INTEGER;`,
         `CREATE TABLE IF NOT EXISTS responses (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           attempt_id UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
@@ -298,6 +312,68 @@ export async function ensureDatabaseSchema(): Promise<void> {
           student_sample TEXT NOT NULL,
           awarded_score TEXT NOT NULL,
           examiner_notes TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS parent_id TEXT;`,
+        `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS curriculum TEXT NOT NULL DEFAULT 'IB MYP';`,
+        `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS blueprint_json JSONB;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS peer_rubric_json JSONB NOT NULL DEFAULT '[]'::jsonb;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS focus_loss_pardoned INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS unlocked_at TIMESTAMP;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS ai_report_json JSONB;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS marking_status TEXT NOT NULL DEFAULT 'pending';`,
+        `ALTER TABLE peer_reviews ADD COLUMN IF NOT EXISTS rubric_scores_json JSONB NOT NULL DEFAULT '{}'::jsonb;`,
+        `ALTER TABLE peer_reviews ADD COLUMN IF NOT EXISTS workflow_status TEXT NOT NULL DEFAULT 'draft';`,
+        `ALTER TABLE peer_reviews ADD COLUMN IF NOT EXISTS moderated_by TEXT;`,
+        `ALTER TABLE peer_reviews ADD COLUMN IF NOT EXISTS moderation_note TEXT NOT NULL DEFAULT '';`,
+        `CREATE TABLE IF NOT EXISTS resource_folders (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          parent_id TEXT,
+          name TEXT NOT NULL,
+          folder_type TEXT NOT NULL DEFAULT 'topic',
+          subject_id TEXT,
+          term TEXT NOT NULL DEFAULT '',
+          academic_year TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT '',
+          start_date TIMESTAMP,
+          end_date TIMESTAMP,
+          tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS academic_resources (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          folder_id UUID REFERENCES resource_folders(id) ON DELETE SET NULL,
+          subject_id TEXT,
+          title TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          relative_path TEXT NOT NULL DEFAULT '',
+          mime_type TEXT NOT NULL DEFAULT 'text/plain',
+          file_size INTEGER NOT NULL DEFAULT 0,
+          content_hash TEXT NOT NULL DEFAULT '',
+          version INTEGER NOT NULL DEFAULT 1,
+          term TEXT NOT NULL DEFAULT '',
+          academic_year TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT '',
+          tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          extracted_text TEXT NOT NULL DEFAULT '',
+          data_url TEXT NOT NULL DEFAULT '',
+          processing_status TEXT NOT NULL DEFAULT 'ready',
+          analysis_json JSONB,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS study_artifacts (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          artifact_type TEXT NOT NULL DEFAULT 'notes',
+          title TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          topic TEXT NOT NULL DEFAULT '',
+          resource_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          content_json JSONB NOT NULL DEFAULT '{}'::jsonb,
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
       ];

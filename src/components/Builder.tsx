@@ -85,6 +85,31 @@ import {
 } from '../lib/paperUtils';
 import { generateSebConfigXml, parseSebConfigXml } from '../lib/sebUtils';
 import { compressImageToDataUrl, extractStudyFileText, initials, messageOf } from '../lib/storageUtils';
+import {
+  DynamicCriterionTarget,
+  DynamicQuestionType,
+  DynamicSectionDraft,
+  MAX_CRITERION_TARGETS,
+  MAX_DYNAMIC_SECTIONS,
+  MAX_QUESTIONS_PER_SECTION,
+  MAX_TOTAL_DYNAMIC_QUESTIONS,
+  computeCriteriaTargetTotal,
+  computeDynamicStructureTotals,
+  createDefaultCriterionTargets,
+  createInitialDynamicSections,
+  filterResourcesByHierarchy,
+  formatSubjectBreadcrumb,
+  getSubSubjects,
+  getTopLevelSubjects,
+  getTopicsForParent,
+  materializeDynamicStructureQuestions,
+  resizeCriterionTargets,
+  resizeSectionDrafts,
+  resizeSectionQuestions,
+  syncQuestionTotalAcrossSections,
+  updateCriterionTarget,
+  updateDynamicQuestionSlot,
+} from '../lib/subjectHierarchy';
 import { CommandTermToolbar } from './CommandTermToolbar';
 import { FunctionPlotter } from './FunctionPlotter';
 import { GradingMatrix } from './GradingMatrix';
@@ -138,6 +163,8 @@ export function Builder({
   const [form, setForm] = useState<Record<string, any>>({
     title: '',
     subject_id: '',
+    sub_subject_id: '',
+    topic_id: '',
     subject_label: '',
     topic: '',
     grade: '',
@@ -206,10 +233,20 @@ export function Builder({
   const [statementOfInquiry, setStatementOfInquiry] = useState('');
   const [includeSectionsInAi, setIncludeSectionsInAi] = useState(true);
   const [board, setBoard] = useState<CurriculumBoard>('IB');
-  const [difficulty, setDifficulty] = useState<'balanced' | 'rigorous' | 'toughest'>('rigorous');
+  const [difficulty, setDifficulty] = useState<'balanced' | 'rigorous' | 'toughest' | 'crusher'>('crusher');
+  const [useCriteriaInAi, setUseCriteriaInAi] = useState(!practiceOnly);
+  const [criteriaTargets, setCriteriaTargets] = useState<DynamicCriterionTarget[]>(() =>
+    createDefaultCriterionTargets(3, 'IB'),
+  );
   const [authorMode, setAuthorMode] = useState<
     'standard' | 'apostol_proof' | 'ib_examiner' | 'socratic_counter' | 'trap_auditor'
   >('standard');
+  const [dynSections, setDynSections] = useState<DynamicSectionDraft[]>(() =>
+    createInitialDynamicSections(2, 3),
+  );
+  const [libraryResources, setLibraryResources] = useState<any[]>([]);
+  const [libraryFolders, setLibraryFolders] = useState<any[]>([]);
+  const [selectedResourceIds, setSelectedResourceIds] = useState<string[]>([]);
   const [autoDiagramImport, setAutoDiagramImport] = useState(true);
   const [fileAnalyzerBusy, setFileAnalyzerBusy] = useState(false);
   const [decisionByIndex, setDecisionByIndex] = useState<
@@ -313,6 +350,14 @@ export function Builder({
       .listAiTrainingExamples?.()
       .then((list) => {
         if (alive && Array.isArray(list)) setTrainingExamples(list);
+      })
+      .catch(() => {});
+    workspace
+      .listResources?.()
+      .then((res) => {
+        if (!alive) return;
+        if (Array.isArray(res?.resources)) setLibraryResources(res.resources);
+        if (Array.isArray(res?.folders)) setLibraryFolders(res.folders);
       })
       .catch(() => {});
     return () => {
@@ -556,6 +601,30 @@ export function Builder({
     setActiveCell('questions');
     showToast(`${mapped.length} items inserted from Papertrail AI. Review marks and save paper.`, 'success');
   }, [injectedQuestions, lockQuestions, showToast]);
+
+  const topSubjects = useMemo(() => getTopLevelSubjects(subjects), [subjects]);
+  const subSubjectOptions = useMemo(
+    () => (form.subject_id ? getSubSubjects(subjects, String(form.subject_id)) : []),
+    [subjects, form.subject_id],
+  );
+  const topicOptions = useMemo(
+    () =>
+      form.sub_subject_id
+        ? getTopicsForParent(subjects, form.subject_id ? String(form.subject_id) : undefined, String(form.sub_subject_id))
+        : [],
+    [subjects, form.subject_id, form.sub_subject_id],
+  );
+  const filteredResources = useMemo(
+    () =>
+      filterResourcesByHierarchy(libraryResources, libraryFolders, subjects, {
+        subjectId: form.subject_id ? String(form.subject_id) : undefined,
+        subSubjectId: form.sub_subject_id ? String(form.sub_subject_id) : undefined,
+        topicId: form.topic_id ? String(form.topic_id) : undefined,
+      }),
+    [libraryResources, libraryFolders, subjects, form.subject_id, form.sub_subject_id, form.topic_id],
+  );
+  const dynTotals = useMemo(() => computeDynamicStructureTotals(dynSections), [dynSections]);
+  const criteriaTargetTotal = useMemo(() => computeCriteriaTargetTotal(criteriaTargets), [criteriaTargets]);
 
   const selectedCriteria = criteria.filter((item) => item.subject_id === form.subject_id);
   const gradableQuestions = questions.filter((q) => isGradableQuestion(q));
@@ -1052,20 +1121,66 @@ export function Builder({
     }
   };
 
+  const applyDynamicStructureToCanvas = () => {
+    if (lockQuestions) return;
+    const blueprintItems = materializeDynamicStructureQuestions(dynSections).map((item) => ({
+      ...item,
+      source: item.question_type === 'section' ? item.source : '',
+      image_data_url: '',
+      media_caption: '',
+      youtube_url: '',
+      youtube_start: 0,
+      youtube_end: 0,
+      graph_config: '',
+      split_stimulus: false,
+      proof_mode: false,
+      bloom_level: 'Apply',
+      video_data_url: '',
+      geogebra_config: '',
+      reference_files: [] as ReferenceFileItem[],
+      options: item.options || [],
+      criteria: item.criteria || [],
+      answer_key: item.answer_key || '',
+      explanation: item.explanation || '',
+    }));
+    setQuestions(computeHierarchicalQuestionLabels(blueprintItems, { preserveCustomNonNumeric: true }));
+    const firstGradableIdx = blueprintItems.findIndex((q) => q.question_type !== 'section');
+    setOpenQuestion(firstGradableIdx >= 0 ? firstGradableIdx : 0);
+    setBlankRescueVisible(false);
+    setBlankRescueDismissed(true);
+    showToast(
+      `Populated ${dynTotals.sectionCount} sections, ${dynTotals.totalQuestions} questions (${dynTotals.totalMarks} marks) onto the canvas.`,
+      'success',
+    );
+  };
+
   const generatePaper = async () => {
     const sourceText = importText.trim();
-    const hasContext = Boolean(form.global_context || form.topic || form.title || statementOfInquiry.trim());
+    const chosenSubject = subjects.find((item) => item.id === form.subject_id);
+    const chosenSubSubject = subjects.find((item) => item.id === form.sub_subject_id);
+    const chosenTopicNode = subjects.find((item) => item.id === form.topic_id);
+    const hasContext = Boolean(
+      form.global_context ||
+        form.topic ||
+        form.title ||
+        statementOfInquiry.trim() ||
+        form.subject_id ||
+        form.sub_subject_id ||
+        form.topic_id ||
+        filteredResources.length > 0,
+    );
     if (sourceText.length < 15 && !hasContext) {
-      showToast('Enter a topic, syllabus notes, or paper title first so AI can build from scratch.', 'error');
+      showToast('Select a subject/topic or enter syllabus notes first so AI can build from scratch.', 'error');
       return;
     }
     setAiBusy(true);
     setNotice('');
     setAiWebSources([]);
     try {
-      const subjectName = practiceOnly
-        ? form.subject_label
-        : subjects.find((item) => item.id === form.subject_id)?.name || '';
+      const subjectName = practiceOnly ? form.subject_label : chosenSubject?.name || '';
+      const activeResources = selectedResourceIds.length
+        ? libraryResources.filter((r) => selectedResourceIds.includes(r.id))
+        : filteredResources.slice(0, 6);
       const synthesizedNotes =
         sourceText.length >= 25
           ? sourceText.slice(0, 18000)
@@ -1076,6 +1191,9 @@ export function Builder({
               `Authoring Mode: ${authorMode}`,
               `Stakes: ${form.exam_stakes || 'FA'}`,
               `Difficulty Target: ${difficulty}`,
+              subjectName ? `Subject: ${subjectName}` : '',
+              chosenSubSubject ? `Sub-subject: ${chosenSubSubject.name}` : '',
+              chosenTopicNode ? `Curriculum Topic: ${chosenTopicNode.name}` : '',
               form.global_context ? `Global Context: ${form.global_context}` : '',
               form.topic ? `Topic / Unit: ${form.topic}` : '',
               statementOfInquiry.trim() ? `Statement of Inquiry / Focus: ${statementOfInquiry.trim()}` : '',
@@ -1091,20 +1209,52 @@ export function Builder({
         use_online_data: useOnlineData,
         material: synthesizedNotes,
         subject: subjectName,
+        subject_id: form.subject_id || undefined,
+        sub_subject_id: form.sub_subject_id || undefined,
+        topic_id: form.topic_id || undefined,
+        sub_subject_name: chosenSubSubject?.name || undefined,
+        topic_name: chosenTopicNode?.name || form.topic || undefined,
+        selected_resource_ids: selectedResourceIds,
+        resource_excerpts: activeResources.slice(0, 6).map((r) => ({
+          title: r.title || r.filename,
+          extracted_text: String(r.extracted_text || '').slice(0, 3500),
+        })),
         grade: form.grade || '',
-        topic: form.topic || '',
+        topic: form.topic || chosenTopicNode?.name || '',
         global_context: form.global_context || '',
         exam_stakes: form.exam_stakes || 'FA',
         ib_programme: form.ib_programme || 'MYP 4–5',
         school_profile: form.school_profile || '',
         statement_of_inquiry: statementOfInquiry.trim(),
         include_sections: includeSectionsInAi,
-        criteria: selectedCriteria.map((item) => ({ name: item.name, max_level: item.max_level })),
-        count: difficulty === 'toughest' || form.exam_stakes === 'Final Exam' || form.exam_stakes === 'Term End' ? 10 : 8,
+        sections_spec: dynSections.map((sec) => ({
+          title: sec.title,
+          description: sec.instructions,
+          questions: sec.questions.map((q) => ({
+            label: q.label,
+            question_type: q.question_type,
+            marks: q.marks,
+            focus: q.promptHint,
+          })),
+        })),
+        use_criteria: useCriteriaInAi && criteriaTargets.length > 0,
+        criteria_targets:
+          useCriteriaInAi && criteriaTargets.length > 0
+            ? criteriaTargets.map((c) => ({
+                name: c.name,
+                max_marks: c.maxMarks,
+                focus: c.focus,
+              }))
+            : [],
+        criteria:
+          useCriteriaInAi && criteriaTargets.length > 0
+            ? criteriaTargets.map((c) => ({ name: c.name, max_level: c.maxMarks }))
+            : [],
+        count: dynTotals.totalQuestions,
         difficulty,
       });
       const paper = data.paper || {};
-      const generated = (paper.questions || []).filter((question: any) => question.prompt).slice(0, 20);
+      const generated = (paper.questions || []).filter((question: any) => question.prompt || question.label);
       if (!generated.length) {
         throw new Error('Gemini returned no usable questions. Try adding a clearer topic or notes.');
       }
@@ -1118,47 +1268,63 @@ export function Builder({
       }));
       setQuestions(
         computeHierarchicalQuestionLabels(
-          generated.map((question: any, index: number) => ({
-            label: String(question.label || index + 1),
-            prompt: String(question.prompt),
-            source: String(question.source || ''),
-            image_data_url: '',
-            video_data_url: '',
-            geogebra_config: '',
-            reference_files: [],
-            question_type: [
-              'section',
-              'content',
-              'long',
-              'short',
-              'fill_blank',
-              'multiple_choice',
-              'multiple_select',
-              'true_false',
-              'numeric',
-              'geogebra_graph',
-              'calculation_sci',
-              'multimedia_response',
-            ].includes(question.question_type)
-              ? question.question_type
-              : 'short',
-            options: Array.isArray(question.options) ? question.options.map(String) : [],
-            marks:
+          generated.map((question: any, index: number) => {
+            const qMarks =
               question.question_type === 'section' || question.question_type === 'content'
                 ? 0
-                : Math.max(0.5, Number(question.marks) || 2),
-            criteria: [],
-            answer_key: String(question.answer_key || ''),
-            explanation: String(question.explanation || ''),
-          })),
+                : Math.max(0.5, Number(question.marks) || 2);
+            const matchedCrit =
+              useCriteriaInAi && question.criterion_name
+                ? selectedCriteria.find((sc) =>
+                    String(sc.name || '').toLowerCase().includes(String(question.criterion_name || '').toLowerCase()) ||
+                    String(question.criterion_name || '').toLowerCase().includes(String(sc.name || '').toLowerCase()),
+                  )
+                : undefined;
+            const scaffoldTip = String(question.coach_tip || '').trim();
+            const fullExplanation = scaffoldTip
+              ? `${String(question.explanation || '').trim()}${question.explanation ? '\n\n' : ''}Breakthrough Coach Tip: ${scaffoldTip}`
+              : String(question.explanation || '');
+            return {
+              label: String(question.label || index + 1),
+              prompt: String(question.prompt),
+              source: String(question.source || ''),
+              image_data_url: '',
+              video_data_url: '',
+              geogebra_config: '',
+              reference_files: [],
+              question_type: [
+                'section',
+                'content',
+                'long',
+                'short',
+                'fill_blank',
+                'multiple_choice',
+                'multiple_select',
+                'true_false',
+                'numeric',
+                'geogebra_graph',
+                'calculation_sci',
+                'multimedia_response',
+              ].includes(question.question_type)
+                ? question.question_type
+                : 'short',
+              options: Array.isArray(question.options) ? question.options.map(String) : [],
+              marks: qMarks,
+              criteria: matchedCrit ? [{ criterion_id: matchedCrit.id, max_marks: qMarks }] : [],
+              answer_key: String(question.answer_key || ''),
+              explanation: fullExplanation,
+            };
+          }),
           { preserveCustomNonNumeric: true },
         ),
       );
       setOpenQuestion(0);
       showToast(
-        difficulty === 'toughest'
-          ? `Generated a high-rigor ${board} (${form.ib_programme || 'Standard'}) paper${useOnlineData ? ' grounded in online data' : ''}. Review marks & publish when ready.`
-          : `${board} exam draft generated with sections, TBAs, and 1.1/1.2 numbering. Review and publish when ready.`,
+        difficulty === 'crusher'
+          ? `Generated a Beyond-School Crusher ${board} paper with step markschemes and breakthrough tips.`
+          : difficulty === 'toughest'
+            ? `Generated a high-rigor ${board} (${form.ib_programme || 'Standard'}) paper${useOnlineData ? ' grounded in online data' : ''}. Review marks & publish when ready.`
+            : `${board} exam draft generated with sections, TBAs, and 1.1/1.2 numbering. Review and publish when ready.`,
         'success',
       );
     } catch (error) {
@@ -3136,6 +3302,66 @@ export function Builder({
                   </div>
                   {!practiceOnly && (
                     <div className="ib-architect-grid">
+                      <Field label="Subject">
+                        <select
+                          aria-label="Architect Subject"
+                          disabled={lockQuestions}
+                          value={form.subject_id || ''}
+                          onChange={(e) => {
+                            setForm({ ...form, subject_id: e.target.value, sub_subject_id: '', topic_id: '' });
+                            setSelectedResourceIds([]);
+                          }}
+                        >
+                          <option value="">All Subjects</option>
+                          {topSubjects.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field label="Sub-subject">
+                        <select
+                          aria-label="Architect Sub-subject"
+                          disabled={lockQuestions || !form.subject_id || !subSubjectOptions.length}
+                          value={form.sub_subject_id || ''}
+                          onChange={(e) => {
+                            setForm({ ...form, sub_subject_id: e.target.value, topic_id: '' });
+                            setSelectedResourceIds([]);
+                          }}
+                        >
+                          <option value="">All Sub-subjects</option>
+                          {subSubjectOptions.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field label="Topic">
+                        <select
+                          aria-label="Architect Topic"
+                          disabled={lockQuestions || !form.sub_subject_id || !topicOptions.length}
+                          value={form.topic_id || ''}
+                          onChange={(e) => {
+                            const nextTopicId = e.target.value;
+                            const topicNode = topicOptions.find((t) => t.id === nextTopicId);
+                            setForm({
+                              ...form,
+                              topic_id: nextTopicId,
+                              topic: topicNode ? topicNode.name : form.topic,
+                            });
+                            setSelectedResourceIds([]);
+                          }}
+                        >
+                          <option value="">All Topics</option>
+                          {topicOptions.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
                       <Field label="Curriculum Board">
                         <select
                           disabled={lockQuestions}
@@ -3166,11 +3392,12 @@ export function Builder({
                         <select
                           disabled={lockQuestions}
                           value={difficulty}
-                          onChange={(e) => setDifficulty(e.target.value as 'balanced' | 'rigorous' | 'toughest')}
+                          onChange={(e) => setDifficulty(e.target.value as 'balanced' | 'rigorous' | 'toughest' | 'crusher')}
                         >
-                          <option value="balanced">Balanced progression</option>
-                          <option value="rigorous">Rigorous exam standard</option>
+                          <option value="crusher">School-Paper Crusher (Beyond-School Tough + Coach)</option>
                           <option value="toughest">Toughest from scratch (Challenge)</option>
+                          <option value="rigorous">Rigorous exam standard</option>
+                          <option value="balanced">Balanced progression</option>
                         </select>
                       </Field>
                       <Field label="Exam stakes">
@@ -3233,6 +3460,308 @@ export function Builder({
                       />
                     </div>
                   )}
+
+                  {!practiceOnly && (
+                    <div className="dyn-resource-context">
+                      <div className="dyn-resource-head">
+                        <strong>
+                          Filtered Library Resources ({filteredResources.length}
+                          {form.topic_id || form.sub_subject_id || form.subject_id
+                            ? ` · ${formatSubjectBreadcrumb(subjects, form.topic_id || form.sub_subject_id || form.subject_id)}`
+                            : ''}
+                          )
+                        </strong>
+                        <span>
+                          {selectedResourceIds.length ? `${selectedResourceIds.length} pinned` : 'Auto-context'}
+                        </span>
+                      </div>
+                      {filteredResources.length > 0 && (
+                        <div className="dyn-resource-chips">
+                          {filteredResources.slice(0, 6).map((doc) => {
+                            const checked = selectedResourceIds.includes(doc.id);
+                            return (
+                              <label key={doc.id} className={`dyn-resource-check ${checked ? 'checked' : ''}`}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={lockQuestions}
+                                  onChange={() =>
+                                    setSelectedResourceIds((prev) =>
+                                      prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id],
+                                    )
+                                  }
+                                />
+                                <span>{doc.title || doc.filename}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Flexible Rubric Criteria Allocation (Optional Points-Only vs Custom Points per Criterion) */}
+                  <div className="dyn-criteria-box" style={{ marginTop: 10 }}>
+                    <div className="dyn-criteria-header">
+                      <label className="dyn-criteria-toggle">
+                        <input
+                          type="checkbox"
+                          checked={useCriteriaInAi}
+                          disabled={lockQuestions}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUseCriteriaInAi(checked);
+                            if (checked && criteriaTargets.length === 0) {
+                              setCriteriaTargets(createDefaultCriterionTargets(3, board));
+                            }
+                          }}
+                        />
+                        <span>
+                          {useCriteriaInAi
+                            ? 'Use Rubric Criteria & Custom Points'
+                            : 'Points-Only Mode (No Criteria)'}
+                        </span>
+                      </label>
+                      {useCriteriaInAi && (
+                        <div className="dyn-criteria-controls">
+                          <label className="dyn-inline-num">
+                            <span>Criteria</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={MAX_CRITERION_TARGETS}
+                              step={1}
+                              disabled={lockQuestions}
+                              aria-label="Studio criteria count"
+                              value={criteriaTargets.length}
+                              onChange={(e) => {
+                                const raw = Math.max(
+                                  0,
+                                  Math.min(MAX_CRITERION_TARGETS, Math.round(Number(e.target.value) || 0)),
+                                );
+                                setCriteriaTargets((prev) => resizeCriterionTargets(prev, raw, board));
+                              }}
+                            />
+                          </label>
+                          {selectedCriteria.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              disabled={lockQuestions}
+                              onClick={() =>
+                                setCriteriaTargets(
+                                  selectedCriteria.map((sc, idx) => ({
+                                    slotId: `subcrit-${sc.id}-${idx}`,
+                                    criterionId: sc.id,
+                                    name: sc.name,
+                                    maxMarks: Number(sc.max_level || 8),
+                                    focus: String(sc.descriptor || ''),
+                                  })),
+                                )
+                              }
+                            >
+                              Sync Subject Criteria ({selectedCriteria.length})
+                            </Button>
+                          )}
+                          <span className="dyn-sec-marks">{criteriaTargetTotal} pts</span>
+                        </div>
+                      )}
+                    </div>
+                    {useCriteriaInAi && criteriaTargets.length > 0 && (
+                      <div className="dyn-criterion-rows">
+                        {criteriaTargets.map((crit, cIdx) => (
+                          <div key={crit.slotId} className="dyn-criterion-row">
+                            <span className="dyn-q-label">C{cIdx + 1}</span>
+                            <input
+                              className="crit-name-input"
+                              aria-label={`Studio criterion ${cIdx + 1} name`}
+                              value={crit.name}
+                              disabled={lockQuestions}
+                              onChange={(e) =>
+                                setCriteriaTargets((prev) =>
+                                  updateCriterionTarget(prev, cIdx, { name: e.target.value }),
+                                )
+                              }
+                            />
+                            <label className="dyn-marks-input">
+                              <span>Pts</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={0.5}
+                                disabled={lockQuestions}
+                                aria-label={`Studio criterion ${cIdx + 1} points`}
+                                value={crit.maxMarks}
+                                onChange={(e) =>
+                                  setCriteriaTargets((prev) =>
+                                    updateCriterionTarget(prev, cIdx, { maxMarks: Number(e.target.value) || 0 }),
+                                  )
+                                }
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="icon-button danger-ink"
+                              aria-label={`Remove studio criterion ${cIdx + 1}`}
+                              disabled={lockQuestions}
+                              onClick={() =>
+                                setCriteriaTargets((prev) => prev.filter((_, idx) => idx !== cIdx))
+                              }
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Raw Numeric Dynamic Section, Question & Mark Structure Blueprint */}
+                  <div className="dyn-structure-box dyn-structure-rail">
+                    <div className="dyn-structure-controls">
+                      <Field label="Sections">
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          disabled={lockQuestions}
+                          aria-label="Studio section count"
+                          value={dynTotals.sectionCount}
+                          onChange={(e) => {
+                            const nextCount = Math.max(
+                              1,
+                              Math.min(MAX_DYNAMIC_SECTIONS, Math.round(Number(e.target.value) || 1)),
+                            );
+                            setDynSections((prev) => resizeSectionDrafts(prev, nextCount, 4));
+                          }}
+                        />
+                      </Field>
+                      <Field label="Total Questions">
+                        <input
+                          type="number"
+                          min={dynTotals.sectionCount}
+                          step={1}
+                          disabled={lockQuestions}
+                          aria-label="Studio total question count"
+                          value={dynTotals.totalQuestions}
+                          onChange={(e) => {
+                            const nextTotal = Math.max(
+                              dynTotals.sectionCount,
+                              Math.min(
+                                MAX_TOTAL_DYNAMIC_QUESTIONS,
+                                Math.round(Number(e.target.value) || dynTotals.sectionCount),
+                              ),
+                            );
+                            setDynSections((prev) => syncQuestionTotalAcrossSections(prev, nextTotal));
+                          }}
+                        />
+                      </Field>
+                      <div className="dyn-structure-summary">
+                        <span>Live Totals</span>
+                        <strong>
+                          {dynTotals.sectionCount} sec · {dynTotals.totalQuestions} q · {dynTotals.totalMarks}m
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="dyn-sections-list dyn-sections-compact">
+                      {dynSections.map((sec, sIdx) => {
+                        const secMarks = sec.questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
+                        return (
+                          <div key={sec.sectionId} className="dyn-section-card">
+                            <div className="dyn-section-header">
+                              <span className="dyn-sec-badge">S{sIdx + 1}</span>
+                              <input
+                                aria-label={`Studio section ${sIdx + 1} title`}
+                                value={sec.title}
+                                disabled={lockQuestions}
+                                onChange={(e) =>
+                                  setDynSections((prev) =>
+                                    prev.map((item, idx) => (idx === sIdx ? { ...item, title: e.target.value } : item)),
+                                  )
+                                }
+                              />
+                              <label className="dyn-inline-num">
+                                <span>Qs</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  disabled={lockQuestions}
+                                  aria-label={`Studio section ${sIdx + 1} questions`}
+                                  value={sec.questions.length}
+                                  onChange={(e) => {
+                                    const nextQ = Math.max(
+                                      1,
+                                      Math.min(MAX_QUESTIONS_PER_SECTION, Math.round(Number(e.target.value) || 1)),
+                                    );
+                                    setDynSections((prev) => resizeSectionQuestions(prev, sIdx, nextQ));
+                                  }}
+                                />
+                              </label>
+                              <span className="dyn-sec-marks">{secMarks}m</span>
+                            </div>
+                            <div className="dyn-question-rows">
+                              {sec.questions.map((q, qIdx) => (
+                                <div key={q.slotId} className="dyn-question-row">
+                                  <span className="dyn-q-label">{q.label}</span>
+                                  <select
+                                    aria-label={`Studio question ${q.label} type`}
+                                    value={q.question_type}
+                                    disabled={lockQuestions}
+                                    onChange={(e) =>
+                                      setDynSections((prev) =>
+                                        updateDynamicQuestionSlot(prev, sIdx, qIdx, {
+                                          question_type: e.target.value as DynamicQuestionType,
+                                        }),
+                                      )
+                                    }
+                                  >
+                                    <option value="short">Short</option>
+                                    <option value="long">Extended</option>
+                                    <option value="multiple_choice">MCQ</option>
+                                    <option value="numeric">Numeric</option>
+                                    <option value="calculation_sci">Sci Calc</option>
+                                    <option value="fill_blank">Blank</option>
+                                    <option value="true_false">T/F</option>
+                                  </select>
+                                  <label className="dyn-marks-input">
+                                    <span>Marks</span>
+                                    <input
+                                      type="number"
+                                      min={0.5}
+                                      max={200}
+                                      step={0.5}
+                                      disabled={lockQuestions}
+                                      aria-label={`Studio marks for ${q.label}`}
+                                      value={q.marks}
+                                      onChange={(e) =>
+                                        setDynSections((prev) =>
+                                          updateDynamicQuestionSlot(prev, sIdx, qIdx, {
+                                            marks: Math.max(0.5, Number(e.target.value) || 0.5),
+                                          }),
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={lockQuestions}
+                      onClick={applyDynamicStructureToCanvas}
+                    >
+                      <FilePlus2 size={14} /> Apply Structure to Canvas
+                    </Button>
+                  </div>
+
                   <div className="ai-file-import-box">
                     <label className="file-pick-label">
                       <Upload size={15} />
@@ -3308,6 +3837,10 @@ export function Builder({
                           !form.global_context &&
                           !form.topic &&
                           !form.title &&
+                          !form.subject_id &&
+                          !form.sub_subject_id &&
+                          !form.topic_id &&
+                          filteredResources.length === 0 &&
                           !statementOfInquiry.trim())
                       }
                       style={{ gridColumn: '1 / -1' }}
@@ -3371,20 +3904,62 @@ export function Builder({
                     />
                   </Field>
                 ) : (
-                  <Field label="Subject">
-                    <select
-                      disabled={lockQuestions}
-                      value={form.subject_id || ''}
-                      onChange={(e) => setForm({ ...form, subject_id: e.target.value })}
-                    >
-                      <option value="">Select a subject</option>
-                      {subjects.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.name}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
+                  <>
+                    <Field label="Subject">
+                      <select
+                        disabled={lockQuestions}
+                        value={form.subject_id || ''}
+                        onChange={(e) =>
+                          setForm({ ...form, subject_id: e.target.value, sub_subject_id: '', topic_id: '' })
+                        }
+                      >
+                        <option value="">Select a subject</option>
+                        {topSubjects.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field label="Sub-subject">
+                      <select
+                        disabled={lockQuestions || !form.subject_id || !subSubjectOptions.length}
+                        value={form.sub_subject_id || ''}
+                        onChange={(e) =>
+                          setForm({ ...form, sub_subject_id: e.target.value, topic_id: '' })
+                        }
+                      >
+                        <option value="">All sub-subjects</option>
+                        {subSubjectOptions.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field label="Topic">
+                      <select
+                        disabled={lockQuestions || !form.sub_subject_id || !topicOptions.length}
+                        value={form.topic_id || ''}
+                        onChange={(e) => {
+                          const nextTopicId = e.target.value;
+                          const topicNode = topicOptions.find((t) => t.id === nextTopicId);
+                          setForm({
+                            ...form,
+                            topic_id: nextTopicId,
+                            topic: topicNode ? topicNode.name : form.topic,
+                          });
+                        }}
+                      >
+                        <option value="">All topics</option>
+                        {topicOptions.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  </>
                 )}
                 <Field label="Unit or topic">
                   <input

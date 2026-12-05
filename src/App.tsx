@@ -356,8 +356,7 @@ export default function App() {
     );
   }
 
-  const canUseDualWorkspace =
-    profile.role === 'teacher' || (activeSession.mode !== 'guest' && !String(profile.id || '').startsWith('guest_'));
+  const canUseDualWorkspace = profile.role === 'teacher';
   const effectiveRole: 'teacher' | 'student' =
     canUseDualWorkspace && !practiceMode ? 'teacher' : 'student';
 

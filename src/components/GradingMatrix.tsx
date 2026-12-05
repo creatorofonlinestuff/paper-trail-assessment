@@ -129,6 +129,7 @@ export function GradingMatrix({
   const [strictness, setStrictness] = useState<'ultra_strict' | 'brutal_ib' | 'balanced'>(
     initialPreset.strictness || 'ultra_strict',
   );
+  const [verifyBoardUpdates, setVerifyBoardUpdates] = useState(false);
   const [savePromptTitle, setSavePromptTitle] = useState('');
   const [showSavePromptBox, setShowSavePromptBox] = useState(false);
   const [promptBusy, setPromptBusy] = useState(false);
@@ -387,6 +388,7 @@ export function GradingMatrix({
         custom_prompt: customPromptText.trim(),
         strictness,
         board: curriculumBoard,
+        verify_board_updates: verifyBoardUpdates,
         ib_programme: assessment?.ib_programme || '',
         school_profile: schoolProfile || assessment?.school_profile || '',
         criteria: questionCriteria.map((c: any) => ({
@@ -533,6 +535,7 @@ export function GradingMatrix({
               custom_prompt: customPromptText.trim(),
               strictness,
               board: curriculumBoard,
+              verify_board_updates: verifyBoardUpdates,
               ib_programme: assessment?.ib_programme || '',
               school_profile: schoolProfile || assessment?.school_profile || '',
               items: aiItems,
@@ -935,6 +938,14 @@ export function GradingMatrix({
             placeholder="Active examiner rubric (automatically pre-loaded for this board and grade level — edit anytime, no saving required)."
             aria-label="Active AI examiner instructions"
           />
+          <label className="board-verify-row">
+            <input
+              type="checkbox"
+              checked={verifyBoardUpdates}
+              onChange={(e) => setVerifyBoardUpdates(e.target.checked)}
+            />
+            <span>Verify live 2025–2026 board syllabus updates &amp; examiner report traps via Google Search</span>
+          </label>
           {showSavePromptBox && (
             <form className="save-prompt-inline" onSubmit={handleSavePrompt}>
               <input
@@ -1551,8 +1562,19 @@ export function GradingMatrix({
 
           {!readOnly && aiSuggestion && (
             <div className="grader-ai-box">
-              <strong>Strict Examiner Draft</strong>
+              <strong>
+                Strict Examiner Draft
+                {aiSuggestion.examiner_verdict ? ` · ${aiSuggestion.examiner_verdict}` : ''}
+              </strong>
               <MathText as="p" text={aiSuggestion.feedback} />
+              {aiSuggestion.comeback_reframe && (
+                <div className="comeback-breakthrough-chip">
+                  <Sparkles size={13} />
+                  <span>
+                    <strong>Breakthrough Lever:</strong> {aiSuggestion.comeback_reframe}
+                  </span>
+                </div>
+              )}
               {aiSuggestion.suggested_marks != null && (
                 <small>
                   Suggested score: {aiSuggestion.suggested_marks} / {activeQuestion.marks}

@@ -1086,3 +1086,69 @@ test('clearExamStorageFromStore purges cached exam state while preserving unrela
   assert.equal(data.get('papertrail:display-prefs'), '{"palette":"roseberry-mint"}');
 });
 
+test('board syllabus briefings surface 2025-2026 IB, Cambridge, and CBSE marking rules', async () => {
+  const { formatBoardSyllabusUpdatesContext } = await import('./paperUtils');
+  const ibBrief = formatBoardSyllabusUpdatesContext('IB', 'DP HL');
+  const caieBrief = formatBoardSyllabusUpdatesContext('Cambridge', 'A-Level');
+  const cbseBrief = formatBoardSyllabusUpdatesContext('CBSE', 'Class 12');
+
+  assert.match(ibBrief, /IB 2025/i);
+  assert.match(caieBrief, /Cambridge/i);
+  assert.match(caieBrief, /3 s\.f\.|M1/i);
+  assert.match(cbseBrief, /CBSE/i);
+  assert.match(cbseBrief, /NEP|competency/i);
+});
+
+test('computeAdaptiveMasteryRoadmap ranks weakest items, projects nearest breakthrough, and stays encouraging even on low scores', async () => {
+  const { computeAdaptiveMasteryRoadmap } = await import('./paperUtils');
+  const roadmap = computeAdaptiveMasteryRoadmap(
+    [
+      {
+        id: 'q1',
+        label: '1.1',
+        question_type: 'short',
+        prompt: 'State Kirchhoff current rule.',
+        marks: 4,
+        marks_awarded: 3,
+        feedback: 'Correct junction sum. State charge conservation explicitly for full marks.',
+      },
+      {
+        id: 'q2',
+        label: '1.2',
+        question_type: 'long',
+        prompt: 'Derive rotational kinetic energy of a rolling cylinder.',
+        marks: 10,
+        marks_awarded: 1,
+        feedback: 'Forgot translational plus rotational kinetic terms and slip condition v=r*omega.',
+      },
+      {
+        id: 'q3',
+        label: '1.3',
+        question_type: 'numeric',
+        prompt: 'Compute escape speed at 2R.',
+        marks: 6,
+        marks_awarded: 2,
+        feedback: 'Missing factor sqrt(2) and omitted m/s unit.',
+      },
+    ],
+    {
+      'Criterion A': { awarded: 3, max: 12 },
+      'Criterion B': { awarded: 3, max: 8 },
+    },
+  );
+
+  assert.equal(roadmap.totalAwarded, 6);
+  assert.equal(roadmap.totalMax, 20);
+  assert.equal(roadmap.overallPercent, 30);
+  assert.equal(roadmap.marksLeftOnTable, 14);
+  assert.equal(roadmap.tierLabel, 'Breakthrough Launchpad');
+  assert.equal(roadmap.weakestTargets[0].label, '1.2');
+  assert.equal(roadmap.weakestTargets[0].lostMarks, 9);
+  assert.equal(roadmap.criterionGaps[0].name, 'Criterion A');
+  assert.ok(roadmap.nearestBreakthrough);
+  assert.equal(roadmap.nearestBreakthrough.focusLabel, 'Q1.2 & Q1.3');
+  assert.equal(roadmap.nearestBreakthrough.targetGainMarks, 13);
+  assert.equal(roadmap.nearestBreakthrough.projectedPercent, 95);
+});
+
+

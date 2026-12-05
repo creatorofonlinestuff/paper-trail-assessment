@@ -66,7 +66,7 @@ export async function sendChatMessage(params: {
     | 'chief_examiner_langlit'
     | 'toughest_paper_author'
     | 'general';
-  model: 'gemini-2.5-flash' | 'gemini-2.5-flash-lite';
+  model: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
   history: ChatTurnInput[];
   role?: 'teacher' | 'student';
   context?: string;

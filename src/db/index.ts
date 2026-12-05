@@ -86,6 +86,18 @@ export async function ensureDatabaseSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'attempts' AND column_name = 'focus_loss_pardoned'
           )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'subjects' AND column_name = 'node_level'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'sub_subject_id'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'academic_resources' AND column_name = 'topic_id'
+          )
           AND to_regclass('public.resource_folders') IS NOT NULL
           AND to_regclass('public.academic_resources') IS NOT NULL
           AND to_regclass('public.study_artifacts') IS NOT NULL AS ready;
@@ -315,8 +327,12 @@ export async function ensureDatabaseSchema(): Promise<void> {
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
         `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS parent_id TEXT;`,
+        `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS node_level TEXT NOT NULL DEFAULT 'subject';`,
+        `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;`,
         `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS curriculum TEXT NOT NULL DEFAULT 'IB MYP';`,
         `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS sub_subject_id TEXT;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS topic_id TEXT;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS blueprint_json JSONB;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS peer_rubric_json JSONB NOT NULL DEFAULT '[]'::jsonb;`,
         `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS focus_loss_pardoned INTEGER NOT NULL DEFAULT 0;`,
@@ -334,6 +350,8 @@ export async function ensureDatabaseSchema(): Promise<void> {
           name TEXT NOT NULL,
           folder_type TEXT NOT NULL DEFAULT 'topic',
           subject_id TEXT,
+          sub_subject_id TEXT,
+          topic_id TEXT,
           term TEXT NOT NULL DEFAULT '',
           academic_year TEXT NOT NULL DEFAULT '',
           category TEXT NOT NULL DEFAULT '',
@@ -342,11 +360,15 @@ export async function ensureDatabaseSchema(): Promise<void> {
           tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `ALTER TABLE resource_folders ADD COLUMN IF NOT EXISTS sub_subject_id TEXT;`,
+        `ALTER TABLE resource_folders ADD COLUMN IF NOT EXISTS topic_id TEXT;`,
         `CREATE TABLE IF NOT EXISTS academic_resources (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           owner_uid TEXT NOT NULL,
           folder_id UUID REFERENCES resource_folders(id) ON DELETE SET NULL,
           subject_id TEXT,
+          sub_subject_id TEXT,
+          topic_id TEXT,
           title TEXT NOT NULL,
           filename TEXT NOT NULL,
           relative_path TEXT NOT NULL DEFAULT '',
@@ -365,6 +387,8 @@ export async function ensureDatabaseSchema(): Promise<void> {
           created_at TIMESTAMP NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `ALTER TABLE academic_resources ADD COLUMN IF NOT EXISTS sub_subject_id TEXT;`,
+        `ALTER TABLE academic_resources ADD COLUMN IF NOT EXISTS topic_id TEXT;`,
         `CREATE TABLE IF NOT EXISTS study_artifacts (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           owner_uid TEXT NOT NULL,

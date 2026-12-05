@@ -40,6 +40,9 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Target,
+  Trash2,
+  TrendingUp,
   UserCheck,
   Users,
   Video,
@@ -48,14 +51,17 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
   ZoomIn,
 } from 'lucide-react';
-import * as d3 from 'd3';
 import { ExamMessageRecord, WorkspaceClient } from '../lib/cloudClient';
 import { invokeLearningAI, translateStudyText } from '../lib/geminiClient';
 import { PROOF_JUSTIFICATIONS } from '../lib/mathFormat';
 import {
   CONFIDENCE_BET_TIERS,
+  CURRICULUM_BOARDS,
+  CurriculumBoard,
+  IB_PROGRAMMES,
   QuestionTelemetry,
   ReferenceFileItem,
   TIMED_ALERT_THRESHOLDS,
@@ -65,9 +71,11 @@ import {
   buildNavigatorSections,
   buildRecentProgressPoints,
   canReviewAttempt,
+  computeAdaptiveMasteryRoadmap,
   computeAttemptLifecycleState,
   computeConfidenceBettingOutcome,
   computeExamConnectivityState,
+  computeHierarchicalQuestionLabels,
   computeProctorLockState,
   computeSectionQuestionSubtabs,
   extractPaperSections,
@@ -81,6 +89,25 @@ import {
   summarizeConfidenceBetting,
   summarizeHesitationHeatmap,
 } from '../lib/paperUtils';
+import {
+  DynamicCriterionTarget,
+  DynamicQuestionType,
+  DynamicSectionDraft,
+  MAX_CRITERION_TARGETS,
+  MAX_DYNAMIC_SECTIONS,
+  MAX_QUESTIONS_PER_SECTION,
+  MAX_TOTAL_DYNAMIC_QUESTIONS,
+  computeCriteriaTargetTotal,
+  computeDynamicStructureTotals,
+  createDefaultCriterionTargets,
+  createInitialDynamicSections,
+  resizeCriterionTargets,
+  resizeSectionDrafts,
+  resizeSectionQuestions,
+  syncQuestionTotalAcrossSections,
+  updateCriterionTarget,
+  updateDynamicQuestionSlot,
+} from '../lib/subjectHierarchy';
 import { buildSebLaunchUrl } from '../lib/sebUtils';
 import {
   DISPLAY_DEFAULTS,
@@ -163,6 +190,13 @@ export function StudentPortal({
   const [restoring, setRestoring] = useState(true);
   const [attemptsVersion, setAttemptsVersion] = useState(0);
   const [studyPresetResourceIds, setStudyPresetResourceIds] = useState<string[]>([]);
+  const [adaptiveDrillSeed, setAdaptiveDrillSeed] = useState<{
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -250,6 +284,20 @@ export function StudentPortal({
     setVisitedTabs((current) => new Set([...current, 'attempts']));
   };
 
+  const startPracticeCodeNow = async (paperCode: string) => {
+    const clean = String(paperCode || '').trim().toUpperCase();
+    if (!clean) return;
+    try {
+      const started = await workspace.startAttempt(clean, false);
+      openAttempt(started);
+      setAttemptsVersion((v) => v + 1);
+    } catch {
+      setTab('home');
+      setVisitedTabs((current) => new Set([...current, 'home']));
+      window.dispatchEvent(new CustomEvent('papertrail:open-code', { detail: { code: clean } }));
+    }
+  };
+
   const allLinks: Array<[string, string, React.ComponentType<{ size?: number }>]> = [
     ['home', 'My space', LayoutDashboard],
     ['enter', 'Enter a code', FilePlus2],
@@ -323,6 +371,16 @@ export function StudentPortal({
               attempt={resultsAttempt}
               onBack={() => setResultsAttempt(null)}
               onRetry={openAttempt}
+              onLaunchAdaptiveDrill={
+                !teacherMode
+                  ? (seed) => {
+                      setAdaptiveDrillSeed(seed);
+                      setResultsAttempt(null);
+                      setVisitedTabs((current) => new Set([...current, 'practice']));
+                      setTab('practice');
+                    }
+                  : undefined
+              }
             />
           )}
           {!resultsAttempt && (
@@ -358,7 +416,12 @@ export function StudentPortal({
               )}
               {!teacherMode && visitedTabs.has('practice') && (
                 <div className="student-kept-page" hidden={tab !== 'practice'}>
-                  <StudentPracticePage workspace={workspace} />
+                  <StudentPracticePage
+                    workspace={workspace}
+                    initialAiSeed={adaptiveDrillSeed}
+                    onClearAiSeed={() => setAdaptiveDrillSeed(null)}
+                    onStartPracticeCode={startPracticeCodeNow}
+                  />
                 </div>
               )}
               {visitedTabs.has('peer') && (
@@ -407,7 +470,23 @@ export function StudentPortal({
   );
 }
 
-function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
+function StudentPracticePage({
+  workspace,
+  initialAiSeed = null,
+  onClearAiSeed,
+  onStartPracticeCode,
+}: {
+  workspace: WorkspaceClient;
+  initialAiSeed?: {
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  } | null;
+  onClearAiSeed?: () => void;
+  onStartPracticeCode?: (code: string) => void;
+}) {
   const [papers, setPapers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
@@ -415,6 +494,45 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
   const [inspectPaper, setInspectPaper] = useState<any>(null);
   const [inspectMatrix, setInspectMatrix] = useState<any>(null);
   const [inspectBusy, setInspectBusy] = useState(false);
+
+  // Student AI School-Paper Crusher Generator state (flexible unlimited counts + optional custom criteria)
+  const [aiOpen, setAiOpen] = useState(Boolean(initialAiSeed));
+  const [aiSubject, setAiSubject] = useState(initialAiSeed?.subject || 'Mathematics AA');
+  const [aiTopic, setAiTopic] = useState(initialAiSeed?.topic || '');
+  const [aiBoard, setAiBoard] = useState<CurriculumBoard>(initialAiSeed?.board || 'IB');
+  const [aiProgramme, setAiProgramme] = useState('MYP 4–5');
+  const [aiRigor, setAiRigor] = useState<'crusher' | 'toughest' | 'rigorous' | 'balanced'>(
+    initialAiSeed?.rigor || 'crusher',
+  );
+  const [aiAuthorMode, setAiAuthorMode] = useState('standard');
+  const [aiUseOnline, setAiUseOnline] = useState(true);
+  const [aiUseCriteria, setAiUseCriteria] = useState(true);
+  const [aiCriteriaTargets, setAiCriteriaTargets] = useState<DynamicCriterionTarget[]>(() =>
+    createDefaultCriterionTargets(2, 'IB'),
+  );
+  const [aiSections, setAiSections] = useState<DynamicSectionDraft[]>(() => createInitialDynamicSections(2, 3));
+  const [aiNotes, setAiNotes] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [lastCreatedCode, setLastCreatedCode] = useState('');
+
+  useEffect(() => {
+    if (!initialAiSeed) return;
+    setAiOpen(true);
+    setAiSubject(initialAiSeed.subject || 'Subject Revision');
+    setAiTopic(initialAiSeed.topic || '');
+    setAiBoard(initialAiSeed.board || 'IB');
+    setAiRigor(initialAiSeed.rigor || 'crusher');
+    if (Array.isArray(initialAiSeed.weakSpots) && initialAiSeed.weakSpots.length) {
+      const summary = initialAiSeed.weakSpots
+        .map((w: any) => `Q${w.label} (${w.marksAwarded}/${w.maxMarks}): ${w.misconceptionHint}`)
+        .join('\n');
+      setAiNotes(`Target and conquer these exact weak areas:\n${summary}`);
+    }
+  }, [initialAiSeed]);
+
+  const aiStructureTotals = computeDynamicStructureTotals(aiSections);
+  const aiCriteriaTotal = computeCriteriaTargetTotal(aiCriteriaTargets);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -431,6 +549,110 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const handleGenerateStudentCrusherPaper = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const effectiveTopic = aiTopic.trim() || `${aiSubject.trim() || 'Core'} Breakthrough Drill`;
+    setAiBusy(true);
+    setAiError('');
+    setLastCreatedCode('');
+    try {
+      const sectionsSpec = aiSections.map((sec, sIdx) => ({
+        sectionNumber: sIdx + 1,
+        title: sec.title.trim() || `Section ${sIdx + 1}`,
+        instructions: sec.instructions.trim() || `TBA · Complete all ${sec.questions.length} items.`,
+        questionCount: sec.questions.length,
+        questions: sec.questions.map((q) => ({
+          label: q.label,
+          question_type: q.question_type,
+          marks: q.marks,
+          focus: q.promptHint.trim(),
+        })),
+      }));
+
+      const res = await invokeLearningAI(workspace.rawSb, {
+        task: 'paper',
+        subject: aiSubject.trim() || 'General',
+        topic: effectiveTopic,
+        board: aiBoard,
+        ib_programme: aiProgramme,
+        exam_stakes: 'FA',
+        difficulty: aiRigor,
+        author_mode: aiAuthorMode,
+        use_online_data: aiUseOnline,
+        count: aiStructureTotals.totalQuestions,
+        sections_spec: sectionsSpec,
+        include_sections: true,
+        use_criteria: aiUseCriteria,
+        criteria_targets: aiUseCriteria ? aiCriteriaTargets : [],
+        weak_spots: initialAiSeed?.weakSpots || [],
+        material:
+          aiNotes.trim() ||
+          `Build an unseen ${aiBoard} ${aiProgramme} practice paper on "${effectiveTopic}" (${aiSubject.trim() || 'Subject'}) calibrated with School-Paper Crusher rigor and clear Breakthrough Coach tips.`,
+      });
+
+      const paperData = res.paper || res;
+      const rawQuestions = (Array.isArray(paperData.questions) ? paperData.questions : []).map((q: any) => ({
+        label: String(q.label || ''),
+        prompt: String(q.prompt || ''),
+        source: String(q.source || ''),
+        question_type: q.question_type || 'short',
+        options: Array.isArray(q.options) ? q.options : [],
+        marks: q.question_type === 'section' || q.question_type === 'content' ? 0 : Math.max(0.5, Number(q.marks) || 1),
+        answer_key: String(q.answer_key || ''),
+        explanation: [
+          q.coach_tip ? `Breakthrough Coach Tip: ${String(q.coach_tip).trim()}` : '',
+          q.criterion_name ? `Target Criterion: ${String(q.criterion_name).trim()}` : '',
+          String(q.explanation || '').trim(),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        bloom_level: String(q.bloom_level || ''),
+        graph_config: String(q.graph_config || ''),
+        proof_mode: Boolean(q.proof_mode),
+        criteria: [],
+      }));
+
+      if (!rawQuestions.length) {
+        throw new Error('AI could not generate questions for this configuration. Try refining the topic or section count.');
+      }
+
+      const questionsData = computeHierarchicalQuestionLabels(rawQuestions, { preserveCustomNonNumeric: true });
+      const title = String(paperData.title || `${aiSubject || aiBoard}: ${effectiveTopic}`).trim();
+      const duration = Math.max(15, aiStructureTotals.totalQuestions * 5);
+
+      const saved = await workspace.saveAssessment({
+        practiceOnly: true,
+        lockQuestions: false,
+        form: {
+          title,
+          topic: effectiveTopic,
+          subject_label: aiSubject.trim() || undefined,
+          duration_minutes: duration,
+          ib_programme: aiProgramme,
+          instructions:
+            paperData.instructions ||
+            'Answer all questions strictly showing working/steps. Reveal Breakthrough Coach Hints only if genuinely stuck.',
+          status: 'open',
+          results_published: false,
+          reveal_responses: true,
+          reveal_marks: true,
+          reveal_feedback: true,
+        },
+        questions: questionsData,
+      });
+
+      onClearAiSeed?.();
+      await load();
+      const createdCode = String(saved?.paper?.code || '');
+      setLastCreatedCode(createdCode);
+      setNotice(`Generated Crusher Practice "${title}" (${aiStructureTotals.sectionCount} sections · ${aiStructureTotals.totalQuestions} questions).`);
+    } catch (error) {
+      setAiError(messageOf(error) || 'Failed to generate AI practice paper.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   const changeStatus = async (paper: any) => {
     try {
@@ -543,19 +765,416 @@ function StudentPracticePage({ workspace }: { workspace: WorkspaceClient }) {
         <div>
           <div className="eyebrow">STUDENT LED LEARNING</div>
           <h1>Peer practice</h1>
-          <p>Build a practice paper, share its code, and inspect or grade classmate submissions on papers you create.</p>
+          <p>Generate beyond-school Crusher practice papers, share codes, and turn weak spots into effortless school exam confidence.</p>
         </div>
-        <Button onClick={() => setBuilder({ isNew: true })}>
-          <Plus size={16} /> Create practice paper
-        </Button>
+        <div className="ai-key-actions">
+          <Button type="button" variant={aiOpen ? 'primary' : 'secondary'} onClick={() => setAiOpen((v) => !v)}>
+            <Zap size={15} /> {aiOpen ? 'Hide AI Crusher Maker' : 'AI Crusher Paper Maker'}
+          </Button>
+          <Button onClick={() => setBuilder({ isNew: true })}>
+            <Plus size={16} /> Manual builder
+          </Button>
+        </div>
       </div>
       {notice && (
         <Notice
-          tone={notice.includes('saved') || notice.includes('paused') || notice.includes('opened') || notice.includes('copied') ? 'success' : 'error'}
+          tone={
+            notice.includes('saved') ||
+            notice.includes('paused') ||
+            notice.includes('opened') ||
+            notice.includes('copied') ||
+            notice.includes('Generated')
+              ? 'success'
+              : 'error'
+          }
           onClose={() => setNotice('')}
         >
           {notice}
         </Notice>
+      )}
+      {aiOpen && (
+        <section className="section-card student-ai-practice-card" aria-label="Student AI Crusher Paper Maker">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">
+                <Zap size={12} /> SCHOOL-PAPER CRUSHER ENGINE · ANY STRUCTURE · OPTIONAL CRITERIA
+              </div>
+              <h2>Generate custom tough practice paper</h2>
+              <p>
+                Set any section count, question count, marks per item, and optional per-criterion point targets — calibrated harder than real school exams with built-in Breakthrough Coach hints.
+              </p>
+            </div>
+            {lastCreatedCode && onStartPracticeCode && (
+              <Button type="button" onClick={() => onStartPracticeCode(lastCreatedCode)}>
+                Start {lastCreatedCode} now <ArrowRight size={14} />
+              </Button>
+            )}
+          </div>
+          {aiError && <Notice onClose={() => setAiError('')}>{aiError}</Notice>}
+          <form onSubmit={handleGenerateStudentCrusherPaper} className="page-stack" style={{ gap: 14 }}>
+            <div className="qp-row-3">
+              <label className="field">
+                <span>Subject</span>
+                <input
+                  value={aiSubject}
+                  disabled={aiBusy}
+                  onChange={(e) => setAiSubject(e.target.value)}
+                  placeholder="e.g. Physics HL, Economics, Chemistry"
+                />
+              </label>
+              <label className="field">
+                <span>Weakest Topic / Focus</span>
+                <input
+                  value={aiTopic}
+                  disabled={aiBusy}
+                  onChange={(e) => setAiTopic(e.target.value)}
+                  placeholder="e.g. Rotational Dynamics, Game Theory, Redox"
+                />
+              </label>
+              <label className="field">
+                <span>Curriculum Board</span>
+                <select
+                  value={aiBoard}
+                  disabled={aiBusy}
+                  onChange={(e) => {
+                    const nextB = e.target.value as CurriculumBoard;
+                    setAiBoard(nextB);
+                    if (aiUseCriteria) {
+                      setAiCriteriaTargets((prev) =>
+                        createDefaultCriterionTargets(Math.max(1, prev.length), nextB),
+                      );
+                    }
+                  }}
+                >
+                  {CURRICULUM_BOARDS.map((b) => (
+                    <option key={b} value={b}>
+                      {b === 'IB'
+                        ? 'IB (PYP / MYP / DP)'
+                        : b === 'Cambridge'
+                          ? 'Cambridge (IGCSE / A-Level)'
+                          : b === 'CBSE'
+                            ? 'CBSE (Class 10 / 12)'
+                            : 'Universal'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="qp-row-3">
+              <label className="field">
+                <span>Programme Level</span>
+                <select value={aiProgramme} disabled={aiBusy} onChange={(e) => setAiProgramme(e.target.value)}>
+                  {IB_PROGRAMMES.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>Challenge Rigor</span>
+                <select
+                  value={aiRigor}
+                  disabled={aiBusy}
+                  onChange={(e) => setAiRigor(e.target.value as 'crusher' | 'toughest' | 'rigorous' | 'balanced')}
+                >
+                  <option value="crusher">School-Paper Crusher (Harder than school + Coach Tips)</option>
+                  <option value="toughest">Toughest Unseen Olympiad / Paper 2</option>
+                  <option value="rigorous">Rigorous Summative</option>
+                  <option value="balanced">Balanced Step-Up</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Author Style</span>
+                <select value={aiAuthorMode} disabled={aiBusy} onChange={(e) => setAiAuthorMode(e.target.value)}>
+                  <option value="standard">Standard Board Setter</option>
+                  <option value="trap_auditor">Trap &amp; Edge-Case Auditor</option>
+                  <option value="apostol_proof">Rigorous Proof &amp; Derivation</option>
+                  <option value="socratic_counterexample">Counterexample &amp; Repair</option>
+                  <option value="ib_examiner">IB Criterion A–D Balance</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="dyn-criteria-box">
+              <div className="dyn-criteria-header">
+                <label className="dyn-criteria-toggle">
+                  <input
+                    type="checkbox"
+                    checked={aiUseCriteria}
+                    disabled={aiBusy}
+                    onChange={(e) => setAiUseCriteria(e.target.checked)}
+                  />
+                  <span>
+                    {aiUseCriteria
+                      ? 'Rubric Criteria Enabled (custom count & points per criterion)'
+                      : 'Points-Only Mode (No rubric criteria required)'}
+                  </span>
+                </label>
+                {aiUseCriteria && (
+                  <div className="dyn-criteria-controls">
+                    <label className="dyn-inline-num">
+                      <span>Criteria Count</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={MAX_CRITERION_TARGETS}
+                        step={1}
+                        disabled={aiBusy}
+                        aria-label="Practice criterion count"
+                        value={aiCriteriaTargets.length}
+                        onChange={(e) =>
+                          setAiCriteriaTargets((prev) =>
+                            resizeCriterionTargets(prev, Number(e.target.value) || 0, aiBoard),
+                          )
+                        }
+                      />
+                    </label>
+                    <span className="dyn-sec-marks">Criteria sum: {aiCriteriaTotal} pts</span>
+                  </div>
+                )}
+              </div>
+              {aiUseCriteria && aiCriteriaTargets.length > 0 && (
+                <div className="dyn-criterion-rows">
+                  {aiCriteriaTargets.map((crit, cIdx) => (
+                    <div key={crit.slotId} className="dyn-criterion-row">
+                      <span className="dyn-q-label">C{cIdx + 1}</span>
+                      <input
+                        className="crit-name-input"
+                        aria-label={`Practice criterion ${cIdx + 1} name`}
+                        value={crit.name}
+                        disabled={aiBusy}
+                        onChange={(e) =>
+                          setAiCriteriaTargets((prev) => updateCriterionTarget(prev, cIdx, { name: e.target.value }))
+                        }
+                      />
+                      <input
+                        className="crit-focus-input"
+                        aria-label={`Practice criterion ${cIdx + 1} focus`}
+                        value={crit.focus}
+                        disabled={aiBusy}
+                        onChange={(e) =>
+                          setAiCriteriaTargets((prev) => updateCriterionTarget(prev, cIdx, { focus: e.target.value }))
+                        }
+                        placeholder="Optional skill focus…"
+                      />
+                      <label className="dyn-marks-input">
+                        <span>Pts</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          disabled={aiBusy}
+                          aria-label={`Practice criterion ${cIdx + 1} points`}
+                          value={crit.maxMarks}
+                          onChange={(e) =>
+                            setAiCriteriaTargets((prev) =>
+                              updateCriterionTarget(prev, cIdx, { maxMarks: Number(e.target.value) || 0 }),
+                            )
+                          }
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="icon-button danger-ink"
+                        aria-label={`Remove practice criterion ${crit.name || cIdx + 1}`}
+                        disabled={aiBusy}
+                        onClick={() => setAiCriteriaTargets((prev) => prev.filter((_, idx) => idx !== cIdx))}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="dyn-structure-box">
+              <div className="dyn-structure-controls">
+                <label className="field">
+                  <span>Section Count</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_DYNAMIC_SECTIONS}
+                    step={1}
+                    disabled={aiBusy}
+                    aria-label="Practice section count"
+                    value={aiStructureTotals.sectionCount}
+                    onChange={(e) => {
+                      const nextCount = Math.max(
+                        1,
+                        Math.min(MAX_DYNAMIC_SECTIONS, Math.round(Number(e.target.value) || 1)),
+                      );
+                      setAiSections((prev) => resizeSectionDrafts(prev, nextCount, 3));
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  <span>Total Questions</span>
+                  <input
+                    type="number"
+                    min={aiStructureTotals.sectionCount}
+                    max={MAX_TOTAL_DYNAMIC_QUESTIONS}
+                    step={1}
+                    disabled={aiBusy}
+                    aria-label="Practice total questions"
+                    value={aiStructureTotals.totalQuestions}
+                    onChange={(e) => {
+                      const nextTotal = Math.max(
+                        aiStructureTotals.sectionCount,
+                        Math.min(
+                          MAX_TOTAL_DYNAMIC_QUESTIONS,
+                          Math.round(Number(e.target.value) || aiStructureTotals.sectionCount),
+                        ),
+                      );
+                      setAiSections((prev) => syncQuestionTotalAcrossSections(prev, nextTotal));
+                    }}
+                  />
+                </label>
+                <div className="dyn-structure-summary">
+                  <span>Practice Blueprint</span>
+                  <strong>
+                    {aiStructureTotals.sectionCount} sections · {aiStructureTotals.totalQuestions} questions ·{' '}
+                    {aiStructureTotals.totalMarks} marks
+                  </strong>
+                </div>
+              </div>
+
+              <div className="dyn-sections-list">
+                {aiSections.map((sec, sIdx) => {
+                  const sectionMarks = sec.questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
+                  return (
+                    <div key={sec.sectionId} className="dyn-section-card">
+                      <div className="dyn-section-header">
+                        <span className="dyn-sec-badge">Section {sIdx + 1}</span>
+                        <input
+                          aria-label={`Practice section ${sIdx + 1} title`}
+                          value={sec.title}
+                          disabled={aiBusy}
+                          onChange={(e) =>
+                            setAiSections((prev) =>
+                              prev.map((item, idx) => (idx === sIdx ? { ...item, title: e.target.value } : item)),
+                            )
+                          }
+                        />
+                        <label className="dyn-inline-num">
+                          <span>Questions</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={MAX_QUESTIONS_PER_SECTION}
+                            step={1}
+                            disabled={aiBusy}
+                            aria-label={`Questions in practice section ${sIdx + 1}`}
+                            value={sec.questions.length}
+                            onChange={(e) => {
+                              const nextQCount = Math.max(
+                                1,
+                                Math.min(MAX_QUESTIONS_PER_SECTION, Math.round(Number(e.target.value) || 1)),
+                              );
+                              setAiSections((prev) => resizeSectionQuestions(prev, sIdx, nextQCount));
+                            }}
+                          />
+                        </label>
+                        <span className="dyn-sec-marks">{sectionMarks}m</span>
+                      </div>
+                      <div className="dyn-question-rows">
+                        {sec.questions.map((q, qIdx) => (
+                          <div key={q.slotId} className="dyn-question-row">
+                            <span className="dyn-q-label">{q.label}</span>
+                            <input
+                              aria-label={`Practice question ${q.label} focus`}
+                              value={q.promptHint}
+                              disabled={aiBusy}
+                              onChange={(e) =>
+                                setAiSections((prev) =>
+                                  updateDynamicQuestionSlot(prev, sIdx, qIdx, { promptHint: e.target.value }),
+                                )
+                              }
+                              placeholder={`Skill / trap focus for Q${q.label}…`}
+                            />
+                            <select
+                              aria-label={`Practice question ${q.label} type`}
+                              value={q.question_type}
+                              disabled={aiBusy}
+                              onChange={(e) =>
+                                setAiSections((prev) =>
+                                  updateDynamicQuestionSlot(prev, sIdx, qIdx, {
+                                    question_type: e.target.value as DynamicQuestionType,
+                                  }),
+                                )
+                              }
+                            >
+                              <option value="short">Short</option>
+                              <option value="long">Extended</option>
+                              <option value="multiple_choice">MCQ</option>
+                              <option value="numeric">Numeric</option>
+                              <option value="calculation_sci">Sci Calc</option>
+                              <option value="fill_blank">Fill Blank</option>
+                            </select>
+                            <label className="dyn-marks-input">
+                              <span>Marks</span>
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={200}
+                                step={0.5}
+                                disabled={aiBusy}
+                                aria-label={`Marks for practice Q${q.label}`}
+                                value={q.marks}
+                                onChange={(e) =>
+                                  setAiSections((prev) =>
+                                    updateDynamicQuestionSlot(prev, sIdx, qIdx, {
+                                      marks: Math.max(0.5, Number(e.target.value) || 0.5),
+                                    }),
+                                  )
+                                }
+                              />
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="field">
+              <span>Specific syllabus notes or weak mistakes to attack</span>
+              <textarea
+                rows={2}
+                value={aiNotes}
+                disabled={aiBusy}
+                onChange={(e) => setAiNotes(e.target.value)}
+                placeholder="Paste your teacher's notes, lost marks from an old paper, or tricky sub-topics…"
+              />
+            </label>
+
+            <div className="student-ai-practice-footer">
+              <label className="board-verify-row">
+                <input
+                  type="checkbox"
+                  checked={aiUseOnline}
+                  disabled={aiBusy}
+                  onChange={(e) => setAiUseOnline(e.target.checked)}
+                />
+                <span>Use live 2025–2026 board syllabus &amp; examiner report traps (Google Search)</span>
+              </label>
+              <div className="ai-key-actions">
+                <Button type="button" variant="quiet" disabled={aiBusy} onClick={() => setAiOpen(false)}>
+                  Collapse
+                </Button>
+                <Button type="submit" disabled={aiBusy}>
+                  <Sparkles size={15} />
+                  {aiBusy ? 'Forging Crusher Practice…' : 'Generate Crusher Practice Paper'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </section>
       )}
       <section className="section-card peer-practice-note">
         <div className="privacy-icon">
@@ -841,99 +1460,6 @@ function PeerGradingPage({ workspace, currentUserId }: { workspace: WorkspaceCli
 
 function RecentProgressCard({ attempts }: { attempts: any[] }) {
   const points = buildRecentProgressPoints(attempts, 10);
-  const svgRef = useRef<SVGSVGElement | null>(null);
-
-  useEffect(() => {
-    if (!svgRef.current) return;
-    const svg = d3.select(svgRef.current);
-    svg.selectAll('*').remove();
-
-    if (!points.length) return;
-
-    const width = 480;
-    const height = 180;
-    const margin = { top: 20, right: 20, bottom: 35, left: 40 };
-    const innerWidth = width - margin.left - margin.right;
-    const innerHeight = height - margin.top - margin.bottom;
-
-    const g = svg
-      .attr('viewBox', `0 0 ${width} ${height}`)
-      .append('g')
-      .attr('transform', `translate(${margin.left},${margin.top})`);
-
-    const x = d3
-      .scaleBand()
-      .domain(points.map((p, i) => `${p.shortTitle}-${i}`))
-      .range([0, innerWidth])
-      .padding(0.3);
-
-    const y = d3.scaleLinear().domain([0, 100]).range([innerHeight, 0]);
-
-    g.append('g')
-      .selectAll('line')
-      .data([0, 25, 50, 75, 100])
-      .enter()
-      .append('line')
-      .attr('x1', 0)
-      .attr('x2', innerWidth)
-      .attr('y1', (d) => y(d))
-      .attr('y2', (d) => y(d))
-      .attr('stroke', 'var(--line)')
-      .attr('stroke-dasharray', '3,3')
-      .attr('opacity', 0.6);
-
-    g.append('g')
-      .selectAll('text')
-      .data([0, 50, 100])
-      .enter()
-      .append('text')
-      .attr('x', -8)
-      .attr('y', (d) => y(d) + 4)
-      .attr('fill', 'var(--muted)')
-      .attr('font-size', '10px')
-      .text((d) => `${d}%`);
-
-    g.selectAll('.progress-bar')
-      .data(points)
-      .enter()
-      .append('rect')
-      .attr('class', 'progress-bar')
-      .attr('x', (d, i) => x(`${d.shortTitle}-${i}`) || 0)
-      .attr('width', x.bandwidth())
-      .attr('y', innerHeight)
-      .attr('height', 0)
-      .attr('fill', 'var(--action)')
-      .attr('rx', 4)
-      .transition()
-      .duration(600)
-      .attr('y', (d) => y(d.percent))
-      .attr('height', (d) => innerHeight - y(d.percent));
-
-    g.selectAll('.progress-label')
-      .data(points)
-      .enter()
-      .append('text')
-      .attr('x', (d, i) => (x(`${d.shortTitle}-${i}`) || 0) + x.bandwidth() / 2)
-      .attr('y', (d) => y(d.percent) - 5)
-      .attr('fill', 'var(--ink)')
-      .attr('font-size', '10px')
-      .attr('font-weight', '700')
-      .attr('text-anchor', 'middle')
-      .text((d) => `${d.percent}%`);
-
-    g.append('g')
-      .attr('transform', `translate(0,${innerHeight})`)
-      .selectAll('text')
-      .data(points)
-      .enter()
-      .append('text')
-      .attr('x', (d, i) => (x(`${d.shortTitle}-${i}`) || 0) + x.bandwidth() / 2)
-      .attr('y', 20)
-      .attr('fill', 'var(--muted)')
-      .attr('font-size', '9px')
-      .attr('text-anchor', 'middle')
-      .text((d) => d.dateLabel);
-  }, [points]);
 
   if (!points.length) {
     return (
@@ -945,10 +1471,21 @@ function RecentProgressCard({ attempts }: { attempts: any[] }) {
             <p>Complete assessments and receive published grades to track your score trajectory over time.</p>
           </div>
         </div>
-        <Empty title="No completed assessments yet" text="Your progress chart will appear here once your teacher publishes your grades on completed papers." />
+        <Empty
+          title="No completed assessments yet"
+          text="Your progress chart will appear here once your teacher publishes your grades on completed papers."
+        />
       </section>
     );
   }
+
+  const width = 520;
+  const height = 190;
+  const margin = { top: 24, right: 18, bottom: 38, left: 42 };
+  const innerWidth = width - margin.left - margin.right;
+  const innerHeight = height - margin.top - margin.bottom;
+  const slotWidth = innerWidth / Math.max(1, points.length);
+  const barWidth = Math.min(44, Math.max(14, slotWidth * 0.58));
 
   return (
     <section className="section-card recent-progress-card" style={{ marginTop: 24 }}>
@@ -960,7 +1497,86 @@ function RecentProgressCard({ attempts }: { attempts: any[] }) {
         </div>
       </div>
       <div className="recent-progress-chart-wrap" style={{ width: '100%', overflowX: 'auto' }}>
-        <svg ref={svgRef} style={{ width: '100%', maxWidth: '520px', height: '180px', display: 'block', margin: '0 auto' }} />
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label="Recent assessment progress chart"
+          style={{ width: '100%', maxWidth: '540px', height: '190px', display: 'block', margin: '0 auto' }}
+        >
+          <g transform={`translate(${margin.left},${margin.top})`}>
+            {[0, 25, 50, 75, 100].map((tick) => {
+              const yPos = innerHeight - (tick / 100) * innerHeight;
+              return (
+                <g key={tick}>
+                  <line
+                    x1={0}
+                    x2={innerWidth}
+                    y1={yPos}
+                    y2={yPos}
+                    stroke="var(--line)"
+                    strokeDasharray="3,3"
+                    opacity={0.7}
+                  />
+                  {tick % 50 === 0 && (
+                    <text
+                      x={-8}
+                      y={yPos + 4}
+                      fill="var(--muted)"
+                      fontSize="10"
+                      textAnchor="end"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {tick}%
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {points.map((pt, idx) => {
+              const clampedPct = Math.max(0, Math.min(100, Number(pt.percent || 0)));
+              const barH = Math.max(2, (clampedPct / 100) * innerHeight);
+              const xCenter = idx * slotWidth + slotWidth / 2;
+              const xBar = xCenter - barWidth / 2;
+              const yBar = innerHeight - barH;
+              return (
+                <g key={`${pt.shortTitle}-${idx}`}>
+                  <rect
+                    className="progress-bar"
+                    x={xBar}
+                    y={yBar}
+                    width={barWidth}
+                    height={barH}
+                    rx={4}
+                    fill="var(--action)"
+                  >
+                    <title>{`${pt.shortTitle}: ${clampedPct}% (${pt.dateLabel})`}</title>
+                  </rect>
+                  <text
+                    x={xCenter}
+                    y={Math.max(-6, yBar - 5)}
+                    fill="var(--ink)"
+                    fontSize="10"
+                    fontWeight="700"
+                    textAnchor="middle"
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    {clampedPct}%
+                  </text>
+                  <text
+                    x={xCenter}
+                    y={innerHeight + 18}
+                    fill="var(--muted)"
+                    fontSize="9.5"
+                    textAnchor="middle"
+                  >
+                    {pt.dateLabel}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        </svg>
       </div>
     </section>
   );
@@ -993,14 +1609,18 @@ function StudentHome({
   const [sebLaunching, setSebLaunching] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [attempts, setAttempts] = useState<any[]>([]);
+  const [attemptsError, setAttemptsError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const unlockRefreshedRef = useRef<string>('');
 
   const loadAttempts = useCallback(async () => {
     try {
+      setAttemptsError('');
       const list = await workspace.listStudentAttempts(15);
       setAttempts(list || []);
-    } catch {}
+    } catch (error) {
+      setAttemptsError(messageOf(error) || 'Could not load your attempts right now.');
+    }
   }, [workspace]);
 
   useEffect(() => {
@@ -1164,6 +1784,14 @@ function StudentHome({
           </p>
         </div>
       </div>
+      {attemptsError && (
+        <Notice tone="error" onClose={() => setAttemptsError('')}>
+          <span>{attemptsError}</span>
+          <Button type="button" variant="secondary" onClick={loadAttempts}>
+            <RefreshCw size={14} /> Retry
+          </Button>
+        </Notice>
+      )}
       <div className="student-home-grid">
         <section className={'section-card code-entry-card ' + (teacherMode ? 'practice-entry-card' : '')}>
           {!displayPreview ? (
@@ -1778,6 +2406,7 @@ function ExamAttempt({
     Record<string, { lang: string; text: string; busy?: boolean; error?: string }>
   >({});
   const [mathGuideOpen, setMathGuideOpen] = useState(false);
+  const [coachHintsOpen, setCoachHintsOpen] = useState<Record<string, boolean>>({});
 
   const answersRef = useRef<Record<string, any>>({});
   const telemetryRef = useRef<Record<string, QuestionTelemetry>>({});
@@ -2561,15 +3190,15 @@ function ExamAttempt({
       </div>
     );
   }
-  if (!assessment && notice) {
+  if (!assessment) {
     return (
       <div className="submit-confirm">
         <div className="seb-recovery-card" style={{ maxWidth: 520, textAlign: 'left' }}>
           <div className="eyebrow">
-            <ShieldAlert size={14} /> EXAM ACCESS LOCKED
+            <ShieldAlert size={14} /> {sebRecoveryUrl ? 'EXAM ACCESS LOCKED' : 'PAPER RECOVERY'}
           </div>
           <h2>{sebRecoveryUrl ? 'Safe Exam Browser Verification Required' : 'Unable to load paper'}</h2>
-          <p>{notice}</p>
+          <p>{notice || 'This assessment could not be loaded. Return to your attempts or clear local exam state if needed.'}</p>
           <div className="seb-actions">
             {sebRecoveryUrl && (
               <>
@@ -3349,15 +3978,37 @@ function ExamAttempt({
                       onChange={(value) => setAnswer(question.id, value)}
                     />
                   </div>
-                  <button
-                    type="button"
-                    disabled={isFrozen}
-                    className={'flag-button ' + (answers[question.id]?.flagged ? 'selected' : '')}
-                    onClick={() => setFlag(question.id)}
-                  >
-                    <Flag size={15} fill={answers[question.id]?.flagged ? 'currentColor' : 'none'} />
-                    {answers[question.id]?.flagged ? 'Flagged to revisit' : 'Flag for review'}
-                  </button>
+                  <div className="exam-question-actions-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      disabled={isFrozen}
+                      className={'flag-button ' + (answers[question.id]?.flagged ? 'selected' : '')}
+                      onClick={() => setFlag(question.id)}
+                    >
+                      <Flag size={15} fill={answers[question.id]?.flagged ? 'currentColor' : 'none'} />
+                      {answers[question.id]?.flagged ? 'Flagged to revisit' : 'Flag for review'}
+                    </button>
+                    {(assessment?.practice_only || ownerPreview) && question.explanation && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() =>
+                          setCoachHintsOpen((prev) => ({ ...prev, [question.id]: !prev[question.id] }))
+                        }
+                      >
+                        <Sparkles size={13} />
+                        {coachHintsOpen[question.id] ? 'Hide Coach Hint' : 'Stuck? Reveal Breakthrough Coach Hint'}
+                      </button>
+                    )}
+                  </div>
+                  {(assessment?.practice_only || ownerPreview) && question.explanation && coachHintsOpen[question.id] && (
+                    <div className="crusher-scaffold-box">
+                      <strong>
+                        <Zap size={13} /> Breakthrough Coach Strategy (Practice Only)
+                      </strong>
+                      <MathText as="p" text={question.explanation} />
+                    </div>
+                  )}
                 </div>
               );
 
@@ -4343,11 +4994,19 @@ function PublishedResults({
   attempt,
   onBack,
   onRetry,
+  onLaunchAdaptiveDrill,
 }: {
   workspace: WorkspaceClient;
   attempt: any;
   onBack: () => void;
   onRetry: (attempt: any) => void;
+  onLaunchAdaptiveDrill?: (seed: {
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  }) => void;
 }) {
   const [results, setResults] = useState<any>(null);
   const [notice, setNotice] = useState('');
@@ -4495,6 +5154,12 @@ function PublishedResults({
   const betSummary = summarizeConfidenceBetting(gradableItems);
   const heatmap = summarizeHesitationHeatmap(gradableItems);
   const peerPublishedOnly = Boolean(results.assessment.peer_published_only);
+  const comebackRoadmap = computeAdaptiveMasteryRoadmap(gradableItems, criterionTotals);
+  const inferredBoard: CurriculumBoard = /cambridge|igcse|a-level/i.test(String(results.assessment.ib_programme || ''))
+    ? 'Cambridge'
+    : /cbse|ncert/i.test(String(results.assessment.ib_programme || ''))
+      ? 'CBSE'
+      : 'IB';
 
   return (
     <div className={'page-stack results-page ' + (cleanStudentPrint ? 'student-print-mode print-no-grades' : '')}>
@@ -4537,6 +5202,75 @@ function PublishedResults({
         <Notice tone={noticeTone} onClose={() => setNotice('')}>
           {notice}
         </Notice>
+      )}
+      {comebackRoadmap.totalMax > 0 && (practiceReview || results.assessment.reveal_marks) && (
+        <section className="section-card comeback-coach-card" aria-label="Adaptive Comeback Coach">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">
+                <TrendingUp size={13} /> ADAPTIVE COMEBACK COACH · {comebackRoadmap.tierLabel.toUpperCase()}
+              </div>
+              <h2>Turn lost marks into school-exam dominance</h2>
+              <p>{comebackRoadmap.encouragementHeadline}</p>
+            </div>
+            {onLaunchAdaptiveDrill && (
+              <Button
+                type="button"
+                onClick={() =>
+                  onLaunchAdaptiveDrill({
+                    subject: results.assessment.subject || results.assessment.title || 'Subject Mastery',
+                    topic:
+                      comebackRoadmap.weakestTargets[0]?.promptPreview.slice(0, 60) ||
+                      results.assessment.topic ||
+                      results.assessment.title ||
+                      'Weakest Topics',
+                    board: inferredBoard,
+                    rigor: comebackRoadmap.recommendedRigor,
+                    weakSpots: comebackRoadmap.weakestTargets,
+                  })
+                }
+              >
+                <Zap size={15} /> Forge Adaptive Crusher Drill
+              </Button>
+            )}
+          </div>
+          <div className="comeback-coach-grid">
+            <div className="comeback-stat-box">
+              <span>Marks Recoverable</span>
+              <strong>+{comebackRoadmap.marksLeftOnTable} pts</strong>
+              <small>Current strict base: {comebackRoadmap.overallPercent}%</small>
+            </div>
+            {comebackRoadmap.nearestBreakthrough && (
+              <div className="comeback-stat-box">
+                <span>Nearest Score Jump ({comebackRoadmap.nearestBreakthrough.focusLabel})</span>
+                <strong>{comebackRoadmap.nearestBreakthrough.projectedPercent}% projected</strong>
+                <small>+{comebackRoadmap.nearestBreakthrough.targetGainMarks} marks immediately in reach</small>
+              </div>
+            )}
+            {comebackRoadmap.criterionGaps[0] && (
+              <div className="comeback-stat-box">
+                <span>Priority Criterion</span>
+                <strong>{comebackRoadmap.criterionGaps[0].name}</strong>
+                <small>
+                  {comebackRoadmap.criterionGaps[0].awarded}/{comebackRoadmap.criterionGaps[0].max} (
+                  {comebackRoadmap.criterionGaps[0].percent}%)
+                </small>
+              </div>
+            )}
+          </div>
+          {comebackRoadmap.weakestTargets.length > 0 && (
+            <div className="comeback-breakthrough-chip">
+              <Target size={14} />
+              <span>
+                <strong>Top Pinpoint Shifts:</strong>{' '}
+                {comebackRoadmap.weakestTargets
+                  .slice(0, 3)
+                  .map((w) => `Q${w.label} (−${w.lostMarks}m: ${w.misconceptionHint})`)
+                  .join(' · ')}
+              </span>
+            </div>
+          )}
+        </section>
       )}
       {(practiceReview || results.assessment.reveal_marks || gradableItems.length > 0) && (
         <div className="review-toolbar">

@@ -21,6 +21,11 @@ export function MathText({
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
       components={{
+        ...(as === 'span'
+          ? {
+              p: ({ children }) => <span className="math-inline-p">{children}</span>,
+            }
+          : {}),
         table: ({ node, ...props }) => (
           <div className="math-table-scroll">
             <table className="math-markdown-table" {...props} />
@@ -32,7 +37,7 @@ export function MathText({
     </ReactMarkdown>
   );
 
-  if (as === 'p') return <p className={className || undefined}>{content}</p>;
+  if (as === 'p') return <div className={className ? `math-text-p ${className}` : 'math-text-p'}>{content}</div>;
   if (as === 'div') return <div className={className || undefined}>{content}</div>;
   return <span className={className || undefined}>{content}</span>;
 }

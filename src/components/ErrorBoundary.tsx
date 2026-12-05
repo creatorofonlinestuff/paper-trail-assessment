@@ -43,20 +43,20 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             WORKSPACE RECOVERY
           </div>
           <h1>Something stalled while opening this view.</h1>
-          <p>
+          <p className="error-recovery-msg">
             {this.state.errorMessage || 'A stale local exam cache or interrupted session stopped this screen from loading.'}
           </p>
           <div className="profile-recovery-actions">
             <button
               type="button"
-              className="btn btn-primary"
+              className="button primary"
               onClick={() => resetStudentSession(`error_boundary:${this.props.scope || 'app'}`)}
             >
               <Trash2 size={15} /> Clear Exam Cache &amp; Reset
             </button>
             <button
               type="button"
-              className="btn btn-secondary"
+              className="button secondary"
               onClick={() => this.setState({ hasError: false, errorMessage: '' })}
             >
               <RotateCcw size={15} /> Try again
@@ -64,7 +64,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             {this.props.onSwitchTeacher && (
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="button secondary"
                 onClick={() => {
                   this.setState({ hasError: false, errorMessage: '' });
                   this.props.onSwitchTeacher?.();

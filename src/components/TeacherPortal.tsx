@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -36,12 +36,34 @@ import {
 } from '../lib/paperUtils';
 import { messageOf } from '../lib/storageUtils';
 import {
+  DynamicCriterionTarget,
+  DynamicQuestionType,
+  DynamicSectionDraft,
+  MAX_CRITERION_TARGETS,
+  MAX_DYNAMIC_SECTIONS,
+  MAX_QUESTIONS_PER_SECTION,
+  MAX_TOTAL_DYNAMIC_QUESTIONS,
+  computeCriteriaTargetTotal,
+  computeDynamicStructureTotals,
+  createDefaultCriterionTargets,
+  createInitialDynamicSections,
+  filterResourcesByHierarchy,
+  formatSubjectBreadcrumb,
+  getSubSubjects,
+  getTopLevelSubjects,
+  getTopicsForParent,
+  resizeCriterionTargets,
+  resizeSectionDrafts,
+  resizeSectionQuestions,
+  syncQuestionTotalAcrossSections,
+  updateCriterionTarget,
+  updateDynamicQuestionSlot,
+} from '../lib/subjectHierarchy';
+import {
   Button,
-  ConfirmDialog,
   Empty,
   Field,
   Notice,
-  PromptDialog,
   SchemaUpgradeBanner,
   Shell,
   Stat,
@@ -52,6 +74,7 @@ import { GradingMatrix } from './GradingMatrix';
 import { MathText } from './MathText';
 import { AccountSettings } from './AccountSettings';
 import { BulkExportModal } from './BulkExportModal';
+import { SubjectManager } from './SubjectManager';
 
 export function TeacherPortal({
   profile,
@@ -153,7 +176,7 @@ export function TeacherPortal({
   const teacherLinks: Array<[string, string, React.ComponentType<{ size?: number }>]> = [
     ['overview', 'Overview', LayoutDashboard],
     ['assessments', 'Assessments', ClipboardList],
-    ['subjects', 'Subjects & criteria', BookOpen],
+    ['subjects', 'Subject Manager', BookOpen],
     ['submissions', 'Submissions', Users],
     ['account', 'Account', Settings2],
   ];
@@ -272,7 +295,7 @@ export function TeacherPortal({
             />
           )}
           {tab === 'subjects' && (
-            <SubjectsPanel workspace={workspace} subjects={subjects} criteria={criteria} onChanged={load} />
+            <SubjectManager workspace={workspace} subjects={subjects} criteria={criteria} onChanged={load} />
           )}
           {tab === 'submissions' && (
             <SubmissionsPanel
@@ -737,373 +760,7 @@ function AssessmentList({
   );
 }
 
-function SubjectsPanel({
-  workspace,
-  subjects,
-  criteria,
-  onChanged,
-}: {
-  workspace: WorkspaceClient;
-  subjects: any[];
-  criteria: any[];
-  onChanged: () => void;
-}) {
-  const [name, setName] = useState('');
-  const [editingSubject, setEditingSubject] = useState('');
-  const [criterionName, setCriterionName] = useState('');
-  const [criterionMax, setCriterionMax] = useState('8');
-  const [descriptor, setDescriptor] = useState('');
-  const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [confirmState, setConfirmState] = useState<{ table: string; id: string; label: string; impact: string } | null>(null);
-  const [renameTarget, setRenameTarget] = useState<any>(null);
-  const [editCriterionTarget, setEditCriterionTarget] = useState<any>(null);
-  const [aiCriteriaBoard, setAiCriteriaBoard] = useState<CurriculumBoard>('IB');
-  const [aiCriteriaBusy, setAiCriteriaBusy] = useState(false);
 
-  const autoPopulateCriteria = async () => {
-    const currentSubj = subjects.find((item) => item.id === editingSubject);
-    if (!currentSubj) return;
-    setAiCriteriaBusy(true);
-    setNotice('');
-    try {
-      const res = await invokeLearningAI(workspace.rawSb, {
-        task: 'suggest_subject_criteria',
-        subjectName: currentSubj.name,
-        board: aiCriteriaBoard,
-      });
-      const suggested = res.criteria || [];
-      if (!suggested.length) throw new Error('No criteria suggested. Try again.');
-      for (const c of suggested) {
-        await workspace.createCriterion({
-          subject_id: editingSubject,
-          name: c.name,
-          max_level: Number(c.max_level) || 8,
-          descriptor: c.descriptor || '',
-        });
-      }
-      setNotice(`Added ${suggested.length} ${aiCriteriaBoard} criteria for ${currentSubj.name}.`);
-      onChanged();
-    } catch (err) {
-      setNotice(messageOf(err) || 'Failed to auto-populate criteria.');
-    } finally {
-      setAiCriteriaBusy(false);
-    }
-  };
-
-  const addSubject = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!name.trim()) return;
-    setBusy(true);
-    try {
-      await workspace.createSubject(name.trim());
-      setName('');
-      setNotice('Subject added.');
-      onChanged();
-    } catch (error) {
-      setNotice(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const addCriterion = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!criterionName.trim() || !editingSubject) return;
-    setBusy(true);
-    try {
-      await workspace.createCriterion({
-        subject_id: editingSubject,
-        name: criterionName.trim(),
-        max_level: Number(criterionMax),
-        descriptor,
-      });
-      setCriterionName('');
-      setDescriptor('');
-      setNotice('Criterion added.');
-      onChanged();
-    } catch (error) {
-      setNotice(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const confirmDelete = async () => {
-    if (!confirmState) return;
-    const { table, id, label } = confirmState;
-    setConfirmState(null);
-    try {
-      if (table === 'subjects') await workspace.deleteSubject(id);
-      else await workspace.deleteCriterion(id);
-      setNotice(label + ' deleted.');
-      onChanged();
-    } catch (error) {
-      setNotice(messageOf(error));
-    }
-  };
-
-  return (
-    <div className="page-stack">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">ORGANISE YOUR WORK</div>
-          <h1>Subjects &amp; criteria</h1>
-          <p>Set up your subjects and marking criteria once, then reuse them in papers.</p>
-        </div>
-      </div>
-      {notice && (
-        <Notice tone={notice.includes('added') || notice.includes('renamed') || notice.includes('updated') || notice.includes('deleted') ? 'success' : 'error'} onClose={() => setNotice('')}>
-          {notice}
-        </Notice>
-      )}
-      <div className="subject-layout">
-        <section className="section-card">
-          <div className="section-heading">
-            <div>
-              <h2>Subjects</h2>
-              <p>Keep papers grouped by class subject.</p>
-            </div>
-          </div>
-          <form className="inline-form" onSubmit={addSubject}>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Individuals & Societies"
-              aria-label="New subject name"
-            />
-            <Button disabled={busy}>
-              <Plus size={16} /> Add
-            </Button>
-          </form>
-          <div className="subject-list">
-            {subjects.map((subject) => (
-              <div className="subject-line" key={subject.id}>
-                <div className="subject-icon">
-                  <BookOpen size={16} />
-                </div>
-                <div className="subject-copy">
-                  <strong>{subject.name}</strong>
-                  <span>{criteria.filter((item) => item.subject_id === subject.id).length} criteria</span>
-                </div>
-                <button type="button" className="text-button" onClick={() => setRenameTarget(subject)}>
-                  Rename
-                </button>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => setEditingSubject(editingSubject === subject.id ? '' : subject.id)}
-                >
-                  Manage criteria
-                </button>
-                <button
-                  type="button"
-                  className="icon-button danger-ink"
-                  onClick={() =>
-                    setConfirmState({
-                      table: 'subjects',
-                      id: subject.id,
-                      label: 'subject',
-                      impact: 'Its criteria will also be deleted and papers will be unlinked from it.',
-                    })
-                  }
-                  title="Delete subject"
-                  aria-label={'Delete ' + subject.name}
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-            ))}
-            {!subjects.length && <div className="simple-empty">No subjects yet. Add one above.</div>}
-          </div>
-        </section>
-
-        <section className="section-card">
-          <div className="section-heading">
-            <div>
-              <h2>
-                {editingSubject
-                  ? 'Criteria for ' + (subjects.find((item) => item.id === editingSubject)?.name || 'subject')
-                  : 'Marking criteria'}
-              </h2>
-              <p>Set a custom scale and descriptor for each criterion.</p>
-            </div>
-          </div>
-          {editingSubject ? (
-            <>
-              <div
-                className="ai-criteria-bar"
-                style={{
-                  display: 'flex',
-                  gap: '10px',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  marginBottom: '14px',
-                  background: 'var(--soft)',
-                  padding: '10px 14px',
-                  borderRadius: '10px',
-                  border: '1px solid var(--line)',
-                }}
-              >
-                <Sparkles size={16} />
-                <span style={{ fontSize: '13px', fontWeight: 600 }}>Auto-populate standard criteria:</span>
-                <select
-                  value={aiCriteriaBoard}
-                  onChange={(e) => setAiCriteriaBoard(e.target.value as any)}
-                  disabled={aiCriteriaBusy}
-                  style={{ maxWidth: '200px' }}
-                >
-                  <option value="IB">IB (MYP/DP Criteria A–D)</option>
-                  <option value="Cambridge">Cambridge Assessment</option>
-                  <option value="CBSE">CBSE Board Rubric</option>
-                </select>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={aiCriteriaBusy}
-                  onClick={autoPopulateCriteria}
-                >
-                  {aiCriteriaBusy ? 'Generating criteria…' : 'Generate with AI'}
-                </Button>
-              </div>
-              <form className="criterion-form" onSubmit={addCriterion}>
-                <Field label="Criterion name">
-                  <input
-                    value={criterionName}
-                    onChange={(e) => setCriterionName(e.target.value)}
-                    placeholder="Criterion A"
-                  />
-                </Field>
-                <Field label="Maximum level">
-                  <input
-                    type="number"
-                    min={0.1}
-                    step="any"
-                    value={criterionMax}
-                    onChange={(e) => setCriterionMax(e.target.value)}
-                  />
-                </Field>
-                <Field label="Descriptor">
-                  <input
-                    value={descriptor}
-                    onChange={(e) => setDescriptor(e.target.value)}
-                    placeholder="Optional rubric notes"
-                  />
-                </Field>
-                <Button disabled={busy}>
-                  <Plus size={15} /> Add criterion
-                </Button>
-              </form>
-              <div className="criterion-list">
-                {criteria
-                  .filter((item) => item.subject_id === editingSubject)
-                  .map((item) => (
-                    <div className="criterion-row" key={item.id}>
-                      <span className="criterion-badge">{item.name}</span>
-                      <span className="criterion-desc">
-                        0–{item.max_level}
-                        {item.descriptor ? ' · ' + item.descriptor : ''}
-                      </span>
-                      <button type="button" className="text-button" onClick={() => setEditCriterionTarget(item)}>
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button danger-ink"
-                        onClick={() =>
-                          setConfirmState({
-                            table: 'criteria',
-                            id: item.id,
-                            label: 'criterion',
-                            impact: 'It will also be removed from assigned questions.',
-                          })
-                        }
-                        aria-label={'Delete ' + item.name}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  ))}
-                {!criteria.some((item) => item.subject_id === editingSubject) && (
-                  <div className="simple-empty">Add the first criterion using the form above.</div>
-                )}
-              </div>
-            </>
-          ) : (
-            <Empty
-              title="Choose a subject"
-              text="Select “Manage criteria” next to a subject to add its rubric labels and levels."
-            />
-          )}
-        </section>
-      </div>
-
-      <ConfirmDialog
-        open={Boolean(confirmState)}
-        title={'Delete ' + (confirmState?.label || 'item') + '?'}
-        message={confirmState?.impact || ''}
-        confirmLabel="Delete"
-        onCancel={() => setConfirmState(null)}
-        onConfirm={confirmDelete}
-      />
-
-      <PromptDialog
-        open={Boolean(renameTarget)}
-        title="Rename subject"
-        label="Subject name"
-        initialValue={renameTarget?.name || ''}
-        submitLabel="Save name"
-        onCancel={() => setRenameTarget(null)}
-        onSubmit={async (nextName) => {
-          const target = renameTarget;
-          setRenameTarget(null);
-          if (!target || !nextName.trim() || nextName.trim() === target.name) return;
-          try {
-            await workspace.renameSubject(target.id, nextName.trim());
-            setNotice('Subject renamed.');
-            onChanged();
-          } catch (error) {
-            setNotice(messageOf(error));
-          }
-        }}
-      />
-
-      <PromptDialog
-        open={Boolean(editCriterionTarget)}
-        title="Edit criterion"
-        label="Criterion name | maximum level | descriptor"
-        initialValue={
-          editCriterionTarget
-            ? `${editCriterionTarget.name} | ${editCriterionTarget.max_level} | ${editCriterionTarget.descriptor || ''}`
-            : ''
-        }
-        submitLabel="Save criterion"
-        onCancel={() => setEditCriterionTarget(null)}
-        onSubmit={async (value) => {
-          const target = editCriterionTarget;
-          setEditCriterionTarget(null);
-          if (!target) return;
-          const [nextName, nextMax, ...description] = value.split('|').map((part) => part.trim());
-          if (!nextName || !Number(nextMax)) {
-            setNotice('Enter a criterion name and a positive maximum level.');
-            return;
-          }
-          try {
-            await workspace.updateCriterion(target.id, {
-              name: nextName,
-              max_level: Number(nextMax),
-              descriptor: description.join(' | '),
-            });
-            setNotice('Criterion updated.');
-            onChanged();
-          } catch (error) {
-            setNotice(messageOf(error));
-          }
-        }}
-      />
-    </div>
-  );
-}
 
 function SubmissionsPanel({
   workspace,
@@ -1246,6 +903,7 @@ function Grader({
     return 'IB';
   });
   const [strictness, setStrictness] = useState<'ultra_strict' | 'brutal_ib' | 'balanced'>('ultra_strict');
+  const [verifyBoardUpdates, setVerifyBoardUpdates] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, any>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -1325,6 +983,7 @@ function Grader({
         board: curriculumBoard,
         ib_programme: assessment?.ib_programme || '',
         school_profile: assessment?.school_profile || '',
+        verify_board_updates: verifyBoardUpdates,
         criteria: (question.criteria || []).map((link: any) => ({
           criterion_id: link.criterion_id,
           name: link.criterion?.name || 'Criterion',
@@ -1372,6 +1031,7 @@ function Grader({
         board: curriculumBoard,
         ib_programme: assessment?.ib_programme || '',
         school_profile: assessment?.school_profile || '',
+        verify_board_updates: verifyBoardUpdates,
         items,
       });
       const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
@@ -1613,6 +1273,17 @@ function Grader({
               placeholder="Optional AI marking instruction for this paper…"
               aria-label="Custom AI marking instruction"
             />
+            <div className="board-verify-row">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={verifyBoardUpdates}
+                  onChange={(e) => setVerifyBoardUpdates(e.target.checked)}
+                />
+                <span>Verify latest 2025–2026 {curriculumBoard} syllabus updates &amp; examiner reports (Google Search)</span>
+              </label>
+              <span className="muted">Zero-inflation strict marking + breakthrough comeback guidance</span>
+            </div>
           </div>
           <div className="grading-layout">
             <div className="grading-questions">
@@ -1706,6 +1377,11 @@ function Grader({
                     <div className="grader-ai-box">
                       <strong>Strict Examiner Draft</strong>
                       <MathText as="p" text={suggestion.feedback} />
+                      {suggestion.comeback_reframe && (
+                        <div className="comeback-breakthrough-chip">
+                          Next breakthrough: {suggestion.comeback_reframe}
+                        </div>
+                      )}
                       {suggestion.suggested_marks != null && (
                         <small>
                           Suggested total: {suggestion.suggested_marks} / {question.marks}
@@ -1847,15 +1523,65 @@ function QuickPaperModal({
   onCreated: (assessment: any) => void;
   onNotice: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }) {
+  const topSubjects = useMemo(() => getTopLevelSubjects(subjects), [subjects]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState('');
+  const [selectedSubSubjectId, setSelectedSubSubjectId] = useState('');
+  const [selectedTopicId, setSelectedTopicId] = useState('');
+  const [customSubjectName, setCustomSubjectName] = useState('');
   const [topic, setTopic] = useState('Photosynthesis & Cellular Respiration');
-  const [subjectName, setSubjectName] = useState(subjects[0]?.name || 'Biology');
   const [board, setBoard] = useState<CurriculumBoard>('IB');
   const [programme, setProgramme] = useState<string>('MYP 4–5');
   const [stakes, setStakes] = useState('SA');
-  const [difficulty, setDifficulty] = useState('rigorous');
-  const [questionCount, setQuestionCount] = useState(8);
+  const [difficulty, setDifficulty] = useState('crusher');
+  const [useOnlineData, setUseOnlineData] = useState(true);
+  const [useCriteria, setUseCriteria] = useState(true);
+  const [criteriaTargets, setCriteriaTargets] = useState<DynamicCriterionTarget[]>(() =>
+    createDefaultCriterionTargets(4, 'IB'),
+  );
+  const [sections, setSections] = useState<DynamicSectionDraft[]>(() =>
+    createInitialDynamicSections(2, 3),
+  );
+  const [resources, setResources] = useState<any[]>([]);
+  const [folders, setFolders] = useState<any[]>([]);
+  const [selectedResourceIds, setSelectedResourceIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [errorNotice, setErrorNotice] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    if (!selectedSubjectId && topSubjects.length) {
+      setSelectedSubjectId(topSubjects[0].id);
+    }
+    workspace
+      .listResources()
+      .then((res) => {
+        setResources(res.resources || []);
+        setFolders(res.folders || []);
+      })
+      .catch(() => {});
+  }, [open, workspace, topSubjects, selectedSubjectId]);
+
+  const subSubjectOptions = useMemo(
+    () => (selectedSubjectId ? getSubSubjects(subjects, selectedSubjectId) : []),
+    [subjects, selectedSubjectId],
+  );
+  const topicOptions = useMemo(
+    () => (selectedSubSubjectId ? getTopicsForParent(subjects, selectedSubjectId, selectedSubSubjectId) : []),
+    [subjects, selectedSubjectId, selectedSubSubjectId],
+  );
+
+  const filteredResources = useMemo(
+    () =>
+      filterResourcesByHierarchy(resources, folders, subjects, {
+        subjectId: selectedSubjectId || undefined,
+        subSubjectId: selectedSubSubjectId || undefined,
+        topicId: selectedTopicId || undefined,
+      }),
+    [resources, folders, subjects, selectedSubjectId, selectedSubSubjectId, selectedTopicId],
+  );
+
+  const structureTotals = useMemo(() => computeDynamicStructureTotals(sections), [sections]);
+  const criteriaTargetTotal = useMemo(() => computeCriteriaTargetTotal(criteriaTargets), [criteriaTargets]);
 
   if (!open) return null;
 
@@ -1873,54 +1599,112 @@ function QuickPaperModal({
     programme: string;
     stakes: string;
     difficulty: string;
+    sectionCount: number;
     count: number;
   }) => {
     setTopic(preset.topic);
-    setSubjectName(preset.subjectName);
+    const matched = topSubjects.find(
+      (s) => s.name.toLowerCase() === preset.subjectName.toLowerCase(),
+    );
+    if (matched) {
+      setSelectedSubjectId(matched.id);
+      setCustomSubjectName('');
+    } else {
+      setSelectedSubjectId('');
+      setCustomSubjectName(preset.subjectName);
+    }
+    setSelectedSubSubjectId('');
+    setSelectedTopicId('');
     setBoard(preset.board);
     setProgramme(preset.programme);
     setStakes(preset.stakes);
     setDifficulty(preset.difficulty);
-    setQuestionCount(preset.count);
+    const perSec = Math.max(1, Math.round(preset.count / Math.max(1, preset.sectionCount)));
+    setSections(createInitialDynamicSections(preset.sectionCount, perSec));
   };
 
   const generateAndCreate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!topic.trim()) {
-      setErrorNotice('Please enter a topic or concept.');
+    const chosenSubject = subjects.find((s) => s.id === selectedSubjectId);
+    const chosenSubSubject = subjects.find((s) => s.id === selectedSubSubjectId);
+    const chosenTopicNode = subjects.find((s) => s.id === selectedTopicId);
+    const effectiveTopic = topic.trim() || chosenTopicNode?.name || chosenSubSubject?.name || '';
+    if (!effectiveTopic) {
+      setErrorNotice('Please enter or select a topic or concept.');
       return;
     }
     setBusy(true);
     setErrorNotice('');
     try {
-      const cleanSubj = subjectName.trim();
-      let subjectId = subjects.find(
-        (s) => s.name.toLowerCase() === cleanSubj.toLowerCase(),
-      )?.id;
+      const cleanSubj = (customSubjectName.trim() || chosenSubject?.name || '').trim();
+      let subjectId = selectedSubjectId;
 
       if (!subjectId && cleanSubj) {
-        try {
-          const createdSubj = await workspace.createSubject(cleanSubj);
-          subjectId = (createdSubj as any)?.subject?.id || (createdSubj as any)?.id;
-        } catch {
+        const existing = subjects.find((s) => s.name.toLowerCase() === cleanSubj.toLowerCase());
+        if (existing) {
+          subjectId = existing.id;
+        } else {
           try {
-            const refreshed = await workspace.listSubjectsAndCriteria();
-            subjectId = (refreshed?.subjects || []).find(
-              (s: any) => String(s.name || '').toLowerCase() === cleanSubj.toLowerCase(),
-            )?.id;
+            const createdSubj = await workspace.createSubject({
+              name: cleanSubj,
+              node_level: 'subject',
+              curriculum: `${board} ${programme}`.trim(),
+            });
+            subjectId = (createdSubj as any)?.subject?.id || (createdSubj as any)?.id || '';
           } catch {}
         }
       }
 
+      const activeResources = selectedResourceIds.length
+        ? resources.filter((r) => selectedResourceIds.includes(r.id))
+        : filteredResources.slice(0, 6);
+
       const aiRes = await invokeLearningAI(workspace.rawSb, {
         task: 'paper',
-        topic: topic.trim(),
+        topic: effectiveTopic,
         subject: cleanSubj,
+        subject_id: subjectId || undefined,
+        sub_subject_id: selectedSubSubjectId || undefined,
+        topic_id: selectedTopicId || undefined,
+        sub_subject_name: chosenSubSubject?.name || undefined,
+        topic_name: chosenTopicNode?.name || effectiveTopic,
+        selected_resource_ids: selectedResourceIds,
+        resource_excerpts: activeResources.slice(0, 6).map((r) => ({
+          title: r.title || r.filename,
+          extracted_text: String(r.extracted_text || '').slice(0, 3500),
+        })),
         board,
         ib_programme: programme,
         exam_stakes: stakes,
         difficulty,
-        count: questionCount,
+        use_online_data: useOnlineData,
+        use_criteria: useCriteria && criteriaTargets.length > 0,
+        criteria_targets:
+          useCriteria && criteriaTargets.length > 0
+            ? criteriaTargets.map((c) => ({
+                name: c.name,
+                max_marks: c.maxMarks,
+                focus: c.focus,
+              }))
+            : [],
+        criteria:
+          useCriteria && criteriaTargets.length > 0
+            ? criteriaTargets.map((c) => ({
+                name: c.name,
+                max_level: c.maxMarks,
+              }))
+            : [],
+        count: structureTotals.totalQuestions,
+        sections_spec: sections.map((sec) => ({
+          title: sec.title,
+          description: sec.instructions,
+          questions: sec.questions.map((q) => ({
+            label: q.label,
+            question_type: q.question_type,
+            marks: q.marks,
+            focus: q.promptHint,
+          })),
+        })),
         include_sections: true,
       });
 
@@ -1935,16 +1719,19 @@ function QuickPaperModal({
         preserveCustomNonNumeric: true,
       });
 
-      const title = paperData.title || `${cleanSubj || board}: ${topic}`;
-      const duration = Number(paperData.duration_minutes) || Math.max(15, questionCount * 6);
+      const title = paperData.title || `${cleanSubj || board}: ${effectiveTopic}`;
+      const duration =
+        Number(paperData.duration_minutes) || Math.max(20, structureTotals.totalQuestions * 6);
 
       const saved = await workspace.saveAssessment({
         practiceOnly: false,
         lockQuestions: false,
         form: {
           title,
-          topic: topic.trim(),
+          topic: effectiveTopic,
           subject_id: subjectId || undefined,
+          sub_subject_id: selectedSubSubjectId || undefined,
+          topic_id: selectedTopicId || undefined,
           subject_label: cleanSubj || undefined,
           duration_minutes: duration,
           exam_stakes: stakes,
@@ -1957,7 +1744,7 @@ function QuickPaperModal({
       });
 
       onNotice(
-        `Generated ${programme} assessment "${title}" with ${questionsData.length} items! Share code: ${saved.paper?.code || 'ready'}.`,
+        `Generated ${programme} assessment "${title}" (${structureTotals.sectionCount} sections, ${questionsData.length} items). Share code: ${saved.paper?.code || 'ready'}.`,
         'success',
       );
       onCreated(saved.paper);
@@ -1970,18 +1757,17 @@ function QuickPaperModal({
   };
 
   return (
-    <div className="dialog-scrim" onClick={onClose} role="dialog" aria-modal="true">
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div
-        className="dialog-card quick-paper-modal"
-        style={{ maxWidth: '680px', width: '92%' }}
+        className="modal-dialog quick-paper-modal quick-paper-modal-wide"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="dialog-heading">
+        <div className="modal-head">
           <div>
-            <div className="eyebrow">1-CLICK GUIDED TEST MAKER · BEAT THE BLANK PAGE</div>
-            <h2>Generate complete paper from scratch</h2>
+            <div className="eyebrow">1-CLICK GUIDED TEST MAKER · HIERARCHY &amp; DYNAMIC BLUEPRINT</div>
+            <h2>Generate structured paper from scratch</h2>
             <p>
-              AI writes level-calibrated questions, section TBAs, hierarchical numbering (1.1, 1.2), and step markschemes in seconds.
+              Filter resources by Subject → Sub-subject → Topic and enter exact section counts, question counts, and marks per item.
             </p>
           </div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
@@ -1989,40 +1775,41 @@ function QuickPaperModal({
           </button>
         </div>
 
-        <div className="quick-presets-strip" style={{ marginBottom: '16px' }}>
-          <small style={{ fontWeight: 600, color: 'var(--ink-muted)', display: 'block', marginBottom: '6px' }}>
-            Instant Presets (1-Click)
-          </small>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+        <div className="quick-presets-strip">
+          <small>Instant Presets (1-Click)</small>
+          <div className="quick-presets-row">
             {[
               {
                 label: 'Kindergarten / PYP Inquiry',
                 topic: 'Seasons, Weather & Living Things',
-                subjectName: 'Primary Inquiry',
+                subjectName: 'Sciences',
                 board: 'IB' as CurriculumBoard,
                 programme: 'IB PYP',
                 stakes: 'Practice',
                 difficulty: 'balanced',
+                sectionCount: 2,
                 count: 6,
               },
               {
-                label: 'Olympiad/Toughest IB Physics HL',
-                topic: 'Wave Phenomena, Doppler Effect & Gravitational Fields',
-                subjectName: 'Physics',
+                label: 'IB Geography Water Governance',
+                topic: 'Transboundary River Basins & Desalination Trade-offs',
+                subjectName: 'Individuals & Societies',
                 board: 'IB' as CurriculumBoard,
-                programme: 'IB DP HL',
-                stakes: 'Final Exam',
-                difficulty: 'toughest',
-                count: 8,
+                programme: 'MYP 4–5',
+                stakes: 'SA',
+                difficulty: 'rigorous',
+                sectionCount: 2,
+                count: 6,
               },
               {
                 label: 'Cambridge IGCSE Bio Paper 4',
                 topic: 'Enzymes, Diffusion & Gas Exchange Mechanisms',
-                subjectName: 'Biology',
+                subjectName: 'Sciences',
                 board: 'Cambridge' as CurriculumBoard,
                 programme: 'Cambridge IGCSE / O-Level',
                 stakes: 'SA',
                 difficulty: 'rigorous',
+                sectionCount: 2,
                 count: 8,
               },
               {
@@ -2033,30 +1820,14 @@ function QuickPaperModal({
                 programme: 'CBSE Class 10 Board',
                 stakes: 'SA',
                 difficulty: 'rigorous',
-                count: 10,
-              },
-              {
-                label: 'IB Economics Market Failure',
-                topic: 'Negative Externalities, Carbon Tax & Deadweight Loss',
-                subjectName: 'Economics',
-                board: 'IB' as CurriculumBoard,
-                programme: 'MYP 4–5',
-                stakes: 'FA',
-                difficulty: 'rigorous',
-                count: 6,
+                sectionCount: 3,
+                count: 9,
               },
             ].map((preset, idx) => (
               <button
                 key={idx}
                 type="button"
-                className="text-button"
-                style={{
-                  fontSize: '12px',
-                  padding: '4px 8px',
-                  background: 'var(--soft)',
-                  borderRadius: '6px',
-                  border: '1px solid var(--line)',
-                }}
+                className="quick-preset-chip"
                 onClick={() => applyPreset(preset)}
               >
                 {preset.label}
@@ -2068,30 +1839,99 @@ function QuickPaperModal({
         {errorNotice && <Notice tone="error">{errorNotice}</Notice>}
 
         <form onSubmit={generateAndCreate} className="stack-form">
-          <Field label="Assessment Topic or Unit">
-            <input
-              required
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              placeholder="e.g. Plate Tectonics & Continental Drift"
-              maxLength={120}
-              disabled={busy}
-            />
-          </Field>
-
           <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
             <Field label="Subject">
+              <select
+                aria-label="Exam subject"
+                value={selectedSubjectId}
+                disabled={busy}
+                onChange={(e) => {
+                  setSelectedSubjectId(e.target.value);
+                  setSelectedSubSubjectId('');
+                  setSelectedTopicId('');
+                  setSelectedResourceIds([]);
+                }}
+              >
+                <option value="">Custom / Any Subject</option>
+                {topSubjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field label="Sub-subject">
+              <select
+                aria-label="Exam sub-subject"
+                value={selectedSubSubjectId}
+                disabled={busy || !selectedSubjectId || !subSubjectOptions.length}
+                onChange={(e) => {
+                  setSelectedSubSubjectId(e.target.value);
+                  setSelectedTopicId('');
+                  setSelectedResourceIds([]);
+                }}
+              >
+                <option value="">All Sub-subjects</option>
+                {subSubjectOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field label="Topic">
+              <select
+                aria-label="Exam topic"
+                value={selectedTopicId}
+                disabled={busy || !selectedSubSubjectId || !topicOptions.length}
+                onChange={(e) => {
+                  const nextTopicId = e.target.value;
+                  setSelectedTopicId(nextTopicId);
+                  setSelectedResourceIds([]);
+                  const tNode = topicOptions.find((t) => t.id === nextTopicId);
+                  if (tNode) setTopic(tNode.name);
+                }}
+              >
+                <option value="">All Topics</option>
+                {topicOptions.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+
+          <div className="form-grid" style={{ gridTemplateColumns: selectedSubjectId ? '1fr' : '1fr 1fr' }}>
+            {!selectedSubjectId && (
+              <Field label="Custom Subject Name">
+                <input
+                  value={customSubjectName}
+                  onChange={(e) => setCustomSubjectName(e.target.value)}
+                  placeholder="e.g. Economics, Physics"
+                  maxLength={80}
+                  disabled={busy}
+                />
+              </Field>
+            )}
+            <Field label="Assessment Topic / Inquiry Prompt">
               <input
-                value={subjectName}
-                onChange={(e) => setSubjectName(e.target.value)}
-                placeholder="e.g. Science, Economics, History"
-                maxLength={80}
+                required
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
+                placeholder="e.g. Plate Tectonics & Continental Drift"
+                maxLength={140}
                 disabled={busy}
               />
             </Field>
+          </div>
 
-            <Field label="Curriculum Board">
+          <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr 1fr' }}>
+            <Field label="Board">
               <select
+                aria-label="Curriculum board"
                 value={board}
                 onChange={(e) => {
                   const next = e.target.value as CurriculumBoard;
@@ -2101,14 +1941,19 @@ function QuickPaperModal({
                 disabled={busy}
               >
                 <option value="IB">IB (PYP / MYP / DP)</option>
-                <option value="Cambridge">Cambridge (IGCSE / A-Level)</option>
-                <option value="CBSE">CBSE (Class 10 / 12)</option>
-                <option value="Universal">Universal / Early Years</option>
+                <option value="Cambridge">Cambridge</option>
+                <option value="CBSE">CBSE</option>
+                <option value="Universal">Universal</option>
               </select>
             </Field>
 
-            <Field label="Grade / Programme Level">
-              <select value={programme} onChange={(e) => setProgramme(e.target.value)} disabled={busy}>
+            <Field label="Programme Level">
+              <select
+                aria-label="Programme level"
+                value={programme}
+                onChange={(e) => setProgramme(e.target.value)}
+                disabled={busy}
+              >
                 {IB_PROGRAMMES.map((p) => (
                   <option key={p} value={p}>
                     {p}
@@ -2116,11 +1961,9 @@ function QuickPaperModal({
                 ))}
               </select>
             </Field>
-          </div>
 
-          <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
             <Field label="Stakes">
-              <select value={stakes} onChange={(e) => setStakes(e.target.value)} disabled={busy}>
+              <select aria-label="Assessment stakes" value={stakes} onChange={(e) => setStakes(e.target.value)} disabled={busy}>
                 <option value="Practice">Practice</option>
                 <option value="FA">Formative (FA)</option>
                 <option value="SA">Summative (SA)</option>
@@ -2130,29 +1973,344 @@ function QuickPaperModal({
             </Field>
 
             <Field label="Target Rigor">
-              <select value={difficulty} onChange={(e) => setDifficulty(e.target.value)} disabled={busy}>
-                <option value="balanced">Balanced / Age-Appropriate</option>
-                <option value="rigorous">Rigorous Upper-Band</option>
-                <option value="toughest">Toughest / Olympiad Level</option>
-              </select>
-            </Field>
-
-            <Field label="Question Count">
-              <select
-                value={questionCount}
-                onChange={(e) => setQuestionCount(Number(e.target.value))}
-                disabled={busy}
-              >
-                <option value={4}>4 Questions (Quick quiz)</option>
-                <option value={6}>6 Questions (Short paper)</option>
-                <option value={8}>8 Questions (Standard paper)</option>
-                <option value={12}>12 Questions (Full exam)</option>
-                <option value={16}>16 Questions (Extended exam)</option>
+              <select aria-label="Target rigor" value={difficulty} onChange={(e) => setDifficulty(e.target.value)} disabled={busy}>
+                <option value="crusher">School-Paper Crusher (Beyond-School Tough + Coach)</option>
+                <option value="toughest">Toughest / Olympiad</option>
+                <option value="rigorous">Rigorous</option>
+                <option value="balanced">Balanced</option>
               </select>
             </Field>
           </div>
+          <div className="board-verify-row">
+            <label>
+              <input
+                type="checkbox"
+                checked={useOnlineData}
+                disabled={busy}
+                onChange={(e) => setUseOnlineData(e.target.checked)}
+              />
+              <span>Train from live 2025–2026 {board} syllabus &amp; past-paper examiner traps (Google Search)</span>
+            </label>
+          </div>
 
-          <div className="dialog-actions" style={{ marginTop: '16px' }}>
+          {/* Filtered Resource Context */}
+          <div className="dyn-resource-context">
+            <div className="dyn-resource-head">
+              <strong>
+                Resource Library Context ({filteredResources.length} matching
+                {selectedTopicId || selectedSubSubjectId || selectedSubjectId
+                  ? ` · ${formatSubjectBreadcrumb(subjects, {
+                      subjectId: selectedSubjectId || undefined,
+                      subSubjectId: selectedSubSubjectId || undefined,
+                      topicId: selectedTopicId || undefined,
+                    })}`
+                  : ''}
+                )
+              </strong>
+              <span>
+                {selectedResourceIds.length
+                  ? `${selectedResourceIds.length} pinned for AI`
+                  : filteredResources.length
+                    ? 'Auto-using top matching resources'
+                    : 'No library files match this hierarchy filter yet'}
+              </span>
+            </div>
+            {filteredResources.length > 0 && (
+              <div className="dyn-resource-chips">
+                {filteredResources.slice(0, 8).map((doc) => {
+                  const checked = selectedResourceIds.includes(doc.id);
+                  return (
+                    <label key={doc.id} className={`dyn-resource-check ${checked ? 'checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={busy}
+                        onChange={() =>
+                          setSelectedResourceIds((prev) =>
+                            prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id],
+                          )
+                        }
+                      />
+                      <span>{doc.title || doc.filename}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Flexible Rubric Criteria Allocation (Optional: Points-Only or Custom Points per Criterion) */}
+          <div className="dyn-criteria-box">
+            <div className="dyn-criteria-header">
+              <label className="dyn-criteria-toggle">
+                <input
+                  type="checkbox"
+                  checked={useCriteria}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUseCriteria(checked);
+                    if (checked && criteriaTargets.length === 0) {
+                      setCriteriaTargets(createDefaultCriterionTargets(3, board));
+                    }
+                  }}
+                />
+                <span>
+                  {useCriteria
+                    ? 'Rubric Criteria Enabled (Custom points per criterion)'
+                    : 'Points-Only Mode (No Criteria — grade by total marks only)'}
+                </span>
+              </label>
+              {useCriteria && (
+                <div className="dyn-criteria-controls">
+                  <label className="dyn-inline-num">
+                    <span>Criteria Count</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={MAX_CRITERION_TARGETS}
+                      step={1}
+                      disabled={busy}
+                      aria-label="Number of criteria"
+                      value={criteriaTargets.length}
+                      onChange={(e) => {
+                        const raw = Math.max(0, Math.min(MAX_CRITERION_TARGETS, Math.round(Number(e.target.value) || 0)));
+                        setCriteriaTargets((prev) => resizeCriterionTargets(prev, raw, board));
+                      }}
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => setCriteriaTargets((prev) => resizeCriterionTargets(prev, prev.length + 1, board))}
+                  >
+                    <Plus size={13} /> Criterion
+                  </Button>
+                  <span className="dyn-sec-marks">Criteria sum: {criteriaTargetTotal} pts</span>
+                </div>
+              )}
+            </div>
+            {useCriteria && criteriaTargets.length > 0 && (
+              <div className="dyn-criterion-rows">
+                {criteriaTargets.map((crit, cIdx) => (
+                  <div key={crit.slotId} className="dyn-criterion-row">
+                    <span className="dyn-q-label">C{cIdx + 1}</span>
+                    <input
+                      className="crit-name-input"
+                      aria-label={`Criterion ${cIdx + 1} name`}
+                      value={crit.name}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setCriteriaTargets((prev) => updateCriterionTarget(prev, cIdx, { name: e.target.value }))
+                      }
+                      placeholder={`Criterion ${cIdx + 1}`}
+                    />
+                    <input
+                      className="crit-focus-input"
+                      aria-label={`Criterion ${cIdx + 1} focus`}
+                      value={crit.focus}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setCriteriaTargets((prev) => updateCriterionTarget(prev, cIdx, { focus: e.target.value }))
+                      }
+                      placeholder="Optional skill / command term focus…"
+                    />
+                    <label className="dyn-marks-input">
+                      <span>Pts</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        disabled={busy}
+                        aria-label={`Criterion ${cIdx + 1} points`}
+                        value={crit.maxMarks}
+                        onChange={(e) =>
+                          setCriteriaTargets((prev) =>
+                            updateCriterionTarget(prev, cIdx, { maxMarks: Number(e.target.value) || 0 }),
+                          )
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="icon-button danger-ink"
+                      aria-label={`Remove criterion ${crit.name || cIdx + 1}`}
+                      disabled={busy}
+                      onClick={() =>
+                        setCriteriaTargets((prev) => prev.filter((_, idx) => idx !== cIdx))
+                      }
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Raw Numeric Section, Question & Mark Structure Generator (No Artificial Ceilings) */}
+          <div className="dyn-structure-box">
+            <div className="dyn-structure-controls">
+              <Field label="Section Count">
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  disabled={busy}
+                  aria-label="Number of sections"
+                  value={structureTotals.sectionCount}
+                  onChange={(e) => {
+                    const nextCount = Math.max(
+                      1,
+                      Math.min(MAX_DYNAMIC_SECTIONS, Math.round(Number(e.target.value) || 1)),
+                    );
+                    setSections((prev) => resizeSectionDrafts(prev, nextCount, 4));
+                  }}
+                />
+              </Field>
+              <Field label="Total Questions">
+                <input
+                  type="number"
+                  min={structureTotals.sectionCount}
+                  step={1}
+                  disabled={busy}
+                  aria-label="Total question count"
+                  value={structureTotals.totalQuestions}
+                  onChange={(e) => {
+                    const nextTotal = Math.max(
+                      structureTotals.sectionCount,
+                      Math.min(MAX_TOTAL_DYNAMIC_QUESTIONS, Math.round(Number(e.target.value) || structureTotals.sectionCount)),
+                    );
+                    setSections((prev) => syncQuestionTotalAcrossSections(prev, nextTotal));
+                  }}
+                />
+              </Field>
+              <div className="dyn-structure-summary" aria-live="polite">
+                <span>Live Paper Blueprint</span>
+                <strong>
+                  {structureTotals.sectionCount} sections · {structureTotals.totalQuestions} questions ·{' '}
+                  {structureTotals.totalMarks} marks
+                </strong>
+              </div>
+            </div>
+
+            <div className="dyn-sections-list">
+              {sections.map((sec, sIdx) => {
+                const sectionMarks = sec.questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
+                return (
+                  <div key={sec.sectionId} className="dyn-section-card">
+                    <div className="dyn-section-header">
+                      <span className="dyn-sec-badge">Section {sIdx + 1}</span>
+                      <input
+                        aria-label={`Section ${sIdx + 1} title`}
+                        value={sec.title}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setSections((prev) =>
+                            prev.map((item, idx) => (idx === sIdx ? { ...item, title: e.target.value } : item)),
+                          )
+                        }
+                        placeholder={`Section ${sIdx + 1}`}
+                      />
+                      <input
+                        aria-label={`Section ${sIdx + 1} instructions`}
+                        value={sec.instructions}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setSections((prev) =>
+                            prev.map((item, idx) =>
+                              idx === sIdx ? { ...item, instructions: e.target.value } : item,
+                            ),
+                          )
+                        }
+                        placeholder="TBA / Section instructions"
+                      />
+                      <label className="dyn-inline-num">
+                        <span>Questions</span>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          disabled={busy}
+                          aria-label={`Questions in Section ${sIdx + 1}`}
+                          value={sec.questions.length}
+                          onChange={(e) => {
+                            const nextQCount = Math.max(
+                              1,
+                              Math.min(MAX_QUESTIONS_PER_SECTION, Math.round(Number(e.target.value) || 1)),
+                            );
+                            setSections((prev) => resizeSectionQuestions(prev, sIdx, nextQCount));
+                          }}
+                        />
+                      </label>
+                      <span className="dyn-sec-marks">{sectionMarks}m</span>
+                    </div>
+
+                    <div className="dyn-question-rows">
+                      {sec.questions.map((q, qIdx) => (
+                        <div key={q.slotId} className="dyn-question-row">
+                          <span className="dyn-q-label">{q.label}</span>
+                          <input
+                            aria-label={`Question ${q.label} focus`}
+                            value={q.promptHint}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setSections((prev) =>
+                                updateDynamicQuestionSlot(prev, sIdx, qIdx, { promptHint: e.target.value }),
+                              )
+                            }
+                            placeholder={`Optional focus or command term for ${q.label}…`}
+                          />
+                          <select
+                            aria-label={`Question ${q.label} type`}
+                            value={q.question_type}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setSections((prev) =>
+                                updateDynamicQuestionSlot(prev, sIdx, qIdx, {
+                                  question_type: e.target.value as DynamicQuestionType,
+                                }),
+                              )
+                            }
+                          >
+                            <option value="short">Short</option>
+                            <option value="long">Extended</option>
+                            <option value="multiple_choice">MCQ</option>
+                            <option value="numeric">Numeric</option>
+                            <option value="calculation_sci">Sci Calc</option>
+                            <option value="fill_blank">Fill Blank</option>
+                            <option value="true_false">True/False</option>
+                          </select>
+                          <label className="dyn-marks-input">
+                            <span>Marks</span>
+                            <input
+                              type="number"
+                              min={0.5}
+                              max={200}
+                              step={0.5}
+                              disabled={busy}
+                              aria-label={`Marks for question ${q.label}`}
+                              value={q.marks}
+                              onChange={(e) =>
+                                setSections((prev) =>
+                                  updateDynamicQuestionSlot(prev, sIdx, qIdx, {
+                                    marks: Math.max(0.5, Number(e.target.value) || 0.5),
+                                  }),
+                                )
+                              }
+                            />
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="modal-actions" style={{ marginTop: '12px' }}>
             <Button type="button" variant="quiet" onClick={onClose} disabled={busy}>
               Cancel
             </Button>

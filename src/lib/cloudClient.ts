@@ -11,6 +11,7 @@ import {
 } from './paperUtils';
 import { isMissingSchemaError, mutateWithColumnFallback } from './supabaseResilience';
 import { localChatKey, readLocalJson, writeLocalJson } from './storageUtils';
+import { collectSubjectDescendantIds } from './subjectHierarchy';
 
 export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
 
@@ -426,7 +427,16 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
     },
 
     async createSubject(
-      nameOrInput: string | { name: string; parent_id?: string | null; curriculum?: string; description?: string },
+      nameOrInput:
+        | string
+        | {
+            name: string;
+            parent_id?: string | null;
+            node_level?: string;
+            sort_order?: number;
+            curriculum?: string;
+            description?: string;
+          },
     ) {
       const payload =
         typeof nameOrInput === 'string'
@@ -434,6 +444,8 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           : {
               name: nameOrInput.name,
               parent_id: nameOrInput.parent_id ?? null,
+              node_level: nameOrInput.node_level,
+              sort_order: nameOrInput.sort_order ?? 0,
               curriculum: nameOrInput.curriculum || '',
               description: nameOrInput.description || '',
             };
@@ -443,14 +455,26 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           body: JSON.stringify(payload),
         });
       }
+      const { data: allSubjects } = await demoOrLegacySb.from('subjects').select('id,parent_id');
+      let resolvedLevel = payload.node_level || '';
+      if (!resolvedLevel) {
+        if (!payload.parent_id) {
+          resolvedLevel = 'subject';
+        } else {
+          const parent = (allSubjects || []).find((s: any) => s.id === payload.parent_id);
+          resolvedLevel = parent?.parent_id ? 'topic' : 'sub_subject';
+        }
+      }
       const { data, error } = await demoOrLegacySb
         .from('subjects')
         .insert({
           owner_id: userId,
           name: payload.name.trim(),
           parent_id: payload.parent_id,
-          curriculum: payload.curriculum,
-          description: payload.description,
+          node_level: resolvedLevel,
+          sort_order: Number(payload.sort_order ?? 0),
+          curriculum: payload.curriculum || 'IB MYP',
+          description: payload.description || '',
         })
         .select('*')
         .single();
@@ -458,24 +482,61 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return { subject: data };
     },
 
-    async renameSubject(id: string, name: string) {
+    async updateSubject(
+      id: string,
+      patch: {
+        name?: string;
+        parent_id?: string | null;
+        node_level?: string;
+        sort_order?: number;
+        curriculum?: string;
+        description?: string;
+      },
+    ) {
       if (isCloud) {
         return cloudFetch<{ subject: any }>(`/api/cloud/subjects/${id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ name }),
+          body: JSON.stringify(patch),
         });
       }
-      const { data, error } = await demoOrLegacySb.from('subjects').update({ name: name.trim() }).eq('id', id).select('*').single();
+      const cleanPatch: Record<string, any> = {};
+      if (patch.name !== undefined) cleanPatch.name = String(patch.name).trim();
+      if (patch.parent_id !== undefined) cleanPatch.parent_id = patch.parent_id;
+      if (patch.node_level !== undefined) cleanPatch.node_level = patch.node_level;
+      if (patch.sort_order !== undefined) cleanPatch.sort_order = Number(patch.sort_order) || 0;
+      if (patch.curriculum !== undefined) cleanPatch.curriculum = patch.curriculum;
+      if (patch.description !== undefined) cleanPatch.description = patch.description;
+      const { data, error } = await demoOrLegacySb.from('subjects').update(cleanPatch).eq('id', id).select('*').single();
       if (error) throw error;
       return { subject: data };
+    },
+
+    async renameSubject(id: string, name: string) {
+      return this.updateSubject(id, { name });
     },
 
     async deleteSubject(id: string) {
       if (isCloud) {
         return cloudFetch(`/api/cloud/subjects/${id}`, { method: 'DELETE' });
       }
-      const { error } = await demoOrLegacySb.from('subjects').delete().eq('id', id);
-      if (error) throw error;
+      const { data: allSubjects } = await demoOrLegacySb.from('subjects').select('id,parent_id');
+      const idsToDelete = collectSubjectDescendantIds(allSubjects || [], id);
+      if (idsToDelete.length) {
+        await Promise.all([
+          demoOrLegacySb.from('assessments').update({ subject_id: null }).in('subject_id', idsToDelete),
+          demoOrLegacySb.from('assessments').update({ sub_subject_id: null }).in('sub_subject_id', idsToDelete),
+          demoOrLegacySb.from('assessments').update({ topic_id: null }).in('topic_id', idsToDelete),
+          demoOrLegacySb.from('resource_folders').update({ subject_id: null }).in('subject_id', idsToDelete),
+          demoOrLegacySb.from('resource_folders').update({ sub_subject_id: null }).in('sub_subject_id', idsToDelete),
+          demoOrLegacySb.from('resource_folders').update({ topic_id: null }).in('topic_id', idsToDelete),
+          demoOrLegacySb.from('academic_resources').update({ subject_id: null }).in('subject_id', idsToDelete),
+          demoOrLegacySb.from('academic_resources').update({ sub_subject_id: null }).in('sub_subject_id', idsToDelete),
+          demoOrLegacySb.from('academic_resources').update({ topic_id: null }).in('topic_id', idsToDelete),
+          demoOrLegacySb.from('criteria').delete().in('subject_id', idsToDelete),
+        ]);
+        const { error } = await demoOrLegacySb.from('subjects').delete().in('id', idsToDelete);
+        if (error) throw error;
+      }
       return { deleted: true };
     },
 
@@ -1327,25 +1388,28 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           questions: (bundle.questions || []).map((q: any) => sanitizeQuestionForStudent(q)),
         };
       }
-      const [{ data: paper, error }, { data: qs }, { data: rs }, { data: serverAttempt }] = await Promise.all([
+      const { data: serverAttempt, error: attErr } = await demoOrLegacySb
+        .from('attempts')
+        .select('id,assessment_id,ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds')
+        .eq('id', attemptId)
+        .maybeSingle();
+      if (attErr) throw attErr;
+      const resolvedAssessmentId = attemptFallback?.assessment_id || serverAttempt?.assessment_id;
+      if (!resolvedAssessmentId) {
+        throw new Error('Could not locate assessment details for this attempt.');
+      }
+      const [{ data: paper, error }, { data: qs }, { data: rs }] = await Promise.all([
         demoOrLegacySb
           .from('assessments')
-          .select(
-            'id,title,instructions,duration_minutes,auto_submit,delivery_mode,lockdown_url,exam_stakes,global_context,ib_programme,focus_lock_enabled,max_focus_warnings,block_clipboard',
-          )
-          .eq('id', attemptFallback.assessment_id)
+          .select('*')
+          .eq('id', resolvedAssessmentId)
           .single(),
         demoOrLegacySb
           .from('questions')
-          .select('id,assessment_id,position,label,prompt,source,image_data_url,question_type,options,marks')
-          .eq('assessment_id', attemptFallback.assessment_id)
+          .select('*')
+          .eq('assessment_id', resolvedAssessmentId)
           .order('position'),
         demoOrLegacySb.from('responses').select('*').eq('attempt_id', attemptId),
-        demoOrLegacySb
-          .from('attempts')
-          .select('ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds')
-          .eq('id', attemptId)
-          .maybeSingle(),
       ]);
       if (error) throw error;
       const attemptQuestionIds = attemptFallback?.question_ids ?? serverAttempt?.question_ids;
@@ -1779,6 +1843,8 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       name: string;
       parent_id?: string | null;
       subject_id?: string | null;
+      sub_subject_id?: string | null;
+      topic_id?: string | null;
       term?: string;
       academic_year?: string;
       category?: string;
@@ -1795,6 +1861,8 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           owner_id: userId,
           parent_id: input.parent_id ?? null,
           subject_id: input.subject_id ?? null,
+          sub_subject_id: input.sub_subject_id ?? null,
+          topic_id: input.topic_id ?? null,
           name: input.name.trim(),
           term: input.term || '',
           academic_year: input.academic_year || '',
@@ -1829,6 +1897,8 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           owner_id: userId,
           folder_id: raw.folder_id || null,
           subject_id: raw.subject_id || null,
+          sub_subject_id: raw.sub_subject_id || null,
+          topic_id: raw.topic_id || null,
           title: raw.title || raw.filename || 'Document',
           filename: raw.filename || 'document.txt',
           relative_path: raw.relative_path || raw.filename || 'document.txt',
@@ -1850,6 +1920,34 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       }
       const list = await this.listResources();
       return { uploaded, ...list };
+    },
+
+    async updateResource(
+      id: string,
+      patch: {
+        subject_id?: string | null;
+        sub_subject_id?: string | null;
+        topic_id?: string | null;
+        folder_id?: string | null;
+        title?: string;
+        term?: string;
+        category?: string;
+      },
+    ) {
+      if (isCloud) {
+        return cloudFetch<{ resource: any }>(`/api/cloud/resources/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+      }
+      const { data, error } = await demoOrLegacySb
+        .from('academic_resources')
+        .update(patch)
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      return { resource: data };
     },
 
     async deleteResource(id: string) {

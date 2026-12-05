@@ -17,9 +17,11 @@ import {
   BRUTAL_IB_EXAMINER_PROMPT,
   IB_LANG_LIT_STRICT_RUBRIC,
   ULTRA_STRICT_EXAMINER_PROMPT,
+  formatBoardSyllabusUpdatesContext,
   isIbLangLitContext,
   parseMixedAccessCode,
 } from './src/lib/paperUtils.ts';
+import { filterResourcesByHierarchy } from './src/lib/subjectHierarchy.ts';
 import { ensureDatabaseSchema } from './src/db/index.ts';
 import {
   authenticateLocalUser,
@@ -95,9 +97,11 @@ import {
   submitAttempt,
   unlockProctoredAttempt,
   updateAcademicResourceAnalysis,
+  updateAcademicResourceMetadata,
   updateAssessmentPatch,
   updateCriterion,
   updateStudyCardReview,
+  updateSubject,
   upsertAcademicResource,
   upsertAttemptResponses,
 } from './src/db/repositories.ts';
@@ -150,6 +154,8 @@ function toSubjectDto(s: any) {
     owner_id: s.ownerUid,
     name: s.name,
     parent_id: s.parentId || null,
+    node_level: s.nodeLevel || (s.parentId ? 'sub_subject' : 'subject'),
+    sort_order: Number(s.sortOrder ?? 0),
     curriculum: s.curriculum || 'IB MYP',
     description: s.description || '',
     created_at: s.createdAt,
@@ -172,6 +178,8 @@ function toAssessmentDto(a: any) {
     id: a.id,
     owner_id: a.ownerUid,
     subject_id: a.subjectId,
+    sub_subject_id: a.subSubjectId || null,
+    topic_id: a.topicId || null,
     subject_label: a.subjectLabel || '',
     subject_name: a.subjectName || a.subjectLabel || 'No subject',
     title: a.title,
@@ -469,12 +477,19 @@ function buildLearningTask(
   body: Record<string, unknown>,
   trainingExamples: any[] = [],
   onlineResearchContext = '',
+  hierarchyResourceContext = '',
 ): LearningTaskSpec {
   const task = String(body.task || '');
 
   if (task === 'paper') {
-    const count = Math.max(3, Math.min(20, Number(body.count) || 8));
-    const criteriaList = Array.isArray(body.criteria) ? body.criteria : [];
+    const sectionsSpec = Array.isArray(body.sections_spec) ? body.sections_spec : [];
+    const totalRequestedQuestions = sectionsSpec.length
+      ? sectionsSpec.reduce((sum: number, s: any) => sum + (Array.isArray(s?.questions) ? s.questions.length : Number(s?.questionCount) || 1), 0)
+      : Number(body.count) || 8;
+    const count = Math.max(1, Math.min(250, totalRequestedQuestions));
+    const useCriteria = body.use_criteria !== false;
+    const criteriaList = useCriteria && Array.isArray(body.criteria) ? body.criteria : [];
+    const criteriaTargets = useCriteria && Array.isArray(body.criteria_targets) ? body.criteria_targets : [];
     const examStakes = String(body.exam_stakes || 'FA');
     const ibProgramme = String(body.ib_programme || 'MYP 4–5');
     const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
@@ -482,9 +497,13 @@ function buildLearningTask(
     const globalContext = String(body.global_context || '').trim();
     const schoolProfile = String(body.school_profile || '').trim();
     const statementOfInquiry = String(body.statement_of_inquiry || '').trim();
-    const includeSections = body.include_sections !== false;
+    const subSubjectName = String(body.sub_subject_name || '').trim();
+    const topicNodeName = String(body.topic_name || '').trim();
+    const weakSpots = Array.isArray(body.weak_spots) ? body.weak_spots : [];
+    const includeSections = sectionsSpec.length > 0 || body.include_sections !== false;
     const authorMode = String(body.author_mode || 'standard');
     const levelCalib = programmeCalibrationRules(ibProgramme, board);
+    const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, ibProgramme);
 
     const authorModeDirective =
       authorMode === 'apostol_proof'
@@ -498,11 +517,30 @@ function buildLearningTask(
               : '';
 
     const difficultyGuidance =
-      difficulty === 'toughest'
-        ? 'ULTRA-CHALLENGING / TOUGHEST EXAM FROM SCRATCH: Engineer top-differentiation, unseen, Olympiad/Paper-2/Paper-3 caliber questions that CANNOT be solved by rote recall. Require multi-step analytical synthesis, unfamiliar real-world stimulus interpretation, boundary/edge-case traps, and cross-topic transfer. Whenever mathematical, scientific, statistical, or economic expressions appear, format them cleanly using standard LaTeX delimiters (`$...$` inline, `$$...$$` for key equations). Every `answer_key` must contain an uncompromising step-by-step markscheme (M1/A1/B1, CBSE value-points, or IB criterion bands) including common traps students fall into.'
-        : difficulty === 'rigorous'
-          ? 'RIGOROUS SUMMATIVE STANDARD: Challenge upper-band students with authentic multi-part questions, clean LaTeX (`$...$` / `$$...$$`) for equations where applicable, and strict point-by-point markschemes.'
-          : 'CLEAR BALANCED PROGRESSION: Scaffold from foundational checks to core application and one rich extended transfer item. Use crisp LaTeX (`$...$` / `$$...$$`) wherever formulas or symbols appear.';
+      difficulty === 'crusher'
+        ? 'BEYOND-SCHOOL "SCHOOL-PAPER CRUSHER" MODE (ELITE RIGOR + NON-DEMOTIVATING BREAKTHROUGH COACHING): Engineer unseen, multi-layered synthesis problems calibrated ONE FULL TIER HARDER than real school exams—so once a student conquers this practice paper, ordinary school exams feel effortless. Combine unfamiliar contexts, boundary/edge-case traps, inverted phrasing, and multi-concept chaining (no copy-paste textbook exercises). CRITICAL MOTIVATION RULE: NEVER shame or overwhelm—on EVERY gradable question, populate `coach_tip` with a crisp, empowering 1–2 sentence Breakthrough Strategy (e.g., "Unlocking move: isolate the limiting condition before substituting; this single check separates top-5% scripts from the pack.") and write crystal-clear step-by-step markschemes in `answer_key` so even a struggling student learns HOW elite thinkers attack tough problems.'
+        : difficulty === 'toughest'
+          ? 'ULTRA-CHALLENGING / TOUGHEST EXAM FROM SCRATCH: Engineer top-differentiation, unseen, Olympiad/Paper-2/Paper-3 caliber questions that CANNOT be solved by rote recall. Require multi-step analytical synthesis, unfamiliar real-world stimulus interpretation, boundary/edge-case traps, and cross-topic transfer. Whenever mathematical, scientific, statistical, or economic expressions appear, format them cleanly using standard LaTeX delimiters (`$...$` inline, `$$...$$` for key equations). Every `answer_key` must contain an uncompromising step-by-step markscheme (M1/A1/B1, CBSE value-points, or IB criterion bands) including common traps students fall into, plus an encouraging `coach_tip` hinting at the first key mental pivot.'
+          : difficulty === 'rigorous'
+            ? 'RIGOROUS SUMMATIVE STANDARD: Challenge upper-band students with authentic multi-part questions, clean LaTeX (`$...$` / `$$...$$`) for equations where applicable, strict point-by-point markschemes, and a brief `coach_tip`.'
+            : 'CLEAR BALANCED PROGRESSION: Scaffold from foundational checks to core application and one rich extended transfer item. Use crisp LaTeX (`$...$` / `$$...$$`) wherever formulas or symbols appear and include a concise `coach_tip`.';
+
+    const criteriaDirective = !useCriteria
+      ? 'RUBRIC CRITERIA MODE: DISABLED (POINTS-ONLY PAPER). Do NOT reference rubric criterion categories or IB criterion letters—allocate marks purely via raw question points and step-by-step markschemes (`answer_key`). Leave `criterion_name` empty `""`.'
+      : criteriaTargets.length > 0
+        ? 'CUSTOM CRITERIA & POINT BUDGETS (MUST FOLLOW EXACTLY): Tag every gradable question with `criterion_name` matching one of these exact criteria, and distribute question `marks` so each criterion accumulates approximately its target marks:\n' +
+          JSON.stringify(
+            criteriaTargets.map((c: any) => ({
+              name: c.name,
+              target_points: c.maxMarks ?? c.max_marks ?? c.max_level ?? 0,
+              focus: c.focus || '',
+            })),
+          )
+        : criteriaList.length > 0
+          ? `RUBRIC CRITERIA: Align gradable questions cleanly across these subject criteria and set \`criterion_name\` accordingly: ${criteriaList
+              .map((c: { name?: string; max_level?: number }) => `${c.name} (max ${c.max_level})`)
+              .join(', ')}.`
+          : 'RUBRIC CRITERIA: Match board command-term standards cleanly; leave `criterion_name` blank if no subject criteria are supplied.';
 
     const boardArchitecture =
       board === 'Cambridge'
@@ -520,18 +558,23 @@ function buildLearningTask(
           ? 'Summative Assessment (SA): include structured sections, unseen stimulus material (`content` or question `source`), and steep progression to top-band evaluation.'
           : 'Formative / Practice check: crisp progression checking exact conceptual mastery, terminology, and multi-step reasoning.';
 
-    const sectionNumberingSpec = includeSections
-      ? 'STRUCTURE & HIERARCHICAL NUMBERING (MANDATORY):\n' +
-        '- Organize the paper into 2–3 logical `section` headers (`question_type: "section"`, `marks: 0`, `label: "Section 1"`, `"Section 2"`, etc.). Put concise TBA / timing & section instructions inside each section\'s `source` field (e.g. `"TBA · 20 mins · Answer all questions cleanly"`).\n' +
-        '- Immediately below each Section, number EVERY gradable question using `SectionNumber.QuestionNumber` format: `1.1`, `1.2`, `1.3` under Section 1, then `2.1`, `2.2`, `2.3` under Section 2.\n' +
-        '- Where quantitative data, comparative evidence, or step markschemes help clarity, include properly formatted GitHub-flavored Markdown tables (`| Column A | Column B |` followed by `|---|---|`).\n' +
-        '- Mix question types purposefully across sections (`multiple_choice`, `fill_blank`, `short`, `numeric`, `calculation_sci`, `long`, and `geogebra_graph` when geometry/functions apply) so the paper feels authentic and engaging rather than repetitive essays.\n'
-      : '';
+    const sectionNumberingSpec = sectionsSpec.length
+      ? 'STRICT TEACHER BLUEPRINT SPECIFICATION (YOU MUST MATCH EVERY SECTION, QUESTION COUNT, QUESTION TYPE, LABEL, AND EXACT MARK ALLOCATION):\n' +
+        JSON.stringify(sectionsSpec) +
+        '\nEmit one `question_type: "section"` item (marks: 0) at the start of each section, followed by the exact requested questions for that section with exact `label`, `question_type`, and exact `marks`.'
+      : includeSections
+        ? 'STRUCTURE & HIERARCHICAL NUMBERING (MANDATORY):\n' +
+          '- Organize the paper into logical `section` headers (`question_type: "section"`, `marks: 0`, `label: "Section 1"`, `"Section 2"`, etc.). Put concise TBA / timing & section instructions inside each section\'s `source` field (e.g. `"TBA · 20 mins · Answer all questions cleanly"`).\n' +
+          '- Immediately below each Section, number EVERY gradable question using `SectionNumber.QuestionNumber` format: `1.1`, `1.2`, `1.3` under Section 1, then `2.1`, `2.2`, `2.3` under Section 2.\n' +
+          '- Where quantitative data, comparative evidence, or step markschemes help clarity, include properly formatted GitHub-flavored Markdown tables (`| Column A | Column B |` followed by `|---|---|`).\n' +
+          '- Mix question types purposefully across sections (`multiple_choice`, `fill_blank`, `short`, `numeric`, `calculation_sci`, `long`, and `geogebra_graph` when geometry/functions apply) so the paper feels authentic and engaging rather than repetitive essays.\n'
+        : '';
 
     return {
       systemInstruction:
         `You are an elite Chief Examination Paper Setter across Kindergarten/Early Years, IB (PYP/MYP/DP), Cambridge (CAIE), and CBSE boards. ` +
-        `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${sectionNumberingSpec}` +
+        `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${criteriaDirective} ${sectionNumberingSpec}` +
+        `\n\nCURRENT BOARD SYLLABUS & EXAMINER REPORT ALIGNMENT:\n${boardUpdatesBrief}\n\n` +
         'Include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
         'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed, and use clean Markdown tables (`| ... |`) whenever tables appear. For `geogebra_graph` or function questions, optionally fill `graph_config` (e.g. `f(x)=x^2 - 4; g(x)=2x`). Set `proof_mode: true` when a step-by-step mathematical proof scratchpad fits best. Never invent fake references.',
       prompt:
@@ -540,17 +583,18 @@ function buildLearningTask(
         `Exam Stakes: ${examStakes}\n` +
         `Authoring Mode: ${authorMode}\n` +
         `Target Difficulty: ${difficulty.toUpperCase()}\n` +
-        `Subject: ${body.subject || 'General'}\n` +
+        `Subject Hierarchy: ${[body.subject, subSubjectName, topicNodeName].filter(Boolean).join(' > ') || 'General'}\n` +
         `Grade/Year: ${body.grade || 'Not specified'}\n` +
-        `Topic: ${body.topic || 'From notes'}\n` +
+        `Topic: ${body.topic || topicNodeName || 'From notes'}\n` +
         (globalContext ? `IB Global Context: ${globalContext}\n` : '') +
         (statementOfInquiry ? `Statement of Inquiry / Focus: ${statementOfInquiry}\n` : '') +
         (schoolProfile ? `School Profile & Pedagogical Style: ${schoolProfile}\n` : '') +
         `Target gradable question count: ${count} (${includeSections ? 'include Section headers with TBA timing & nested 1.1, 1.2, 2.1 numbering' : 'questions only'})\n` +
-        (criteriaList.length
-          ? `Available rubric criteria: ${criteriaList
-              .map((c: { name?: string; max_level?: number }) => `${c.name} (max ${c.max_level})`)
-              .join(', ')}\n`
+        (weakSpots.length
+          ? `\nSTUDENT ADAPTIVE WEAK SPOTS TO TARGET & TRANSFORM INTO STRENGTHS:\n${JSON.stringify(weakSpots.slice(0, 8))}\nBuild escalating drills targeting these exact error patterns, paired with crisp \`coach_tip\` cues.\n`
+          : '') +
+        (hierarchyResourceContext
+          ? `\nSCOPED TEACHER RESOURCE LIBRARY MATERIAL (Ground unseen, original questions in these exact subject/sub-subject/topic materials):\n${hierarchyResourceContext.slice(0, 12000)}\n`
           : '') +
         (onlineResearchContext
           ? `\nLIVE ONLINE SYLLABUS, EXAMINER REPORT & EMPIRICAL DATA BRIEFING (use real syllabus objectives, challenging traps, and verified facts below to craft original unseen questions):\n${onlineResearchContext.slice(0, 7000)}\n`
@@ -592,8 +636,10 @@ function buildLearningTask(
                     },
                     options: { type: Type.ARRAY, items: { type: Type.STRING } },
                     marks: { type: Type.NUMBER },
+                    criterion_name: { type: Type.STRING },
                     answer_key: { type: Type.STRING },
                     explanation: { type: Type.STRING },
+                    coach_tip: { type: Type.STRING },
                     bloom_level: { type: Type.STRING },
                     graph_config: { type: Type.STRING },
                     proof_mode: { type: Type.BOOLEAN },
@@ -726,12 +772,13 @@ function buildLearningTask(
     const examplesCtx = formatTrainingExamplesContext(trainingExamples);
     const isLangLit = isIbLangLitContext(String(body.subject || paperTitle), ibProgramme, String(body.prompt || ''));
     const levelCalib = programmeCalibrationRules(ibProgramme, board);
+    const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, ibProgramme);
     const strictDirectives =
       strictness === 'ultra_strict'
-        ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+        ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
         : strictness === 'brutal_ib'
-          ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
-          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}`;
+          ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}`;
 
     return {
       systemInstruction:
@@ -740,7 +787,7 @@ function buildLearningTask(
           : strictness === 'brutal_ib'
             ? `You are a rigorous senior ${board} Chief Examiner marking ONE individual student answer strictly against official markschemes and command terms. `
             : `You are an experienced ${board} (${ibProgramme || 'Primary/Formative'}) educator marking ONE individual student answer with clear constructive rigor. `) +
-        'Your tone must feel authentic, grounded, and specific — never stiff, templated, or robotic.\n\n' +
+        'Pair uncompromising mark strictness with motivating, concrete breakthrough coaching so even weak students see the exact 1-step lever to jump a band without softening the score.\n\n' +
         'CRITICAL CONSISTENCY RULES (MUST FOLLOW):\n' +
         '1. You are commenting on ONE SINGLE QUESTION ONLY (not a whole exam paper). NEVER write "This assessment asks", "The assessment asks", "Across this assessment", "In this test overall", or "This paper tests". Instead, speak directly about "this question", "your response", or the specific concept/command term here.\n' +
         '2. NEVER output textbook headings or labels like "Feed Up:", "Feed Back:", "Feed Forward:", "Strengths:", or "Next Steps:". Write 2–4 flowing, concise sentences in plain examiner prose.\n' +
@@ -748,8 +795,12 @@ function buildLearningTask(
         '4. If the student left the answer blank or wrote "No response", assign 0 marks immediately and state cleanly what exact steps/points were required.\n' +
         '5. End `feedback` with a compact Markdown markscheme breakdown table separated by a blank line:\n' +
         '| Markscheme Point / Criterion | Max | Awarded | Exact Evidence / Reason |\n|---|---|---|---|\n(one row per mark point/criterion whose Awarded sum equals suggested_marks).\n' +
-        '6. Suggest tentative marks strictly within each criterion\'s max_marks.' +
+        '6. Populate `examiner_verdict` with a concise 4–8 word verdict ("Zero-inflation strict · Missed A1 unit precision") and `comeback_reframe` with 1 motivating, specific sentence showing the fastest lever to reclaim the lost marks on their next attempt.\n' +
+        '7. Suggest tentative marks strictly within each criterion\'s max_marks.' +
         (schoolProfile ? `\n\nSCHOOL CONTEXT:\n${schoolProfile}` : '') +
+        (onlineResearchContext
+          ? `\n\nVERIFIED LIVE SYLLABUS UPDATES & EXAMINER REPORT TRAPS:\n${onlineResearchContext.slice(0, 5000)}`
+          : '') +
         strictDirectives +
         examplesCtx +
         (customPrompt ? `\n\nTEACHER CUSTOM GRADING INSTRUCTION:\n${customPrompt}` : ''),
@@ -769,6 +820,8 @@ function buildLearningTask(
             properties: {
               feedback: { type: Type.STRING },
               suggested_marks: { type: Type.NUMBER },
+              examiner_verdict: { type: Type.STRING },
+              comeback_reframe: { type: Type.STRING },
               criterion_suggestions: {
                 type: Type.ARRAY,
                 items: {
@@ -782,7 +835,7 @@ function buildLearningTask(
                 },
               },
             },
-            required: ['feedback', 'suggested_marks', 'criterion_suggestions'],
+            required: ['feedback', 'suggested_marks', 'examiner_verdict', 'comeback_reframe', 'criterion_suggestions'],
           },
         },
         required: ['suggestion'],
@@ -791,7 +844,7 @@ function buildLearningTask(
   }
 
   if (task === 'grade_whole_paper') {
-    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40);
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 120);
     const customPrompt = String(body.custom_prompt || '').trim();
     const ibProgramme = String(body.ib_programme || '');
     const isEarlyAge = /kindergarten|early years|\bpyp\b/i.test(ibProgramme);
@@ -807,12 +860,13 @@ function buildLearningTask(
       items.map((it: any) => String(it?.prompt || '')).join(' ').slice(0, 500),
     );
     const levelCalib = programmeCalibrationRules(ibProgramme, board);
+    const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, ibProgramme);
     const strictDirectives =
       strictness === 'ultra_strict'
-        ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+        ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
         : strictness === 'brutal_ib'
-          ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
-          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}`;
+          ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
+          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}`;
 
     return {
       systemInstruction:
@@ -821,18 +875,22 @@ function buildLearningTask(
           : strictness === 'brutal_ib'
             ? `You are a strict senior ${board} Chief Examiner grading an entire student script question by question. Zero grade inflation, zero generic praise.`
             : `You are an experienced ${board} (${ibProgramme || 'Primary/Formative'}) educator evaluating an entire student exam script question by question. `) +
-        'For EACH question in the list, evaluate the student\'s response strictly against the question marks, mark scheme (answer_key), board/level rules, and linked criteria.\n\n' +
+        'For EACH question in the list, evaluate the student\'s response strictly against the question marks, mark scheme (answer_key), 2025–2026 board/level updates, and linked criteria.\n\n' +
         'RULES FOR EACH QUESTION GRADE:\n' +
         '1. Grade every provided question_id independently with consistent objective standards regardless of student order or batch size.\n' +
         '2. marks_awarded must be a number between 0 and that question\'s max marks. If linked criteria are present, distribute criterion_suggestions within each criterion\'s max_marks so their sum matches marks_awarded.\n' +
-        '3. Write 2–3 specific, natural examiner sentences per question quoting what they actually wrote (never robotic labels like "Feed Up:" and never write "this assessment asks" on a single question), followed by a compact Markdown table `| Point | Max | Awarded | Reason |` totaling `marks_awarded`. For blank or hand-wavy answers, assign 0 marks immediately and state the exact required point/step.\n' +
+        '3. Write 2–3 specific, natural examiner sentences per question quoting what they actually wrote (never robotic labels like "Feed Up:" and never write "this assessment asks" on a single question), followed by a compact Markdown table `| Point | Max | Awarded | Reason |` totaling `marks_awarded`, and include `comeback_reframe` (1 motivating concrete fix). For blank or hand-wavy answers, assign 0 marks immediately and state the exact required point/step.\n' +
+        '4. Set `nearest_breakthrough` to summarize the single highest-yield fix that boosts this student\'s overall band fastest.\n' +
         (schoolProfile ? `\nSCHOOL CONTEXT:\n${schoolProfile}` : '') +
+        (onlineResearchContext
+          ? `\nVERIFIED LIVE SYLLABUS UPDATES & EXAMINER REPORT TRAPS:\n${onlineResearchContext.slice(0, 5000)}`
+          : '') +
         strictDirectives +
         examplesCtx +
         (customPrompt ? `\n\nTEACHER SAVED GRADING PROMPT / STRICTNESS RULES:\n${customPrompt}` : ''),
       prompt:
         `Curriculum Board: ${board} · Programme / Level: ${ibProgramme || 'General'}\nPaper: ${paperTitle}\nStudent: ${studentName}\n` +
-        `Questions & student responses to evaluate:\n${JSON.stringify(items).slice(0, 28000)}`,
+        `Questions & student responses to evaluate:\n${JSON.stringify(items).slice(0, 42000)}`,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -844,6 +902,7 @@ function buildLearningTask(
                 question_id: { type: Type.STRING },
                 marks_awarded: { type: Type.NUMBER },
                 feedback: { type: Type.STRING },
+                comeback_reframe: { type: Type.STRING },
                 criterion_suggestions: {
                   type: Type.ARRAY,
                   items: {
@@ -860,6 +919,7 @@ function buildLearningTask(
             },
           },
           overall_summary: { type: Type.STRING },
+          nearest_breakthrough: { type: Type.STRING },
         },
         required: ['grades'],
       },
@@ -1189,6 +1249,7 @@ async function generateWithFallback(
     thinkingLevel?: ThinkingLevel;
     responseMimeType?: string;
     responseSchema?: any;
+    maxOutputTokens?: number;
   },
 ) {
   const delays = [400, 1000];
@@ -1196,13 +1257,14 @@ async function generateWithFallback(
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       return await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: params.contents,
         config: {
           ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
           ...(params.thinkingLevel ? { thinkingConfig: { thinkingLevel: params.thinkingLevel } } : {}),
           ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
           ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+          ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
         },
       });
     } catch (err) {
@@ -1219,12 +1281,13 @@ async function generateWithFallback(
 
   try {
     return await ai.models.generateContent({
-      model: 'gemini-2.5-flash-lite',
+      model: 'gemini-3.5-flash-lite',
       contents: params.contents,
       config: {
         ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
         ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
         ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+        ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
       },
     });
   } catch (flashErr) {
@@ -1554,7 +1617,7 @@ async function startServer() {
             `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
 
           const groundRes = await ai.models.generateContent({
-            model: 'gemini-2.5-flash',
+            model: 'gemini-4-hydrogen',
             contents: searchPrompt,
             config: {
               tools: [{ googleSearch: {} }],
@@ -1568,7 +1631,70 @@ async function startServer() {
         }
       }
 
-      const spec = buildLearningTask(body, [...dbExamples, ...bodyExamples], onlineResearchContext);
+      let hierarchyResourceContext = '';
+      if (taskName === 'paper') {
+        const uid = await resolveOptionalUid(req);
+        const excerptChunks: string[] = [];
+        if (Array.isArray(body.resource_excerpts)) {
+          for (const ex of body.resource_excerpts.slice(0, 10)) {
+            if (ex && typeof ex === 'object' && (ex.title || ex.text)) {
+              excerptChunks.push(
+                `[RESOURCE: ${String(ex.title || 'Reference')}]\n${String(ex.text || '').slice(0, 2600)}`,
+              );
+            }
+          }
+        }
+        if (uid) {
+          try {
+            const [resData, subjData] = await Promise.all([
+              listResourceFoldersAndFiles(uid),
+              listTeacherSubjectsAndCriteria(uid),
+            ]);
+            const selectedIds = Array.isArray(body.selected_resource_ids)
+              ? new Set(body.selected_resource_ids.map(String))
+              : null;
+            let matchedFiles = selectedIds && selectedIds.size > 0
+              ? resData.files.filter((f) => selectedIds.has(f.id))
+              : body.subject_id || body.sub_subject_id || body.topic_id
+                ? filterResourcesByHierarchy(
+                    resData.files.map((f) => ({
+                      ...f,
+                      folder_id: f.folderId,
+                      subject_id: f.subjectId,
+                      sub_subject_id: f.subSubjectId,
+                      topic_id: f.topicId,
+                    })),
+                    resData.folders.map((fd) => ({
+                      id: fd.id,
+                      subject_id: fd.subjectId,
+                      sub_subject_id: fd.subSubjectId,
+                      topic_id: fd.topicId,
+                    })),
+                    subjData.subjects.map((s) => ({
+                      id: s.id,
+                      name: s.name,
+                      parent_id: s.parentId,
+                      node_level: s.nodeLevel,
+                    })),
+                    {
+                      subjectId: body.subject_id ? String(body.subject_id) : null,
+                      subSubjectId: body.sub_subject_id ? String(body.sub_subject_id) : null,
+                      topicId: body.topic_id ? String(body.topic_id) : null,
+                    },
+                  )
+                : [];
+            for (const f of matchedFiles.slice(0, 8)) {
+              const txt = String(f.extractedText || '').trim();
+              if (txt) {
+                excerptChunks.push(`[LIBRARY DOC: ${f.title} (${f.filename})]\n${txt.slice(0, 3000)}`);
+              }
+            }
+          } catch {}
+        }
+        hierarchyResourceContext = excerptChunks.join('\n\n---\n\n');
+      }
+
+      const spec = buildLearningTask(body, [...dbExamples, ...bodyExamples], onlineResearchContext, hierarchyResourceContext);
       const response = await generateWithFallback(ai, {
         contents: spec.prompt,
         systemInstruction: spec.systemInstruction,
@@ -1801,7 +1927,7 @@ async function startServer() {
             '. Give: (1) 3 non-obvious, high-band thesis angles that go well beyond cliché textbook claims, (2) sharp counter-arguments & memorable rebuttals, (3) 3–4 verified real-world statistics/case studies from web search to anchor the reasoning, and (4) a brief sample top-band topic sentence.';
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-4-hydrogen',
         contents: instruction,
         config: {
           tools: [{ googleSearch: {} }],
@@ -1839,9 +1965,9 @@ async function startServer() {
       const useSearch =
         Boolean(req.body?.useSearch) || mode === 'standout_arguments' || mode === 'search_stats';
       const requestedModel =
-        useSearch || req.body?.model !== 'gemini-2.5-flash-lite'
-          ? 'gemini-2.5-flash'
-          : 'gemini-2.5-flash-lite';
+        useSearch || req.body?.model !== 'gemini-3.5-flash-lite'
+          ? 'gemini-4-hydrogen'
+          : 'gemini-3.5-flash-lite';
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-24) : [];
       const history = rawHistory
@@ -1857,7 +1983,7 @@ async function startServer() {
         config: {
           systemInstruction: buildChatSystemInstruction(mode, roleContext, extraContext),
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(requestedModel === 'gemini-2.5-flash'
+          ...(requestedModel === 'gemini-4-hydrogen'
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
         },
@@ -1911,7 +2037,7 @@ async function startServer() {
       const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-4-hydrogen',
         contents:
           `Provide an IB Individuals & Societies / Geography fieldwork overview and notable real-world sites for: ${query}. ` +
           'Include specific site characteristics, environmental or urban themes, and how students can investigate them.',
@@ -2391,6 +2517,8 @@ async function startServer() {
       }
       const row = await createSubject(req.uid!, name, {
         parentId: req.body?.parent_id ? String(req.body.parent_id) : null,
+        nodeLevel: req.body?.node_level ? String(req.body.node_level) : undefined,
+        sortOrder: req.body?.sort_order !== undefined ? Number(req.body.sort_order) : undefined,
         curriculum: req.body?.curriculum ? String(req.body.curriculum) : undefined,
         description: req.body?.description ? String(req.body.description) : undefined,
       });
@@ -2402,19 +2530,21 @@ async function startServer() {
 
   app.patch('/api/cloud/subjects/:id', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      const name = String(req.body?.name || '').trim();
-      if (!name) {
-        res.status(400).json({ error: 'Subject name is required.' });
-        return;
-      }
-      const row = await renameSubject(req.uid!, req.params.id, name);
+      const row = await updateSubject(req.uid!, req.params.id, {
+        name: req.body?.name !== undefined ? String(req.body.name) : undefined,
+        parentId: req.body?.parent_id !== undefined ? (req.body.parent_id ? String(req.body.parent_id) : null) : undefined,
+        nodeLevel: req.body?.node_level !== undefined ? String(req.body.node_level) : undefined,
+        sortOrder: req.body?.sort_order !== undefined ? Number(req.body.sort_order) : undefined,
+        curriculum: req.body?.curriculum !== undefined ? String(req.body.curriculum) : undefined,
+        description: req.body?.description !== undefined ? String(req.body.description) : undefined,
+      });
       if (!row) {
         res.status(404).json({ error: 'Subject not found.' });
         return;
       }
       res.json({ subject: toSubjectDto(row) });
     } catch (error: any) {
-      res.status(500).json({ error: error?.message || 'Failed to rename subject.' });
+      res.status(400).json({ error: error?.message || 'Failed to update subject.' });
     }
   });
 
@@ -3271,6 +3401,8 @@ async function startServer() {
     name: f.name,
     folder_type: f.folderType || 'topic',
     subject_id: f.subjectId || null,
+    sub_subject_id: f.subSubjectId || null,
+    topic_id: f.topicId || null,
     term: f.term || '',
     academic_year: f.academicYear || '',
     category: f.category || '',
@@ -3285,6 +3417,8 @@ async function startServer() {
     owner_id: r.ownerUid,
     folder_id: r.folderId || null,
     subject_id: r.subjectId || null,
+    sub_subject_id: r.subSubjectId || null,
+    topic_id: r.topicId || null,
     title: r.title,
     filename: r.filename,
     relative_path: r.relativePath || r.filename,
@@ -3400,6 +3534,8 @@ async function startServer() {
           if (parts.length > 0) {
             targetFolderId = await ensureNestedFolderPath(req.uid!, parts, {
               subject_id: raw.subject_id || null,
+              sub_subject_id: raw.sub_subject_id || null,
+              topic_id: raw.topic_id || null,
               term: String(raw.term || ''),
               academic_year: String(raw.academic_year || ''),
               category: String(raw.category || ''),
@@ -3410,6 +3546,8 @@ async function startServer() {
         const saved = await upsertAcademicResource(req.uid!, {
           folder_id: targetFolderId,
           subject_id: raw.subject_id || null,
+          sub_subject_id: raw.sub_subject_id || null,
+          topic_id: raw.topic_id || null,
           title: raw.title || filename.replace(/\.[^.]+$/, ''),
           filename,
           relative_path: relativePath,
@@ -3435,6 +3573,27 @@ async function startServer() {
       });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Resource upload failed.' });
+    }
+  });
+
+  app.patch('/api/cloud/resources/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const updated = await updateAcademicResourceMetadata(req.uid!, req.params.id, {
+        subject_id: req.body?.subject_id,
+        sub_subject_id: req.body?.sub_subject_id,
+        topic_id: req.body?.topic_id,
+        folder_id: req.body?.folder_id,
+        title: req.body?.title,
+        term: req.body?.term,
+        category: req.body?.category,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Resource not found.' });
+        return;
+      }
+      res.json({ resource: toResourceDto(updated) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Failed to update resource.' });
     }
   });
 
@@ -3526,42 +3685,90 @@ async function startServer() {
       const resourceIds = Array.isArray(blueprint.selectedResourceIds)
         ? blueprint.selectedResourceIds.map(String)
         : [];
-      const resData = await listResourceFoldersAndFiles(req.uid!);
+      const [{ subjects }, resData] = await Promise.all([
+        listTeacherSubjectsAndCriteria(req.uid!),
+        listResourceFoldersAndFiles(req.uid!),
+      ]);
+      const hierarchyFilteredResources =
+        blueprint.subjectId || blueprint.subSubjectId || blueprint.topicId
+          ? filterResourcesByHierarchy(
+              resData.files.map(toResourceDto),
+              resData.folders.map((f) => ({
+                id: f.id,
+                subject_id: f.subjectId,
+                sub_subject_id: f.subSubjectId,
+                topic_id: f.topicId,
+              })),
+              subjects.map(toSubjectDto),
+              {
+                subjectId: blueprint.subjectId ? String(blueprint.subjectId) : undefined,
+                subSubjectId: blueprint.subSubjectId ? String(blueprint.subSubjectId) : undefined,
+                topicId: blueprint.topicId ? String(blueprint.topicId) : undefined,
+              },
+            )
+          : resData.files.map(toResourceDto);
       const linkedResources = resourceIds.length
         ? resData.files.filter((f) => resourceIds.includes(f.id))
-        : [];
+        : hierarchyFilteredResources.slice(0, 8);
 
-      const sourceCorpus = linkedResources
+      const clientExcerpts = Array.isArray(blueprint.resourceExcerpts)
+        ? blueprint.resourceExcerpts
+            .filter((item: any) => item && (item.title || item.extracted_text))
+            .map(
+              (item: any, i: number) =>
+                `[CLIENT SOURCE DOC ${i + 1}: ${item.title || item.filename || 'Resource'}]\n${String(
+                  item.extracted_text || item.summary || '',
+                ).slice(0, 4500)}`,
+            )
+            .join('\n\n---\n\n')
+        : '';
+
+      const dbCorpus = linkedResources
         .map(
-          (f, i) =>
+          (f: any, i: number) =>
             `[SOURCE DOC ${i + 1}: ${f.title} (${f.filename}) | Term: ${f.term || 'N/A'}]\n` +
-            `${(f.extractedText || '').slice(0, 4500)}`,
+            `${String(f.extractedText ?? f.extracted_text ?? '').slice(0, 4500)}`,
         )
         .join('\n\n---\n\n');
+      const sourceCorpus = dbCorpus || clientExcerpts;
+
+      const board = inferCurriculumBoard(String(blueprint.programme || ''), String(blueprint.curriculumBoard || ''));
+      const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, String(blueprint.programme || ''));
+      const useCriteria = blueprint.useCriteria !== false;
+      const blueprintDifficulty = String(blueprint.difficulty || 'crusher');
 
       const promptSpec =
         `Generate a rigorous, original assessment paper matching this exact Teacher Blueprint:\n` +
-        `Subject: ${blueprint.subjectName || 'General'} / Sub-subject: ${blueprint.subSubject || 'General'}\n` +
-        `Curriculum Board & Programme: ${blueprint.curriculumBoard || 'IB'} — ${blueprint.programme || 'MYP 4–5'}\n` +
+        `Subject: ${blueprint.subjectName || 'General'} / Sub-subject: ${blueprint.subSubject || 'General'}${blueprint.topicName ? ` / Topic: ${blueprint.topicName}` : ''}\n` +
+        `Curriculum Board & Programme: ${board} — ${blueprint.programme || 'MYP 4–5'}\n` +
+        `Rigor Target: ${blueprintDifficulty === 'crusher' ? 'Beyond-School Crusher Mode (harder than school exams + non-demotivating coach_tip per question)' : blueprintDifficulty}\n` +
         `Grade/Level: ${blueprint.grade || 'Secondary'} | Duration: ${blueprint.durationMinutes || 60} minutes\n` +
         `Calculator Policy: ${blueprint.calculatorPolicy || 'scientific'}\n` +
         `Learning Objectives:\n${blueprint.objectivesText || 'Cover unit objectives thoroughly.'}\n\n` +
-        `Criteria & Mark Targets:\n${JSON.stringify(blueprint.criteriaTargets || criteriaList || [])}\n\n` +
+        (useCriteria
+          ? `Criteria & Mark Targets (enforce exact point distribution):\n${JSON.stringify(blueprint.criteriaTargets || criteriaList || [])}\n\n`
+          : 'Criteria Mode: DISABLED (Points-Only Paper — do NOT require or emit rubric criterion labels).\n\n') +
         `Exact Paper Structure Required (Sections & Questions & Marks):\n${JSON.stringify(blueprint.sections || [])}\n\n` +
         `Total Marks Required: ${blueprint.totalTargetMarks || 40}\n` +
         (sourceCorpus
           ? `\nReference Resource Corpus (Influence weight ${blueprint.resourceInfluenceWeight ?? 80}% — create UNSEEN original questions synthesizing concepts across these docs, NEVER verbatim copies):\n${sourceCorpus.slice(0, 26000)}`
           : '');
 
+      const blueprintSectionQCount = Array.isArray(blueprint.sections)
+        ? blueprint.sections.reduce((s: number, sec: any) => s + (Number(sec?.questionCount) || 1), 0)
+        : 8;
+
       const response = await generateWithFallback(ai, {
         contents: promptSpec,
         systemInstruction:
-          'You are a Principal Examination Setter. Output a complete, publication-grade exam JSON strictly respecting the section count, question counts per section, exact marks totals per section, and criterion targets. ' +
-          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). ' +
+          `You are a Principal Examination Setter (${board}). Output a complete, publication-grade exam JSON strictly respecting the section count, question counts per section, exact marks totals per section, and ${useCriteria ? 'criterion point targets' : 'points-only allocations'}. ` +
+          `${boardUpdatesBrief} ` +
+          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). Include a crisp, encouraging `coach_tip` hinting at the first analytical pivot on tough items. ' +
           'Format ALL equations strictly with LaTeX `$...$` or `$$...$$` and quantitative/rubric data as valid Markdown tables (`| Col | Col |`). ' +
           'Whenever reference documents were provided, synthesize UNSEEN original scenarios & numbers while tagging each question’s `source_trace` with the exact reference doc/concept it targets.',
-        thinkingLevel: ThinkingLevel.MEDIUM,
+        thinkingLevel: blueprintDifficulty === 'crusher' || blueprintDifficulty === 'toughest' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
+        ...(blueprintSectionQCount > 16 ? { maxOutputTokens: 24576 } : {}),
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -3601,6 +3808,7 @@ async function startServer() {
                   bloom_level: { type: Type.STRING },
                   answer_key: { type: Type.STRING },
                   explanation: { type: Type.STRING },
+                  coach_tip: { type: Type.STRING },
                 },
                 required: ['label', 'prompt', 'question_type', 'marks', 'answer_key', 'explanation'],
               },
@@ -3677,18 +3885,24 @@ async function startServer() {
         return;
       }
 
+      const board = inferCurriculumBoard(programme, String(req.body?.board || ''));
+      const boardRules = boardExaminerRules(board);
+      const boardUpdates = formatBoardSyllabusUpdatesContext(board, programme);
+
       const response = await generateWithFallback(ai, {
         contents:
-          `Assessment: ${paperTitle} (${programme} · ${subject})\n` +
+          `Assessment: ${paperTitle} (${board} · ${programme} · ${subject})\n` +
           `Subject Criteria: ${JSON.stringify(criteriaList)}\n` +
-          `Questions, Markschemes, & Student Responses:\n${JSON.stringify(items.slice(0, 35))}`,
+          `Questions, Markschemes, & Student Responses:\n${JSON.stringify(items.slice(0, 60))}`,
         systemInstruction:
-          'You are an expert examiner producing a comprehensive marking draft for teacher review (NOT yet visible to the student until teacher approval). ' +
-          'Evaluate genuine conceptual reasoning, step-by-step application, and criterion mastery—never shallow keyword matching. ' +
-          'For each question award accurate partial marks, pinpoint specific misconceptions, and give clear next steps. ' +
+          `You are a zero-inflation Chief Examiner (${board}) producing a comprehensive marking draft for teacher review (NOT yet visible to the student until teacher approval). ` +
+          `${boardRules}\n${boardUpdates}\n` +
+          'Evaluate genuine conceptual reasoning, step-by-step application, units, command-term execution, and criterion mastery—never award points for vague prose or shallow keyword matching. ' +
+          'For each question award accurate strict marks, pinpoint specific misconceptions, give motivating breakthrough next steps showing the exact 1-step upgrade, and populate `nearest_breakthrough` with the fastest point gain available. ' +
           'Produce an overall diagnostic summary using clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`) where relevant.',
         thinkingLevel: ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
+        ...(items.length > 15 ? { maxOutputTokens: 16384 } : {}),
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -3710,8 +3924,9 @@ async function startServer() {
             strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
             priority_gaps: { type: Type.ARRAY, items: { type: Type.STRING } },
             recommended_study_focus: { type: Type.STRING },
+            nearest_breakthrough: { type: Type.STRING },
           },
-          required: ['question_grades', 'overall_report_markdown', 'strengths', 'priority_gaps', 'recommended_study_focus'],
+          required: ['question_grades', 'overall_report_markdown', 'strengths', 'priority_gaps', 'recommended_study_focus', 'nearest_breakthrough'],
         },
       });
 

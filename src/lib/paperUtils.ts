@@ -230,6 +230,77 @@ export function isIbLangLitContext(subject = '', programme = '', prompt = ''): b
   );
 }
 
+export const BOARD_SYLLABUS_UPDATES_2025_2026: Record<
+  CurriculumBoard,
+  {
+    headline: string;
+    pillars: string[];
+    examinerTraps: string[];
+  }
+> = {
+  IB: {
+    headline: 'IB 2025–2026 Syllabus Updates & Examiner Calibration',
+    pillars: [
+      '2025 DP Sciences (Physics/Chem/Bio first assessment 2025): embed Nature of Science (NoS), experimental Tools/Inquiry techniques, and explicit uncertainty/error propagation alongside core theory.',
+      'DP Mathematics AA & AI: distinguish analytical justification ("Show that" / algebraic proof) from GDC numerical output; Paper 3 requires sustained multi-part investigation and domain-boundary checks.',
+      'MYP Criterion A–D & DP Command Terms: enforce strict ceiling caps when narrative or definitions replace "Analyse", "Evaluate", "Compare and contrast", or "To what extent".',
+    ],
+    examinerTraps: [
+      'Listing definitions without causal mechanism or data/quote synthesis caps Criterion A/B at Band 1–2.',
+      'DP Lang & Lit: naming literary/stylistic devices without analyzing reader effect or authorial purpose cannot reach Band 5+.',
+      'Rounding intermediate values early or omitting units in HL/SL Sciences forfeits final accuracy marks.',
+    ],
+  },
+  Cambridge: {
+    headline: 'Cambridge Assessment (IGCSE / AS / A-Level 2025–2026) Examiner Discipline',
+    pillars: [
+      'Strict M1 (Method), A1 (Accuracy), B1 (Independent statement), and E1 (Explanation) mark separation.',
+      'Numerical Precision: 3 significant figures final answers unless specified (retain >=4 s.f. during intermediate working); Paper 4/6 experimental planning requires controlled variables, apparatus, and percentage uncertainty.',
+      'Exact CAIE Syllabus Terminology: zero credit for colloquial substitutes (e.g., "particles collide harder" vs "greater frequency of collisions with energy >= activation energy").',
+    ],
+    examinerTraps: [
+      'Correct final number with missing explicit working/formula substitution earns ZERO M-marks.',
+      'Premature rounding mid-calculation invalidates dependent A-marks.',
+      'In "State and explain", giving only the state point without causal scientific linking earns 1/2 max.',
+    ],
+  },
+  CBSE: {
+    headline: 'CBSE NEP 2025–2026 Competency & Board Marking Scheme',
+    pillars: [
+      '50% Competency-Based Architecture: Assertion–Reason (verify both Truth of A/R AND whether R is the exact causal explanation of A), Case-Study 4-mark subparts, and multi-concept numericals.',
+      'Official CBSE Step-Marking & NCERT Value Points: award explicit step credit only for written formula statement, clean substitution, arithmetic result, and mandatory S.I. unit.',
+      'Mandatory NCERT Keywords & Labelled Diagrams: deduct 0.5–1 mark immediately when required units, arrow directions, conditions, or NCERT key terms are omitted.',
+    ],
+    examinerTraps: [
+      'Choosing Assertion-Reason (A) when Reason is true factually but does NOT causally explain Assertion loses the full mark.',
+      'Writing final value without explicit formula statement or S.I. unit deducts step marks under CBSE marking scheme.',
+      'Missing conditions (catalyst/temperature/pressure) or unbalanced stoichiometry in Chemistry forfeits equation credit.',
+    ],
+  },
+  Universal: {
+    headline: 'Chief-Examiner Zero-Inflation Standard',
+    pillars: [
+      'Zero sympathy marks or benefit-of-the-doubt inflation for vague or hand-wavy prose.',
+      'Require verifiable causal reasoning, quantitative working steps, and explicit domain precision.',
+      'Diagnostic clarity: pinpoint exact missing markscheme requirement so weakest students can turn gaps into fast breakthroughs.',
+    ],
+    examinerTraps: [
+      'Restating the question stem earns 0 marks.',
+      'Listing vocabulary words without linking cause -> effect -> evidence caps score at minimal credit.',
+    ],
+  },
+};
+
+export function formatBoardSyllabusUpdatesContext(board: CurriculumBoard, programme = ''): string {
+  const entry = BOARD_SYLLABUS_UPDATES_2025_2026[board] || BOARD_SYLLABUS_UPDATES_2025_2026.Universal;
+  return [
+    `${entry.headline}${programme ? ` (${programme})` : ''}:`,
+    ...entry.pillars.map((p) => `- ${p}`),
+    'EXAMINER TRAPS TO ENFORCE:',
+    ...entry.examinerTraps.map((t) => `- ${t}`),
+  ].join('\n');
+}
+
 export const BUILT_IN_GRADING_PRESETS: Array<{
   id: string;
   title: string;
@@ -593,6 +664,8 @@ export function buildAssessmentSavePayload(params: {
   return {
     owner_id: ownerId,
     subject_id: practiceOnly ? null : form.subject_id || null,
+    sub_subject_id: practiceOnly ? null : form.sub_subject_id || null,
+    topic_id: practiceOnly ? null : form.topic_id || null,
     subject_label: practiceOnly ? String(form.subject_label || '').trim() : '',
     title: String(form.title || '').trim(),
     topic: String(form.topic || ''),
@@ -2414,6 +2487,184 @@ export function assessSampleConfidence(sampleSize: number): {
   }
   return { level: 'strong', cautionNote: `Cohort sample (n = ${sampleSize}).` };
 }
+
+/* ---------- Adaptive Comeback Coach & Breakthrough Mastery Roadmap ---------- */
+
+export interface AdaptiveWeakSpot {
+  questionId: string;
+  label: string;
+  promptPreview: string;
+  marksAwarded: number;
+  maxMarks: number;
+  lostMarks: number;
+  percent: number;
+  misconceptionHint: string;
+}
+
+export interface AdaptiveCriterionGap {
+  name: string;
+  awarded: number;
+  max: number;
+  lostMarks: number;
+  percent: number;
+}
+
+export interface AdaptiveMasteryRoadmap {
+  totalAwarded: number;
+  totalMax: number;
+  overallPercent: number;
+  marksLeftOnTable: number;
+  tierLabel: 'Unstoppable Mastery' | 'Competitive Track' | 'High-Leverage Climb' | 'Breakthrough Launchpad';
+  encouragementHeadline: string;
+  nearestBreakthrough: {
+    targetGainMarks: number;
+    projectedPercent: number;
+    focusLabel: string;
+    actionableShift: string;
+  } | null;
+  weakestTargets: AdaptiveWeakSpot[];
+  criterionGaps: AdaptiveCriterionGap[];
+  recommendedRigor: 'crusher' | 'toughest' | 'rigorous';
+}
+
+export function computeAdaptiveMasteryRoadmap(
+  items: Array<{
+    id?: string;
+    question_id?: string;
+    label?: string;
+    prompt?: string;
+    question_type?: string;
+    marks?: number;
+    marks_awarded?: number | null;
+    practice_correct?: boolean | null;
+    feedback?: string;
+    explanation?: string;
+  }>,
+  criterionTotals?: Record<string, { awarded: number; max: number }>,
+): AdaptiveMasteryRoadmap {
+  const gradables = (items || []).filter((q) => isGradableQuestion(q));
+  let totalAwarded = 0;
+  let totalMax = 0;
+  const spots: AdaptiveWeakSpot[] = [];
+
+  for (let idx = 0; idx < gradables.length; idx += 1) {
+    const q = gradables[idx];
+    const maxMarks = Math.max(0, Number(q.marks || 0));
+    if (maxMarks <= 0) continue;
+    const rawAwarded =
+      q.marks_awarded != null && Number.isFinite(Number(q.marks_awarded))
+        ? Number(q.marks_awarded)
+        : q.practice_correct === true
+          ? maxMarks
+          : q.practice_correct === false
+            ? 0
+            : null;
+    if (rawAwarded === null) continue;
+    const awarded = Math.max(0, Math.min(maxMarks, rawAwarded));
+    totalAwarded += awarded;
+    totalMax += maxMarks;
+    const lost = Number((maxMarks - awarded).toFixed(2));
+    if (lost > 0) {
+      const pct = Math.round((awarded / maxMarks) * 100);
+      const rawNote = String(q.feedback || q.explanation || '').replace(/\s+/g, ' ').trim();
+      const firstSentence = rawNote.split(/(?<=[.!?])\s+/)[0] || '';
+      spots.push({
+        questionId: String(q.id || q.question_id || `q-${idx}`),
+        label: String(q.label || idx + 1),
+        promptPreview: String(q.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+        marksAwarded: awarded,
+        maxMarks,
+        lostMarks: lost,
+        percent: pct,
+        misconceptionHint: firstSentence.slice(0, 180) || 'Verify exact markscheme steps, units, and command-term depth.',
+      });
+    }
+  }
+
+  totalAwarded = Number(totalAwarded.toFixed(2));
+  totalMax = Number(totalMax.toFixed(2));
+  const overallPercent = totalMax > 0 ? Math.round((totalAwarded / totalMax) * 100) : 0;
+  const marksLeftOnTable = Number(Math.max(0, totalMax - totalAwarded).toFixed(2));
+
+  const weakestTargets = [...spots]
+    .sort((a, b) => {
+      if (b.lostMarks !== a.lostMarks) return b.lostMarks - a.lostMarks;
+      return a.percent - b.percent;
+    })
+    .slice(0, 4);
+
+  const criterionGaps: AdaptiveCriterionGap[] = Object.entries(criterionTotals || {})
+    .map(([name, val]) => {
+      const max = Math.max(0, Number(val?.max || 0));
+      const awarded = Math.max(0, Math.min(max, Number(val?.awarded || 0)));
+      return {
+        name,
+        awarded: Number(awarded.toFixed(2)),
+        max: Number(max.toFixed(2)),
+        lostMarks: Number((max - awarded).toFixed(2)),
+        percent: max > 0 ? Math.round((awarded / max) * 100) : 0,
+      };
+    })
+    .filter((c) => c.max > 0)
+    .sort((a, b) => a.percent - b.percent || b.lostMarks - a.lostMarks);
+
+  const tierLabel: AdaptiveMasteryRoadmap['tierLabel'] =
+    overallPercent >= 88
+      ? 'Unstoppable Mastery'
+      : overallPercent >= 70
+        ? 'Competitive Track'
+        : overallPercent >= 45
+          ? 'High-Leverage Climb'
+          : 'Breakthrough Launchpad';
+
+  const topTwoGain = Number(
+    weakestTargets
+      .slice(0, 2)
+      .reduce((sum, item) => sum + item.lostMarks, 0)
+      .toFixed(1),
+  );
+  const projectedPercent =
+    totalMax > 0 ? Math.min(100, Math.round(((totalAwarded + topTwoGain) / totalMax) * 100)) : 0;
+
+  const nearestBreakthrough =
+    weakestTargets.length > 0 && topTwoGain > 0
+      ? {
+          targetGainMarks: topTwoGain,
+          projectedPercent,
+          focusLabel: weakestTargets
+            .slice(0, 2)
+            .map((w) => `Q${w.label}`)
+            .join(' & '),
+          actionableShift: weakestTargets[0].misconceptionHint,
+        }
+      : null;
+
+  const encouragementHeadline =
+    totalMax === 0
+      ? 'Complete or review a marked paper to unlock your pinpoint comeback plan.'
+      : marksLeftOnTable === 0
+        ? 'Zero marks left behind — step up to Beyond-School Crusher mode so real school exams feel effortless.'
+        : overallPercent < 50
+          ? `Strict examiner score: ${overallPercent}%. You left ${marksLeftOnTable} recoverable marks on the table — fixing just ${weakestTargets.slice(0, 2).map((w) => `Q${w.label}`).join(' & ')} lifts you to ${projectedPercent}%.`
+          : `Solid base (${overallPercent}%), with ${marksLeftOnTable} high-leverage marks ready to claim via sharper markscheme execution.`;
+
+  const recommendedRigor: AdaptiveMasteryRoadmap['recommendedRigor'] =
+    overallPercent >= 80 ? 'crusher' : overallPercent >= 55 ? 'crusher' : 'toughest';
+
+  return {
+    totalAwarded,
+    totalMax,
+    overallPercent,
+    marksLeftOnTable,
+    tierLabel,
+    encouragementHeadline,
+    nearestBreakthrough,
+    weakestTargets,
+    criterionGaps,
+    recommendedRigor,
+  };
+}
+
 
 
 

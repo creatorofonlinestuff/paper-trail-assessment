@@ -19,6 +19,13 @@ import {
 import { WorkspaceClient } from '../lib/cloudClient';
 import { ResourceBundleAnalysis, analyzeResourceBundle } from '../lib/geminiClient';
 import { extractStudyFileText, messageOf } from '../lib/storageUtils';
+import {
+  filterResourcesByHierarchy,
+  formatSubjectBreadcrumb,
+  getSubSubjects,
+  getTopLevelSubjects,
+  getTopicsForParent,
+} from '../lib/subjectHierarchy';
 import { MathText } from './MathText';
 import { Button, Empty, Notice } from './UI';
 
@@ -70,6 +77,9 @@ export function ResourceLibrary({
 
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('');
+  const [subSubjectFilter, setSubSubjectFilter] = useState('');
+  const [topicFilter, setTopicFilter] = useState('');
   const [termFilter, setTermFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [timeframeFilter, setTimeframeFilter] = useState<'all' | '3m' | '6m' | 'year' | 'custom'>('all');
@@ -83,6 +93,13 @@ export function ResourceLibrary({
   const [newFolderYear, setNewFolderYear] = useState('2025-2026');
   const [newFolderCategory, setNewFolderCategory] = useState('');
   const [newFolderSubjectId, setNewFolderSubjectId] = useState('');
+  const [newFolderSubSubjectId, setNewFolderSubSubjectId] = useState('');
+  const [newFolderTopicId, setNewFolderTopicId] = useState('');
+
+  const [taggingDocId, setTaggingDocId] = useState<string | null>(null);
+  const [tagDraftSubjectId, setTagDraftSubjectId] = useState('');
+  const [tagDraftSubSubjectId, setTagDraftSubSubjectId] = useState('');
+  const [tagDraftTopicId, setTagDraftTopicId] = useState('');
 
   const [uploadTagsInput, setUploadTagsInput] = useState('');
   const [uploadBusy, setUploadBusy] = useState(false);
@@ -155,11 +172,48 @@ export function ResourceLibrary({
     [folders],
   );
 
+  const topSubjects = useMemo(() => getTopLevelSubjects(subjects), [subjects]);
+  const filterSubSubjects = useMemo(
+    () => (subjectFilter ? getSubSubjects(subjects, subjectFilter) : []),
+    [subjects, subjectFilter],
+  );
+  const filterTopics = useMemo(
+    () => (subSubjectFilter ? getTopicsForParent(subjects, subjectFilter, subSubjectFilter) : []),
+    [subjects, subjectFilter, subSubjectFilter],
+  );
+
+  const folderSubSubjects = useMemo(
+    () => (newFolderSubjectId ? getSubSubjects(subjects, newFolderSubjectId) : []),
+    [subjects, newFolderSubjectId],
+  );
+  const folderTopics = useMemo(
+    () => (newFolderSubSubjectId ? getTopicsForParent(subjects, newFolderSubjectId, newFolderSubSubjectId) : []),
+    [subjects, newFolderSubjectId, newFolderSubSubjectId],
+  );
+
+  const tagSubSubjects = useMemo(
+    () => (tagDraftSubjectId ? getSubSubjects(subjects, tagDraftSubjectId) : []),
+    [subjects, tagDraftSubjectId],
+  );
+  const tagTopics = useMemo(
+    () => (tagDraftSubSubjectId ? getTopicsForParent(subjects, tagDraftSubjectId, tagDraftSubSubjectId) : []),
+    [subjects, tagDraftSubjectId, tagDraftSubSubjectId],
+  );
+
   const filteredResources = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const allowedFolders = activeFolderId ? collectDescendantFolderIds(activeFolderId) : null;
     const now = Date.now();
-    return resources.filter((r) => {
+    const hierarchyMatched =
+      subjectFilter || subSubjectFilter || topicFilter
+        ? filterResourcesByHierarchy(resources, folders, subjects, {
+            subjectId: subjectFilter || undefined,
+            subSubjectId: subSubjectFilter || undefined,
+            topicId: topicFilter || undefined,
+          })
+        : resources;
+
+    return hierarchyMatched.filter((r) => {
       if (allowedFolders && !allowedFolders.has(r.folder_id || '')) return false;
       if (termFilter && String(r.term || '') !== termFilter) return false;
       if (categoryFilter && String(r.category || '') !== categoryFilter) return false;
@@ -174,12 +228,17 @@ export function ResourceLibrary({
         }
       }
       if (q) {
+        const breadcrumb = formatSubjectBreadcrumb(
+          subjects,
+          r.topic_id || r.sub_subject_id || r.subject_id,
+        );
         const haystack = [
           r.title,
           r.filename,
           r.relative_path,
           r.term,
           r.category,
+          breadcrumb,
           ...(Array.isArray(r.tags) ? r.tags : []),
           String(r.extracted_text || '').slice(0, 600),
         ]
@@ -191,6 +250,10 @@ export function ResourceLibrary({
     });
   }, [
     resources,
+    subjects,
+    subjectFilter,
+    subSubjectFilter,
+    topicFilter,
     activeFolderId,
     collectDescendantFolderIds,
     termFilter,
@@ -208,7 +271,9 @@ export function ResourceLibrary({
       await workspace.createResourceFolder({
         name: newFolderName.trim(),
         parent_id: activeFolderId,
-        subject_id: newFolderSubjectId || null,
+        subject_id: newFolderSubjectId || subjectFilter || null,
+        sub_subject_id: newFolderSubSubjectId || subSubjectFilter || null,
+        topic_id: newFolderTopicId || topicFilter || null,
         term: newFolderTerm,
         academic_year: newFolderYear,
         category: newFolderCategory,
@@ -216,6 +281,23 @@ export function ResourceLibrary({
       setNewFolderName('');
       setNewFolderOpen(false);
       setNotice('Folder created inside your library.');
+      setNoticeTone('success');
+      await load();
+    } catch (err) {
+      setNotice(messageOf(err));
+      setNoticeTone('error');
+    }
+  };
+
+  const handleSaveResourceHierarchy = async (docId: string) => {
+    try {
+      await workspace.updateResource(docId, {
+        subject_id: tagDraftSubjectId || null,
+        sub_subject_id: tagDraftSubSubjectId || null,
+        topic_id: tagDraftTopicId || null,
+      });
+      setTaggingDocId(null);
+      setNotice('Updated resource hierarchy link.');
       setNoticeTone('success');
       await load();
     } catch (err) {
@@ -261,7 +343,9 @@ export function ResourceLibrary({
 
         items.push({
           folder_id: relPath.includes('/') && !activeFolderId ? null : activeFolderId,
-          subject_id: newFolderSubjectId || null,
+          subject_id: subjectFilter || newFolderSubjectId || null,
+          sub_subject_id: subSubjectFilter || newFolderSubSubjectId || null,
+          topic_id: topicFilter || newFolderTopicId || null,
           title: file.name.replace(/\.[^.]+$/, ''),
           filename: file.name,
           relative_path: relPath,
@@ -392,12 +476,52 @@ export function ResourceLibrary({
               />
             </label>
             <label>
-              Subject link
-              <select value={newFolderSubjectId} onChange={(e) => setNewFolderSubjectId(e.target.value)}>
+              Subject
+              <select
+                value={newFolderSubjectId}
+                onChange={(e) => {
+                  setNewFolderSubjectId(e.target.value);
+                  setNewFolderSubSubjectId('');
+                  setNewFolderTopicId('');
+                }}
+              >
                 <option value="">Any / Unassigned</option>
-                {subjects.map((s) => (
+                {topSubjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Sub-subject
+              <select
+                value={newFolderSubSubjectId}
+                disabled={!newFolderSubjectId || !folderSubSubjects.length}
+                onChange={(e) => {
+                  setNewFolderSubSubjectId(e.target.value);
+                  setNewFolderTopicId('');
+                }}
+              >
+                <option value="">All sub-subjects</option>
+                {folderSubSubjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Topic
+              <select
+                value={newFolderTopicId}
+                disabled={!newFolderSubSubjectId || !folderTopics.length}
+                onChange={(e) => setNewFolderTopicId(e.target.value)}
+              >
+                <option value="">All topics</option>
+                {folderTopics.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
                   </option>
                 ))}
               </select>
@@ -447,6 +571,51 @@ export function ResourceLibrary({
             onChange={(e) => setSearchQuery(e.target.value)}
           />
         </div>
+        <select
+          aria-label="Filter by subject"
+          value={subjectFilter}
+          onChange={(e) => {
+            setSubjectFilter(e.target.value);
+            setSubSubjectFilter('');
+            setTopicFilter('');
+          }}
+        >
+          <option value="">All subjects</option>
+          {topSubjects.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by sub-subject"
+          value={subSubjectFilter}
+          disabled={!subjectFilter || !filterSubSubjects.length}
+          onChange={(e) => {
+            setSubSubjectFilter(e.target.value);
+            setTopicFilter('');
+          }}
+        >
+          <option value="">All sub-subjects</option>
+          {filterSubSubjects.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by topic"
+          value={topicFilter}
+          disabled={!subSubjectFilter || !filterTopics.length}
+          onChange={(e) => setTopicFilter(e.target.value)}
+        >
+          <option value="">All topics</option>
+          {filterTopics.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
         <select aria-label="Filter by term" value={termFilter} onChange={(e) => setTermFilter(e.target.value)}>
           {TERM_OPTIONS.map((t) => (
             <option key={t || 'all'} value={t}>
@@ -643,6 +812,11 @@ export function ResourceLibrary({
         <div className="reslib-files-list">
           {filteredResources.map((doc) => {
             const isSelected = selectedIds.includes(doc.id);
+            const hierarchyPath = formatSubjectBreadcrumb(
+              subjects,
+              doc.topic_id || doc.sub_subject_id || doc.subject_id,
+            );
+            const isTagging = taggingDocId === doc.id;
             return (
               <div key={doc.id} className={'reslib-file-card ' + (isSelected ? 'selected' : '')}>
                 <button
@@ -659,9 +833,10 @@ export function ResourceLibrary({
                     <FileText size={16} />
                     <strong>{doc.title}</strong>
                     <span className="reslib-version-badge">v{doc.version || 1}</span>
+                    {hierarchyPath && <span className="reslib-meta-tag hierarchy">{hierarchyPath}</span>}
                     {doc.term && <span className="reslib-meta-tag">{doc.term}</span>}
                     {doc.category && <span className="reslib-meta-tag">{doc.category}</span>}
-                    {doc.ai_analysis && <span className="reslib-meta-tag ai">AI indexed</span>}
+                    {(doc.ai_analysis || doc.analysis) && <span className="reslib-meta-tag ai">AI indexed</span>}
                   </div>
                   <div className="reslib-file-sub">
                     <span>{doc.relative_path || doc.filename}</span>
@@ -672,8 +847,81 @@ export function ResourceLibrary({
                       </span>
                     )}
                   </div>
+                  {isTagging && (
+                    <div className="reslib-inline-tagger">
+                      <select
+                        aria-label="Resource subject"
+                        value={tagDraftSubjectId}
+                        onChange={(e) => {
+                          setTagDraftSubjectId(e.target.value);
+                          setTagDraftSubSubjectId('');
+                          setTagDraftTopicId('');
+                        }}
+                      >
+                        <option value="">No subject</option>
+                        {topSubjects.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Resource sub-subject"
+                        value={tagDraftSubSubjectId}
+                        disabled={!tagDraftSubjectId || !tagSubSubjects.length}
+                        onChange={(e) => {
+                          setTagDraftSubSubjectId(e.target.value);
+                          setTagDraftTopicId('');
+                        }}
+                      >
+                        <option value="">No sub-subject</option>
+                        {tagSubSubjects.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Resource topic"
+                        value={tagDraftTopicId}
+                        disabled={!tagDraftSubSubjectId || !tagTopics.length}
+                        onChange={(e) => setTagDraftTopicId(e.target.value)}
+                      >
+                        <option value="">No topic</option>
+                        {tagTopics.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                      <Button type="button" onClick={() => handleSaveResourceHierarchy(doc.id)}>
+                        Save
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={() => setTaggingDocId(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  )}
                 </div>
                 <div className="row-actions">
+                  {role === 'teacher' && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        if (isTagging) {
+                          setTaggingDocId(null);
+                        } else {
+                          setTaggingDocId(doc.id);
+                          setTagDraftSubjectId(doc.subject_id || '');
+                          setTagDraftSubSubjectId(doc.sub_subject_id || '');
+                          setTagDraftTopicId(doc.topic_id || '');
+                        }
+                      }}
+                    >
+                      <Tag size={14} /> Hierarchy
+                    </Button>
+                  )}
                   <Button type="button" variant="secondary" onClick={() => setPreviewDoc(doc)}>
                     <Eye size={14} /> Preview
                   </Button>

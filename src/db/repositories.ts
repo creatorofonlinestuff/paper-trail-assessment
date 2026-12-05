@@ -115,7 +115,7 @@ export async function listTeacherSubjectsAndCriteria(ownerUid: string) {
       .select()
       .from(subjects)
       .where(eq(subjects.ownerUid, ownerUid))
-      .orderBy(asc(subjects.name));
+      .orderBy(asc(subjects.sortOrder), asc(subjects.name));
     const subjectIds = subjectRows.map((s) => s.id);
     const criterionRows = subjectIds.length
       ? await db.select().from(criteria).where(inArray(criteria.subjectId, subjectIds)).orderBy(asc(criteria.name))
@@ -129,15 +129,37 @@ export async function listTeacherSubjectsAndCriteria(ownerUid: string) {
 export async function createSubject(
   ownerUid: string,
   name: string,
-  opts?: { parentId?: string | null; curriculum?: string; description?: string },
+  opts?: {
+    parentId?: string | null;
+    curriculum?: string;
+    description?: string;
+    nodeLevel?: string;
+    sortOrder?: number;
+  },
 ) {
   try {
+    const cleanParent = opts?.parentId ? String(opts.parentId).trim() : null;
+    let resolvedLevel = opts?.nodeLevel ? String(opts.nodeLevel).trim() : '';
+    if (!resolvedLevel) {
+      if (!cleanParent) {
+        resolvedLevel = 'subject';
+      } else {
+        const [parentRow] = await db
+          .select({ parentId: subjects.parentId })
+          .from(subjects)
+          .where(and(eq(subjects.id, cleanParent), eq(subjects.ownerUid, ownerUid)))
+          .limit(1);
+        resolvedLevel = parentRow?.parentId ? 'topic' : 'sub_subject';
+      }
+    }
     const [row] = await db
       .insert(subjects)
       .values({
         ownerUid,
         name: name.trim(),
-        parentId: opts?.parentId ? String(opts.parentId) : null,
+        parentId: cleanParent,
+        nodeLevel: resolvedLevel,
+        sortOrder: safeFiniteInt(opts?.sortOrder, 0, 0, 10000),
         curriculum: String(opts?.curriculum || 'IB MYP').trim() || 'IB MYP',
         description: String(opts?.description || '').trim(),
       })
@@ -148,26 +170,131 @@ export async function createSubject(
   }
 }
 
-export async function renameSubject(ownerUid: string, id: string, name: string) {
+export async function updateSubject(
+  ownerUid: string,
+  id: string,
+  patch: {
+    name?: string;
+    parentId?: string | null;
+    curriculum?: string;
+    description?: string;
+    nodeLevel?: string;
+    sortOrder?: number;
+  },
+) {
   try {
+    const updateSet: Record<string, any> = {};
+    if (patch.name !== undefined) {
+      const trimmed = String(patch.name).trim();
+      if (!trimmed) throw new Error('Subject name cannot be empty.');
+      updateSet.name = trimmed;
+    }
+    if (patch.parentId !== undefined) {
+      updateSet.parentId = patch.parentId ? String(patch.parentId).trim() : null;
+    }
+    if (patch.curriculum !== undefined) {
+      updateSet.curriculum = String(patch.curriculum || 'IB MYP').trim() || 'IB MYP';
+    }
+    if (patch.description !== undefined) {
+      updateSet.description = String(patch.description || '').trim();
+    }
+    if (patch.nodeLevel !== undefined) {
+      updateSet.nodeLevel = String(patch.nodeLevel).trim();
+    }
+    if (patch.sortOrder !== undefined) {
+      updateSet.sortOrder = safeFiniteInt(patch.sortOrder, 0, 0, 10000);
+    }
+    if (!Object.keys(updateSet).length) {
+      const [existing] = await db
+        .select()
+        .from(subjects)
+        .where(and(eq(subjects.id, id), eq(subjects.ownerUid, ownerUid)))
+        .limit(1);
+      return existing || null;
+    }
     const [row] = await db
       .update(subjects)
-      .set({ name: name.trim() })
+      .set(updateSet)
       .where(and(eq(subjects.id, id), eq(subjects.ownerUid, ownerUid)))
       .returning();
     return row || null;
-  } catch (error) {
-    throw wrapDbError('rename subject', error);
+  } catch (error: any) {
+    if (error?.message?.includes('cannot be empty')) throw error;
+    throw wrapDbError('update subject', error);
   }
+}
+
+export async function renameSubject(ownerUid: string, id: string, name: string) {
+  return updateSubject(ownerUid, id, { name });
 }
 
 export async function deleteSubject(ownerUid: string, id: string) {
   try {
-    const [row] = await db
+    const ownedSubjects = await db
+      .select({ id: subjects.id, parentId: subjects.parentId })
+      .from(subjects)
+      .where(eq(subjects.ownerUid, ownerUid));
+
+    const target = ownedSubjects.find((s) => s.id === id);
+    if (!target) return null;
+
+    const toRemove = new Set<string>([id]);
+    const queue = [id];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const s of ownedSubjects) {
+        if (s.parentId === cur && !toRemove.has(s.id)) {
+          toRemove.add(s.id);
+          queue.push(s.id);
+        }
+      }
+    }
+    const idsToDelete = Array.from(toRemove);
+
+    await Promise.all([
+      db
+        .update(assessments)
+        .set({ subjectId: null })
+        .where(and(eq(assessments.ownerUid, ownerUid), inArray(assessments.subjectId, idsToDelete))),
+      db
+        .update(assessments)
+        .set({ subSubjectId: null })
+        .where(and(eq(assessments.ownerUid, ownerUid), inArray(assessments.subSubjectId, idsToDelete))),
+      db
+        .update(assessments)
+        .set({ topicId: null })
+        .where(and(eq(assessments.ownerUid, ownerUid), inArray(assessments.topicId, idsToDelete))),
+      db
+        .update(resourceFolders)
+        .set({ subjectId: null })
+        .where(and(eq(resourceFolders.ownerUid, ownerUid), inArray(resourceFolders.subjectId, idsToDelete))),
+      db
+        .update(resourceFolders)
+        .set({ subSubjectId: null })
+        .where(and(eq(resourceFolders.ownerUid, ownerUid), inArray(resourceFolders.subSubjectId, idsToDelete))),
+      db
+        .update(resourceFolders)
+        .set({ topicId: null })
+        .where(and(eq(resourceFolders.ownerUid, ownerUid), inArray(resourceFolders.topicId, idsToDelete))),
+      db
+        .update(academicResources)
+        .set({ subjectId: null })
+        .where(and(eq(academicResources.ownerUid, ownerUid), inArray(academicResources.subjectId, idsToDelete))),
+      db
+        .update(academicResources)
+        .set({ subSubjectId: null })
+        .where(and(eq(academicResources.ownerUid, ownerUid), inArray(academicResources.subSubjectId, idsToDelete))),
+      db
+        .update(academicResources)
+        .set({ topicId: null })
+        .where(and(eq(academicResources.ownerUid, ownerUid), inArray(academicResources.topicId, idsToDelete))),
+    ]);
+
+    const [deleted] = await db
       .delete(subjects)
-      .where(and(eq(subjects.id, id), eq(subjects.ownerUid, ownerUid)))
+      .where(and(eq(subjects.ownerUid, ownerUid), inArray(subjects.id, idsToDelete)))
       .returning();
-    return row || null;
+    return deleted || null;
   } catch (error) {
     throw wrapDbError('delete subject', error);
   }
@@ -466,6 +593,8 @@ export async function saveAssessmentWithQuestions(
     const values: Omit<typeof assessments.$inferInsert, 'code'> = {
       ownerUid,
       subjectId: practiceOnly ? null : resolvedSubjectId,
+      subSubjectId: practiceOnly ? null : input.paper?.sub_subject_id ? String(input.paper.sub_subject_id) : null,
+      topicId: practiceOnly ? null : input.paper?.topic_id ? String(input.paper.topic_id) : null,
       subjectLabel: String(input.paper.subject_label || '').trim(),
       title: String(input.paper.title || '').trim() || 'Untitled Assessment',
       topic: String(input.paper.topic || ''),
@@ -2552,6 +2681,8 @@ export async function createResourceFolder(
     parent_id?: string | null;
     folder_type?: string;
     subject_id?: string | null;
+    sub_subject_id?: string | null;
+    topic_id?: string | null;
     term?: string;
     academic_year?: string;
     category?: string;
@@ -2571,6 +2702,8 @@ export async function createResourceFolder(
         name: name.slice(0, 140),
         folderType: String(input.folder_type || 'topic').slice(0, 40),
         subjectId: input.subject_id ? String(input.subject_id) : null,
+        subSubjectId: input.sub_subject_id ? String(input.sub_subject_id) : null,
+        topicId: input.topic_id ? String(input.topic_id) : null,
         term: String(input.term || '').slice(0, 60),
         academicYear: String(input.academic_year || '').slice(0, 40),
         category: String(input.category || '').slice(0, 80),
@@ -2621,6 +2754,8 @@ export async function upsertAcademicResource(
   input: {
     folder_id?: string | null;
     subject_id?: string | null;
+    sub_subject_id?: string | null;
+    topic_id?: string | null;
     title?: string;
     filename: string;
     relative_path?: string;
@@ -2668,6 +2803,8 @@ export async function upsertAcademicResource(
         ownerUid,
         folderId: isValidUuid(input.folder_id) ? input.folder_id : null,
         subjectId: input.subject_id ? String(input.subject_id) : null,
+        subSubjectId: input.sub_subject_id ? String(input.sub_subject_id) : null,
+        topicId: input.topic_id ? String(input.topic_id) : null,
         title: title.slice(0, 180),
         filename: filename.slice(0, 180),
         relativePath: String(input.relative_path || filename).slice(0, 400),
@@ -2716,6 +2853,44 @@ export async function updateAcademicResourceAnalysis(
   }
 }
 
+export async function updateAcademicResourceMetadata(
+  ownerUid: string,
+  resourceId: string,
+  patch: {
+    subject_id?: string | null;
+    sub_subject_id?: string | null;
+    topic_id?: string | null;
+    folder_id?: string | null;
+    title?: string;
+    term?: string;
+    category?: string;
+  },
+) {
+  try {
+    const updateSet: Record<string, any> = { updatedAt: new Date() };
+    if (patch.subject_id !== undefined) updateSet.subjectId = patch.subject_id ? String(patch.subject_id) : null;
+    if (patch.sub_subject_id !== undefined) {
+      updateSet.subSubjectId = patch.sub_subject_id ? String(patch.sub_subject_id) : null;
+    }
+    if (patch.topic_id !== undefined) updateSet.topicId = patch.topic_id ? String(patch.topic_id) : null;
+    if (patch.folder_id !== undefined) updateSet.folderId = isValidUuid(patch.folder_id) ? patch.folder_id : null;
+    if (patch.title !== undefined && String(patch.title).trim()) {
+      updateSet.title = String(patch.title).trim().slice(0, 180);
+    }
+    if (patch.term !== undefined) updateSet.term = String(patch.term || '').slice(0, 60);
+    if (patch.category !== undefined) updateSet.category = String(patch.category || '').slice(0, 80);
+
+    const [updated] = await db
+      .update(academicResources)
+      .set(updateSet)
+      .where(and(eq(academicResources.id, resourceId), eq(academicResources.ownerUid, ownerUid)))
+      .returning();
+    return updated || null;
+  } catch (error) {
+    throw wrapDbError('update academic resource metadata', error);
+  }
+}
+
 export async function deleteAcademicResource(ownerUid: string, resourceId: string) {
   try {
     const [deleted] = await db
@@ -2731,7 +2906,14 @@ export async function deleteAcademicResource(ownerUid: string, resourceId: strin
 export async function ensureNestedFolderPath(
   ownerUid: string,
   segments: string[],
-  meta: { subject_id?: string | null; term?: string; academic_year?: string; category?: string },
+  meta: {
+    subject_id?: string | null;
+    sub_subject_id?: string | null;
+    topic_id?: string | null;
+    term?: string;
+    academic_year?: string;
+    category?: string;
+  },
 ): Promise<string | null> {
   if (!segments.length) return null;
   const existing = await db
@@ -2755,6 +2937,8 @@ export async function ensureNestedFolderPath(
       parent_id: parentId,
       folder_type: i === 0 ? 'subject' : i === 1 ? 'sub_subject' : 'topic',
       subject_id: meta.subject_id || null,
+      sub_subject_id: meta.sub_subject_id || null,
+      topic_id: meta.topic_id || null,
       term: meta.term || '',
       academic_year: meta.academic_year || '',
       category: meta.category || '',

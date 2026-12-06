@@ -1,9 +1,10 @@
-export type TrendDateRange = '30d' | '3m' | 'semester' | 'all';
+export type TrendDateRange = '30d' | '3m' | 'semester' | 'custom' | 'all';
 
 export const TREND_DATE_RANGE_OPTIONS: Array<{ id: TrendDateRange; label: string }> = [
   { id: '30d', label: 'Last 30 days' },
   { id: '3m', label: 'Last 3 months' },
   { id: 'semester', label: 'This Semester' },
+  { id: 'custom', label: 'Custom Range' },
   { id: 'all', label: 'All time' },
 ];
 
@@ -133,7 +134,7 @@ export function writeSubjectColorMap(
 }
 
 export function getDateRangeCutoffMs(range: TrendDateRange, nowMs: number = Date.now()): number | null {
-  if (range === 'all') return null;
+  if (range === 'all' || range === 'custom') return null;
   if (range === '30d') return nowMs - 30 * 24 * 60 * 60 * 1000;
   if (range === '3m') return nowMs - 92 * 24 * 60 * 60 * 1000;
   // This Semester: Jan 1 – Jun 30 (Spring) or Aug 1 – Dec 31 (Fall)
@@ -202,6 +203,8 @@ export function buildSubjectTrendsModel(
     | {
         maxPoints?: number;
         dateRange?: TrendDateRange;
+        customStart?: string;
+        customEnd?: string;
         nowMs?: number;
         colorMap?: Record<string, string>;
       } = 30,
@@ -212,6 +215,8 @@ export function buildSubjectTrendsModel(
       : optionsOrMax || {};
   const maxPoints = opts.maxPoints ?? 30;
   const dateRange = opts.dateRange ?? 'all';
+  const customStart = String(opts.customStart || '').trim();
+  const customEnd = String(opts.customEnd || '').trim();
   const nowMs = opts.nowMs ?? Date.now();
   const colorMap = opts.colorMap || {};
 
@@ -255,12 +260,31 @@ export function buildSubjectTrendsModel(
     };
   }
 
-  const cutoffMs = getDateRangeCutoffMs(dateRange, nowMs);
-  const filtered = (
-    cutoffMs === null
-      ? allNormalized
-      : allNormalized.filter((r) => !r.hasRealDate || r.ts >= cutoffMs)
-  ).slice(-maxPoints);
+  let filteredRows = allNormalized;
+  if (dateRange === 'custom') {
+    const startParsed = customStart ? Date.parse(`${customStart}T00:00:00.000Z`) : Number.NaN;
+    const endParsed = customEnd ? Date.parse(`${customEnd}T23:59:59.999Z`) : Number.NaN;
+    let minTs = Number.isFinite(startParsed) ? startParsed : null;
+    let maxTs = Number.isFinite(endParsed) ? endParsed : null;
+    if (minTs !== null && maxTs !== null && minTs > maxTs) {
+      const swapStart = Date.parse(`${customEnd}T00:00:00.000Z`);
+      const swapEnd = Date.parse(`${customStart}T23:59:59.999Z`);
+      minTs = Number.isFinite(swapStart) ? swapStart : maxTs;
+      maxTs = Number.isFinite(swapEnd) ? swapEnd : minTs;
+    }
+    filteredRows = allNormalized.filter((r) => {
+      if (!r.hasRealDate) return true;
+      if (minTs !== null && r.ts < minTs) return false;
+      if (maxTs !== null && r.ts > maxTs) return false;
+      return true;
+    });
+  } else {
+    const cutoffMs = getDateRangeCutoffMs(dateRange, nowMs);
+    if (cutoffMs !== null) {
+      filteredRows = allNormalized.filter((r) => !r.hasRealDate || r.ts >= cutoffMs);
+    }
+  }
+  const filtered = filteredRows.slice(-maxPoints);
 
   if (filtered.length === 0) {
     return {

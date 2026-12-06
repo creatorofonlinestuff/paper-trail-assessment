@@ -368,7 +368,9 @@ export function Builder({
             quitPassword: form.seb_quit_password || '',
             isUntimed: Boolean(form.is_untimed || Number(form.duration_minutes) === 0),
             allowResume: Boolean(form.resume_allowed),
+            allowStandardBrowser: Boolean(form.seb_allow_browser),
             lockdownUrl: form.lockdown_url || '',
+            origin: typeof window !== 'undefined' ? window.location.origin : '',
           }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -414,6 +416,7 @@ export function Builder({
     form.is_untimed,
     form.duration_minutes,
     form.resume_allowed,
+    form.seb_allow_browser,
     form.lockdown_url,
     effectiveSebCode,
     subjects,
@@ -1111,12 +1114,14 @@ export function Builder({
 
   const downloadHardenedSebConfig = async () => {
     if (!practiceOnly && accessCode && !workspace.isDemo) {
-      const launchPath = workspace.createSebLaunchUrl
+      const basePath = workspace.createSebLaunchUrl
         ? await workspace.createSebLaunchUrl(accessCode)
         : `/api/seb/config/${encodeURIComponent(accessCode)}`;
+      const sep = basePath.includes('?') ? '&' : '?';
+      const launchPath = `${basePath}${sep}origin=${encodeURIComponent(window.location.origin)}`;
       const a = document.createElement('a');
       a.href = launchPath;
-      a.download = `${(accessCode || form.title || 'Papertrail').replace(/[^A-Za-z0-9_-]+/g, '_')}.seb`;
+      a.download = `Papertrail_${(accessCode || form.title || 'Assessment').replace(/[^A-Za-z0-9_-]+/g, '_')}.seb`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -4803,7 +4808,12 @@ export function Builder({
                         />
                       </Field>
                       <Toggle
-                        label="Strictly require SHA-256 BEK or ConfigKeyHash match (recommended when using generated/inspected .seb)"
+                        label="Allow Standard Browser (Testing Mode) — bypass SEB lock so teachers & demos never get locked out"
+                        checked={Boolean(form.seb_allow_browser)}
+                        onChange={(value) => setForm({ ...form, seb_allow_browser: value })}
+                      />
+                      <Toggle
+                        label="Strictly require SHA-256 BEK or ConfigKeyHash match (recommended only with a matching .seb file)"
                         checked={Boolean(form.seb_require_hash)}
                         onChange={(value) => setForm({ ...form, seb_require_hash: value })}
                       />

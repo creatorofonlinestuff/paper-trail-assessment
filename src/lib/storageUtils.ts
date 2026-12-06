@@ -92,39 +92,48 @@ export const DISPLAY_DEFAULTS: DisplayPrefs = {
   lineSpacing: 'comfortable',
   contrast: 'standard',
   typeface: 'sans',
-  palette: 'roseberry-mint',
+  palette: 'espresso-gold',
   readingRuler: false,
   ttsRate: 0.95,
 };
 
 const LEGACY_PALETTE_MAP: Record<string, string> = {
-  'sea-glass': 'roseberry-mint',
-  sunrise: 'linen-navy',
-  lilac: 'iris-obsidian',
-  night: 'iris-obsidian',
+  'roseberry-mint': 'espresso-gold',
+  'sea-glass': 'coastal-copper-mix',
+  'citron-mint': 'verdant-mulberry-mix',
+  'linen-navy': 'nordic-sage-mix',
+  'slate-amber': 'terracotta-harbor-light',
+  'terracotta-sage': 'terracotta-harbor-light',
+  'cobalt-chalk': 'nordic-sage-mix',
+  'oxford-ink': 'atelier-slate-mix',
+  'botanical-archive': 'verdant-mulberry-mix',
+  'burgundy-library': 'atelier-slate-mix',
+  'iris-obsidian': 'prussian-jade-dark',
+  'nordic-midnight': 'prussian-jade-dark',
+  sunrise: 'terracotta-harbor-light',
+  lilac: 'velvet-moss-dark',
+  night: 'espresso-gold',
 };
 
 const VALID_PALETTES = new Set([
-  'roseberry-mint',
-  'citron-mint',
-  'linen-navy',
-  'iris-obsidian',
-  'slate-amber',
-  'terracotta-sage',
-  'cobalt-chalk',
-  'emerald-charcoal',
   'espresso-gold',
-  'nordic-midnight',
-  'oxford-ink',
-  'botanical-archive',
-  'burgundy-library',
+  'velvet-moss-dark',
+  'petrol-copper-dark',
+  'prussian-jade-dark',
+  'botanical-plum-dark',
+  'atelier-slate-mix',
+  'coastal-copper-mix',
+  'nordic-sage-mix',
+  'verdant-mulberry-mix',
+  'terracotta-harbor-light',
   'graphite-studio',
+  'emerald-charcoal',
 ]);
 
 export function normalizePalette(value?: string): string {
-  if (!value) return 'roseberry-mint';
+  if (!value) return 'espresso-gold';
   if (VALID_PALETTES.has(value)) return value;
-  return LEGACY_PALETTE_MAP[value] || 'roseberry-mint';
+  return LEGACY_PALETTE_MAP[value] || 'espresso-gold';
 }
 
 export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs) {

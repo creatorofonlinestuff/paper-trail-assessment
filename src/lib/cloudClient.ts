@@ -10,6 +10,7 @@ import {
   sanitizeQuestionForStudent,
 } from './paperUtils';
 import { isMissingSchemaError, mutateWithColumnFallback } from './supabaseResilience';
+import { isRunningInSeb } from './sebUtils';
 import { localChatKey, readLocalJson, writeLocalJson } from './storageUtils';
 import { collectSubjectDescendantIds } from './subjectHierarchy';
 
@@ -111,12 +112,14 @@ export interface IntegrityAuditResult {
 }
 
 async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, string>> {
+  const sebHeaders: Record<string, string> = isRunningInSeb() ? { 'X-SEB-Client': '1' } : {};
   if (mode === 'credentials' || mode === 'guest' || (!auth.currentUser && activeInMemorySession?.token)) {
     const token = activeInMemorySession?.token;
     if (!token) throw new Error('Your session expired. Please sign in again.');
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
+      ...sebHeaders,
     };
   }
   const current = auth.currentUser;
@@ -125,6 +128,7 @@ async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, strin
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
+    ...sebHeaders,
   };
 }
 
@@ -218,6 +222,7 @@ async function cloudFetch<T = any>(path: string, init: RequestInit = {}, mode?: 
     err.detail = data?.detail;
     err.errorKind = data?.errorKind;
     err.sebConfigUrl = data?.sebConfigUrl;
+    err.sebDebug = data?.sebDebug;
     throw err;
   }
   return data;

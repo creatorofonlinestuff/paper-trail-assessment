@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CartesianGrid,
   Line,
@@ -9,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Calendar, Eye, Minus, Palette, RotateCcw, TrendingDown, TrendingUp } from 'lucide-react';
+import { Calendar, Check, Eye, Minus, Palette, RotateCcw, TrendingDown, TrendingUp, X } from 'lucide-react';
 import {
   RawStudentAttempt,
   SAMPLE_TEA_TREND_ATTEMPTS,
@@ -17,6 +18,7 @@ import {
   TREND_SERIES_COLORS,
   TrendDateRange,
   buildSubjectTrendsModel,
+  isValidHexColor,
   readSubjectColorMap,
   writeSubjectColorMap,
 } from '../lib/subjectTrends';
@@ -26,30 +28,33 @@ interface SubjectTrendsWidgetProps {
   studentId?: string;
 }
 
+const MODAL_COLOR_SWATCHES = [
+  '#E5A93C', // Warm Gold
+  '#60C3B4', // Seafoam Teal
+  '#AD5C91', // Plum Orchid
+  '#419433', // Botanical Green
+  '#BB7135', // Burnished Copper
+  '#68A3C0', // Harbor Blue
+  '#EC9393', // Soft Coral
+  '#0C767D', // Deep Petrol
+  '#C464C2', // Velvet Orchid
+  '#DEE87D', // Citron Silk
+];
+
 export function SubjectTrendsWidget({ attempts, studentId = 'local' }: SubjectTrendsWidgetProps) {
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
   const [dateRange, setDateRange] = useState<TrendDateRange>('all');
+  const [customStart, setCustomStart] = useState<string>('2026-09-01');
+  const [customEnd, setCustomEnd] = useState<string>('2026-12-06');
   const [previewSample, setPreviewSample] = useState(false);
-  const [colorConfigOpen, setColorConfigOpen] = useState(false);
+  const [colorModalOpen, setColorModalOpen] = useState(false);
   const [colorMap, setColorMap] = useState<Record<string, string>>(() => readSubjectColorMap(studentId));
+  const [draftColors, setDraftColors] = useState<Record<string, string>>({});
+  const [draftHexInputs, setDraftHexInputs] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setColorMap(readSubjectColorMap(studentId));
   }, [studentId]);
-
-  const updateSubjectColor = (subject: string, hex: string) => {
-    const normalized = hex.toUpperCase();
-    setColorMap((prev) => {
-      const next = { ...prev, [subject]: normalized };
-      writeSubjectColorMap(studentId, next);
-      return next;
-    });
-  };
-
-  const resetSubjectColors = () => {
-    setColorMap({});
-    writeSubjectColorMap(studentId, {});
-  };
 
   const realAllModel = useMemo(
     () => buildSubjectTrendsModel(attempts, { dateRange: 'all', colorMap }),
@@ -62,12 +67,73 @@ export function SubjectTrendsWidget({ attempts, studentId = 'local' }: SubjectTr
     () =>
       buildSubjectTrendsModel(activeSource, {
         dateRange,
+        customStart: dateRange === 'custom' ? customStart : undefined,
+        customEnd: dateRange === 'custom' ? customEnd : undefined,
         colorMap,
         // Anchor sample preview to Dec 6, 2026 so date ranges always show meaningful slices
         nowMs: showingSample ? Date.UTC(2026, 11, 6, 12, 0, 0) : Date.now(),
       }),
-    [activeSource, dateRange, colorMap, showingSample],
+    [activeSource, dateRange, customStart, customEnd, colorMap, showingSample],
   );
+
+  const openColorModal = () => {
+    const initialDraft: Record<string, string> = {};
+    const initialInputs: Record<string, string> = {};
+    model.allSubjects.forEach((subject, idx) => {
+      const hex = (colorMap[subject] || TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length]).toUpperCase();
+      initialDraft[subject] = hex;
+      initialInputs[subject] = hex;
+    });
+    setDraftColors(initialDraft);
+    setDraftHexInputs(initialInputs);
+    setColorModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (!colorModalOpen) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setColorModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [colorModalOpen]);
+
+  const setDraftSubjectHex = (subject: string, rawValue: string) => {
+    const upper = rawValue.trim().toUpperCase();
+    const withHash = upper && !upper.startsWith('#') ? `#${upper}` : upper;
+    setDraftHexInputs((prev) => ({ ...prev, [subject]: withHash }));
+    if (isValidHexColor(withHash)) {
+      setDraftColors((prev) => ({ ...prev, [subject]: withHash }));
+    }
+  };
+
+  const resetDraftColors = () => {
+    const defaults: Record<string, string> = {};
+    model.allSubjects.forEach((subject, idx) => {
+      defaults[subject] = TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length].toUpperCase();
+    });
+    setDraftColors(defaults);
+    setDraftHexInputs(defaults);
+  };
+
+  const saveColorTheme = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const next: Record<string, string> = { ...colorMap };
+    model.allSubjects.forEach((subject, idx) => {
+      const defaultHex = TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length].toUpperCase();
+      const chosen = (draftColors[subject] || defaultHex).toUpperCase();
+      if (isValidHexColor(chosen)) {
+        if (chosen === defaultHex) {
+          delete next[subject];
+        } else {
+          next[subject] = chosen;
+        }
+      }
+    });
+    setColorMap(next);
+    writeSubjectColorMap(studentId, next);
+    setColorModalOpen(false);
+  };
 
   useEffect(() => {
     if (selectedSubject !== 'all' && !model.subjects.some((s) => s.subject === selectedSubject)) {
@@ -94,8 +160,24 @@ export function SubjectTrendsWidget({ attempts, studentId = 'local' }: SubjectTr
       : { avg: model.overallAveragePct, delta: model.overallDeltaPct, count: model.totalGraded };
   }, [model, selectedSubject]);
 
-  const rangeLabel =
-    TREND_DATE_RANGE_OPTIONS.find((opt) => opt.id === dateRange)?.label || 'All time';
+  const rangeLabel = useMemo(() => {
+    if (dateRange === 'custom') {
+      if (customStart && customEnd) return `${customStart} → ${customEnd}`;
+      if (customStart) return `From ${customStart}`;
+      if (customEnd) return `Until ${customEnd}`;
+      return 'Custom Range';
+    }
+    return TREND_DATE_RANGE_OPTIONS.find((opt) => opt.id === dateRange)?.label || 'All time';
+  }, [dateRange, customStart, customEnd]);
+
+  const hasInvalidDraftHex = useMemo(
+    () =>
+      model.allSubjects.some((subject) => {
+        const val = draftHexInputs[subject];
+        return val !== undefined && !isValidHexColor(val);
+      }),
+    [draftHexInputs, model.allSubjects],
+  );
 
   return (
     <section className="section-card trends-widget" aria-label="TEA Subject Performance Trends">
@@ -138,11 +220,35 @@ export function SubjectTrendsWidget({ attempts, studentId = 'local' }: SubjectTr
                 </select>
               </label>
 
+              {dateRange === 'custom' && (
+                <div className="trends-custom-range" aria-label="Custom date range inputs">
+                  <label className="trends-date-field">
+                    <span>From</span>
+                    <input
+                      type="date"
+                      value={customStart}
+                      onChange={(e) => setCustomStart(e.target.value)}
+                      aria-label="Custom range start date"
+                    />
+                  </label>
+                  <label className="trends-date-field">
+                    <span>To</span>
+                    <input
+                      type="date"
+                      value={customEnd}
+                      onChange={(e) => setCustomEnd(e.target.value)}
+                      aria-label="Custom range end date"
+                    />
+                  </label>
+                </div>
+              )}
+
               <button
                 type="button"
-                className={`button secondary small trends-color-toggle ${colorConfigOpen ? 'active' : ''}`}
-                aria-expanded={colorConfigOpen}
-                onClick={() => setColorConfigOpen((prev) => !prev)}
+                className={`button secondary small trends-color-toggle ${colorModalOpen ? 'active' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={colorModalOpen}
+                onClick={openColorModal}
               >
                 <Palette size={13} /> Subject colors
               </button>
@@ -165,56 +271,141 @@ export function SubjectTrendsWidget({ attempts, studentId = 'local' }: SubjectTr
         </div>
       </div>
 
-      {colorConfigOpen && model.allSubjects.length > 0 && (
-        <div className="trends-color-panel" role="region" aria-label="Customize TEA subject colors">
-          <div className="trends-color-panel-head">
-            <strong>Customize subject line colors</strong>
-            <button
-              type="button"
-              className="button quiet small"
-              onClick={resetSubjectColors}
-              disabled={Object.keys(colorMap).length === 0}
-            >
-              <RotateCcw size={12} /> Reset defaults
-            </button>
-          </div>
-          <div className="trends-color-grid">
-            {model.allSubjects.map((subject, idx) => {
-              const activeHex =
-                colorMap[subject] || TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length];
-              return (
-                <div key={subject} className="trends-color-row">
-                  <div className="trends-color-subject">
-                    <span className="trends-dot" style={{ backgroundColor: activeHex }} aria-hidden="true" />
-                    <span>{subject}</span>
-                  </div>
-                  <div className="trends-swatch-list">
-                    {TREND_SERIES_COLORS.slice(0, 6).map((swatch) => (
-                      <button
-                        key={swatch}
-                        type="button"
-                        className={`trends-swatch-btn ${activeHex.toUpperCase() === swatch.toUpperCase() ? 'selected' : ''}`}
-                        style={{ backgroundColor: swatch }}
-                        title={`Set ${subject} to ${swatch}`}
-                        aria-label={`Set ${subject} color to ${swatch}`}
-                        onClick={() => updateSubjectColor(subject, swatch)}
+      {colorModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="modal-backdrop"
+            style={{ position: 'fixed', inset: 0, zIndex: 1200 }}
+            role="presentation"
+            onClick={() => setColorModalOpen(false)}
+          >
+          <form
+            className="modal-dialog trends-color-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Configure TEA subject colors"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveColorTheme}
+          >
+            <div className="modal-head">
+              <div>
+                <div className="eyebrow" style={{ marginBottom: 4 }}>CHART APPEARANCE</div>
+                <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Palette size={17} /> Subject color theme
+                </h2>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+                  Assign custom hex colors to each TEA subject line. Saved automatically for your profile.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close subject color configuration modal"
+                onClick={() => setColorModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="trends-color-modal-list">
+              {model.allSubjects.map((subject, idx) => {
+                const defaultHex = TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length].toUpperCase();
+                const activeHex = draftColors[subject] || defaultHex;
+                const rawInput = draftHexInputs[subject] ?? activeHex;
+                const valid = isValidHexColor(rawInput);
+                return (
+                  <div key={subject} className="trends-color-modal-row">
+                    <div className="trends-color-modal-meta">
+                      <span
+                        className="trends-color-preview-chip"
+                        style={{ backgroundColor: activeHex }}
+                        aria-hidden="true"
                       />
-                    ))}
-                    <label className="trends-color-picker-wrap" title={`Pick custom color for ${subject}`}>
-                      <input
-                        type="color"
-                        value={activeHex}
-                        aria-label={`Custom hex color for ${subject}`}
-                        onChange={(e) => updateSubjectColor(subject, e.target.value)}
-                      />
-                    </label>
+                      <div>
+                        <strong className="trends-color-modal-subject">{subject}</strong>
+                        <span className="muted" style={{ fontSize: 11.5, display: 'block' }}>
+                          Default {defaultHex}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="trends-color-modal-controls">
+                      <div className="trends-swatch-list" role="group" aria-label={`Preset colors for ${subject}`}>
+                        {MODAL_COLOR_SWATCHES.map((swatch) => (
+                          <button
+                            key={swatch}
+                            type="button"
+                            className={`trends-swatch-btn ${activeHex.toUpperCase() === swatch.toUpperCase() ? 'selected' : ''}`}
+                            style={{ backgroundColor: swatch }}
+                            title={`Set ${subject} to ${swatch}`}
+                            aria-label={`Set ${subject} color to ${swatch}`}
+                            onClick={() => setDraftSubjectHex(subject, swatch)}
+                          />
+                        ))}
+                      </div>
+
+                      <div className="trends-hex-input-group">
+                        <label className="trends-color-picker-wrap" title={`Pick custom color for ${subject}`}>
+                          <input
+                            type="color"
+                            value={activeHex}
+                            aria-label={`Color picker for ${subject}`}
+                            onChange={(e) => setDraftSubjectHex(subject, e.target.value)}
+                          />
+                        </label>
+                        <input
+                          type="text"
+                          className={`trends-hex-text-input ${valid ? '' : 'invalid'}`}
+                          value={rawInput}
+                          maxLength={7}
+                          spellCheck={false}
+                          aria-label={`Hex color code for ${subject}`}
+                          placeholder="#E5A93C"
+                          onChange={(e) => setDraftSubjectHex(subject, e.target.value)}
+                        />
+                      </div>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                );
+              })}
+            </div>
+
+            {hasInvalidDraftHex && (
+              <p className="trends-hex-error" role="alert">
+                Enter valid 6-digit hex codes like <code>#E5A93C</code> or <code>#60C3B4</code>.
+              </p>
+            )}
+
+            <div className="modal-actions trends-color-modal-actions">
+              <button
+                type="button"
+                className="button quiet small"
+                onClick={resetDraftColors}
+              >
+                <RotateCcw size={13} /> Reset defaults
+              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => setColorModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="button primary"
+                  disabled={hasInvalidDraftHex}
+                >
+                  <Check size={14} /> Save colors
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>,
+          document.body,
+        )}
 
       {model.isEmpty ? (
         <div className="trends-empty-state">

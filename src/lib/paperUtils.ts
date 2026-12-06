@@ -69,20 +69,18 @@ export function isGradableQuestion(
 }
 
 export type PaletteId =
-  | 'roseberry-mint'
-  | 'citron-mint'
-  | 'linen-navy'
-  | 'iris-obsidian'
-  | 'slate-amber'
-  | 'terracotta-sage'
-  | 'cobalt-chalk'
-  | 'emerald-charcoal'
   | 'espresso-gold'
-  | 'nordic-midnight'
-  | 'oxford-ink'
-  | 'botanical-archive'
-  | 'burgundy-library'
-  | 'graphite-studio';
+  | 'velvet-moss-dark'
+  | 'petrol-copper-dark'
+  | 'prussian-jade-dark'
+  | 'botanical-plum-dark'
+  | 'atelier-slate-mix'
+  | 'coastal-copper-mix'
+  | 'nordic-sage-mix'
+  | 'verdant-mulberry-mix'
+  | 'terracotta-harbor-light'
+  | 'graphite-studio'
+  | 'emerald-charcoal';
 
 export interface PaletteOption {
   id: PaletteId;
@@ -93,88 +91,76 @@ export interface PaletteOption {
 
 export const USER_PALETTES: PaletteOption[] = [
   {
-    id: 'roseberry-mint',
-    name: 'Roseberry Mint',
-    subtitle: 'Mint · Berry · Blush · Espresso',
-    swatches: ['#76C6A7', '#22020E', '#BE0A4F', '#FDDDE9'],
+    id: 'espresso-gold',
+    name: 'Espresso & Gold (Dark)',
+    subtitle: 'Roasted Espresso · Cocoa · Warm Gold · Parchment',
+    swatches: ['#14100E', '#261D19', '#E5A93C', '#FAF3E8'],
   },
   {
-    id: 'citron-mint',
-    name: 'Citron Mint',
-    subtitle: 'Olive · Ochre · Glacier · Emerald',
-    swatches: ['#96A749', '#CF9826', '#7CEFCA', '#1AD99B'],
+    id: 'velvet-moss-dark',
+    name: 'Velvet Moss & Citron (Dark)',
+    subtitle: 'Pine Slate · Deep Plum · Citron Silk',
+    swatches: ['#313E28', '#3D4051', '#81229B', '#DEE87D'],
   },
   {
-    id: 'linen-navy',
-    name: 'Linen & Navy',
-    subtitle: 'Linen · Lime · Olive · Deep Navy',
-    swatches: ['#DEC9B5', '#C2F292', '#B5B569', '#101A47'],
+    id: 'petrol-copper-dark',
+    name: 'Petrol & Copper (Dark)',
+    subtitle: 'Deep Petrol · Burnished Copper · Harbor · Coral',
+    swatches: ['#0C767D', '#BB7135', '#68A3C0', '#EC9393'],
   },
   {
-    id: 'slate-amber',
-    name: 'Slate & Amber',
-    subtitle: 'Paper Slate · Ink · Copper Amber',
-    swatches: ['#F8FAFC', '#0F172A', '#B45309', '#FEF3C7'],
+    id: 'prussian-jade-dark',
+    name: 'Prussian & Jade (Dark)',
+    subtitle: 'Prussian Slate · Seafoam Jade · Sage · Orchid',
+    swatches: ['#2F4565', '#A8EBD7', '#78A183', '#C464C2'],
   },
   {
-    id: 'terracotta-sage',
-    name: 'Terracotta & Sage',
-    subtitle: 'Studio Cream · Forest · Burnt Clay',
-    swatches: ['#FAF6F2', '#1E352F', '#B8442A', '#E6F0EC'],
+    id: 'botanical-plum-dark',
+    name: 'Botanical & Mulberry (Dark)',
+    subtitle: 'Smoked Pine · Seafoam · Mulberry · Chartreuse',
+    swatches: ['#419433', '#60C3B4', '#AD5C91', '#C2FD55'],
   },
   {
-    id: 'cobalt-chalk',
-    name: 'Cobalt & Chalk',
-    subtitle: 'Crisp Chalk · Midnight · Swiss Blue',
-    swatches: ['#F7F9FC', '#0F172A', '#1D4ED8', '#DBEAFE'],
+    id: 'atelier-slate-mix',
+    name: 'Atelier Slate & Plum (Mixed)',
+    subtitle: 'Charcoal Sidebar · Alabaster Canvas · Royal Plum',
+    swatches: ['#3D4051', '#313E28', '#81229B', '#DEE87D'],
   },
   {
-    id: 'iris-obsidian',
-    name: 'Iris Obsidian (Dark)',
-    subtitle: 'Iris · Lavender · Obsidian · Clay',
-    swatches: ['#7664EE', '#DFDAFB', '#0A0529', '#7F392E'],
+    id: 'coastal-copper-mix',
+    name: 'Coastal Copper & Teal (Mixed)',
+    subtitle: 'Petrol Sidebar · Warm Sandstone · Copper Accent',
+    swatches: ['#0C767D', '#68A3C0', '#BB7135', '#EC9393'],
+  },
+  {
+    id: 'nordic-sage-mix',
+    name: 'Nordic Sage & Orchid (Mixed)',
+    subtitle: 'Prussian Sidebar · Mist Parchment · Sage',
+    swatches: ['#2F4565', '#78A183', '#A8EBD7', '#C464C2'],
+  },
+  {
+    id: 'verdant-mulberry-mix',
+    name: 'Verdant & Mulberry (Mixed)',
+    subtitle: 'Forest Sidebar · Gallery Stone · Mulberry',
+    swatches: ['#419433', '#AD5C91', '#60C3B4', '#C2FD55'],
+  },
+  {
+    id: 'terracotta-harbor-light',
+    name: 'Travertine & Copper (Bright)',
+    subtitle: 'Warm Travertine · Burnished Copper · Harbor Blue',
+    swatches: ['#FAF6F0', '#BB7135', '#68A3C0', '#0C767D'],
+  },
+  {
+    id: 'graphite-studio',
+    name: 'Graphite & Champagne (Dark)',
+    subtitle: 'Matte Graphite · Ash · Champagne Sand',
+    swatches: ['#121316', '#1C1E24', '#D6B272', '#ECE9E2'],
   },
   {
     id: 'emerald-charcoal',
     name: 'Emerald Charcoal (Dark)',
     subtitle: 'Charcoal Moss · Pine · Mint Emerald',
     swatches: ['#0B1311', '#111D1A', '#22C58B', '#D1FAE5'],
-  },
-  {
-    id: 'espresso-gold',
-    name: 'Espresso & Gold (Dark)',
-    subtitle: 'Deep Espresso · Cocoa · Warm Gold',
-    swatches: ['#14100E', '#261D19', '#E5A93C', '#FAF3E8'],
-  },
-  {
-    id: 'nordic-midnight',
-    name: 'Nordic Midnight (Dark)',
-    subtitle: 'Midnight Navy · Steel · Glacier Blue',
-    swatches: ['#0D131F', '#141D2E', '#38BDF8', '#E0F2FE'],
-  },
-  {
-    id: 'oxford-ink',
-    name: 'Oxford Ink',
-    subtitle: 'Warm Vellum · Oxford Blue · Brass',
-    swatches: ['#F9F8F4', '#162447', '#9A6B26', '#ECE8DC'],
-  },
-  {
-    id: 'botanical-archive',
-    name: 'Botanical Archive',
-    subtitle: 'Herbarium Paper · Cypress · Moss',
-    swatches: ['#F6F8F5', '#1B3A2F', '#3F7D58', '#E2ECE5'],
-  },
-  {
-    id: 'burgundy-library',
-    name: 'Burgundy Library',
-    subtitle: 'Ivory Folio · Claret · Antique Walnut',
-    swatches: ['#FBF7F5', '#2E1A1E', '#7C1D35', '#F0E4E1'],
-  },
-  {
-    id: 'graphite-studio',
-    name: 'Graphite Studio (Dark)',
-    subtitle: 'Matte Graphite · Ash · Soft Sand',
-    swatches: ['#121316', '#1C1E24', '#D6B272', '#ECE9E2'],
   },
 ];
 

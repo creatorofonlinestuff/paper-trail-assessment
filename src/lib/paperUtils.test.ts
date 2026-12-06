@@ -450,15 +450,15 @@ test('computeAttemptLifecycleState & computeExtendedDeadline handle joined, in_p
   );
 });
 
-test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 14 user palettes', () => {
+test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 12 curated luxury palettes', () => {
   const cleaned = cleanSingleQuestionFeedback('Feed Up: This assessment asks you to analyze trade. Feed Forward: Add concrete data.');
   assert.equal(cleaned.includes('assessment asks'), false);
   assert.equal(cleaned.includes('this question asks'), true);
   assert.equal(cleaned.includes('Feed Up:'), false);
-  assert.equal(USER_PALETTES.length, 14);
-  assert.ok(USER_PALETTES.some((p) => p.id === 'nordic-midnight'));
-  assert.ok(USER_PALETTES.some((p) => p.id === 'slate-amber'));
-  assert.ok(USER_PALETTES.some((p) => p.id === 'oxford-ink'));
+  assert.equal(USER_PALETTES.length, 12);
+  assert.ok(USER_PALETTES.some((p) => p.id === 'espresso-gold'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'velvet-moss-dark'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'coastal-copper-mix'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'graphite-studio'));
 });
 

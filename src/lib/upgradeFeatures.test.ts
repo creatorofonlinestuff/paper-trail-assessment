@@ -395,3 +395,103 @@ test('buildSubjectTrendsModel filters by date range (30d, 3m, semester, all) and
   const loaded = readSubjectColorMap('stu-color-1', mockStorage);
   assert.deepEqual(loaded, { Mathematics: '#4338CA' });
 });
+
+import { isSebHandshakeValid, reconstructCloudRunHttpsUrl } from '../middleware/seb';
+import { computeSebRequestHash } from './sebHash';
+import { normalizePalette } from './storageUtils';
+import { USER_PALETTES } from './paperUtils';
+
+test('buildSubjectTrendsModel supports Custom Range inclusive filtering and inverted date swap', () => {
+  const oct = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, {
+    dateRange: 'custom',
+    customStart: '2026-10-01',
+    customEnd: '2026-10-31',
+  });
+  assert.equal(oct.totalGraded, 2);
+
+  const swapped = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, {
+    dateRange: 'custom',
+    customStart: '2026-10-31',
+    customEnd: '2026-10-01',
+  });
+  assert.equal(swapped.totalGraded, 2);
+
+  const emptyRange = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, {
+    dateRange: 'custom',
+    customStart: '2025-01-01',
+    customEnd: '2025-02-01',
+  });
+  assert.equal(emptyRange.isEmptyAfterFilter, true);
+  assert.equal(emptyRange.totalGraded, 0);
+});
+
+test('isSebHandshakeValid reconstructs Cloud Run HTTPS URL, supports teacher bypass, UA fallback, and clear debug reasons', () => {
+  const makeReq = (headers: Record<string, string>, host = 'papertrail.run.app', originalUrl = '/api/cloud/attempts/start') =>
+    ({
+      protocol: 'http', // Simulate Cloud Run proxy stripping TLS internally
+      originalUrl,
+      url: originalUrl,
+      headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])),
+      get: (name: string) => (name.toLowerCase() === 'host' ? host : headers[name] || ''),
+      header: (name: string) => {
+        const hit = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+        return hit ? headers[hit] : '';
+      },
+    }) as any;
+
+  const bek = 'a'.repeat(64);
+  const httpsUrl = 'https://papertrail.run.app/api/cloud/attempts/start';
+  assert.equal(reconstructCloudRunHttpsUrl(makeReq({})), httpsUrl);
+
+  // 1. Valid SHA-256 hash matches Cloud Run HTTPS URL even when req.protocol is http
+  const validHash = computeSebRequestHash(httpsUrl, bek);
+  const okRes = isSebHandshakeValid(
+    makeReq({ 'X-SafeExamBrowser-RequestHash': validHash }),
+    { browserExamKey: bek, requireHash: true },
+  );
+  assert.equal(okRes.valid, true);
+
+  // 2. Teacher bypass toggle ("Allow Standard Browser (Testing Mode)") allows standard Chrome
+  const bypassRes = isSebHandshakeValid(
+    makeReq({ 'User-Agent': 'Mozilla/5.0 Chrome/120' }),
+    { browserExamKey: bek, requireHash: true, allowStandardBrowser: true },
+  );
+  assert.equal(bypassRes.valid, true);
+  assert.equal(bypassRes.mode, 'testing_bypass');
+
+  // 3. When requireHash is false, SEB User-Agent / X-SEB-Client fallback works even if a key is saved
+  const fallbackRes = isSebHandshakeValid(
+    makeReq({ 'X-SEB-Client': '1' }),
+    { browserExamKey: bek, requireHash: false },
+  );
+  assert.equal(fallbackRes.valid, true);
+
+  // 4. Mismatch returns exact structured URL_HASH_MISMATCH debug reason
+  const badRes = isSebHandshakeValid(
+    makeReq({ 'X-SafeExamBrowser-RequestHash': 'f'.repeat(64) }),
+    { browserExamKey: bek, requireHash: true },
+  );
+  assert.equal(badRes.valid, false);
+  assert.equal(badRes.debug?.code, 'URL_HASH_MISMATCH');
+  assert.ok(badRes.reason?.includes('URL Hash Mismatch'));
+  assert.equal(badRes.debug?.reconstructedUrl, httpsUrl);
+
+  // 5. Missing header returns MISSING_REQUEST_HASH debug reason
+  const missingRes = isSebHandshakeValid(
+    makeReq({ 'User-Agent': 'Mozilla/5.0 Chrome/120' }),
+    { browserExamKey: bek, requireHash: true },
+  );
+  assert.equal(missingRes.valid, false);
+  assert.equal(missingRes.debug?.code, 'MISSING_REQUEST_HASH');
+  assert.ok(missingRes.reason?.includes('Missing RequestHash'));
+});
+
+test('normalizePalette defaults to espresso-gold and maps legacy light/obsidian themes to curated luxury palettes', () => {
+  assert.equal(normalizePalette(undefined), 'espresso-gold');
+  assert.equal(normalizePalette('roseberry-mint'), 'espresso-gold');
+  assert.equal(normalizePalette('iris-obsidian'), 'prussian-jade-dark');
+  assert.equal(normalizePalette('velvet-moss-dark'), 'velvet-moss-dark');
+  assert.equal(normalizePalette('coastal-copper-mix'), 'coastal-copper-mix');
+  assert.equal(USER_PALETTES[0].id, 'espresso-gold');
+});
+

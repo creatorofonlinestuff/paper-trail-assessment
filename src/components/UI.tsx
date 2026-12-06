@@ -898,7 +898,7 @@ export function Shell({
                 <span className="sr-only">Theme palette</span>
                 <select
                   aria-label="Theme palette"
-                  value={palette || 'roseberry-mint'}
+                  value={palette || 'espresso-gold'}
                   onChange={(e) => onChangePalette(e.target.value)}
                 >
                   {USER_PALETTES.map((p) => (

@@ -1759,7 +1759,24 @@ function StudentHome({
   const [code, setCode] = useState(initialAssessment?.code || '');
   const [preview, setPreview] = useState<any>(initialAssessment?.title ? initialAssessment : null);
   const [notice, setNotice] = useState('');
-  const [sebBlockedInfo, setSebBlockedInfo] = useState<{ code: string; sebConfigUrl: string } | null>(null);
+  const [sebBlockedInfo, setSebBlockedInfo] = useState<{
+    code: string;
+    sebConfigUrl: string;
+    reason?: string;
+    debug?: {
+      code?: string;
+      reconstructedUrl?: string;
+      expectedHashPrefix?: string;
+      receivedRequestHashPrefix?: string;
+      receivedConfigHashPrefix?: string;
+      requireHash?: boolean;
+      hasSebUserAgent?: boolean;
+      hasSebReferer?: boolean;
+      hasSebClientHeader?: boolean;
+      hint?: string;
+    };
+  } | null>(null);
+  const [sebTestingBypass, setSebTestingBypass] = useState(false);
   const [sebTicketInfo, setSebTicketInfo] = useState<{
     testCode: string;
     studentCode: string;
@@ -1895,6 +1912,8 @@ function StudentHome({
         setSebBlockedInfo({
           code: cleanCode,
           sebConfigUrl: error?.sebConfigUrl || `/api/seb/config/${encodeURIComponent(cleanCode)}`,
+          reason: messageOf(error),
+          debug: error?.sebDebug,
         });
       }
       setNotice(messageOf(error));
@@ -1935,6 +1954,7 @@ function StudentHome({
           email: studentEmail || '',
           displayName: studentName || 'Student',
           title: preview?.title || initialAssessment?.title || '',
+          origin: typeof window !== 'undefined' ? window.location.origin : '',
           autoStart: true,
         }),
       });
@@ -1963,10 +1983,31 @@ function StudentHome({
         ? `/api/seb/config/${encodeURIComponent(activeCode)}`
         : '';
 
+  const insideSebSession = Boolean(inSebKiosk) || isRunningInSeb();
+
+  // Check if teacher enabled "Allow Standard Browser (Testing Mode)" for this code
+  useEffect(() => {
+    const mode = String(displayPreview?.delivery_mode || '').toLowerCase();
+    if (!activeCode || mode !== 'seb' || workspace.isDemo) {
+      setSebTestingBypass(false);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/seb/status/${encodeURIComponent(activeCode)}`)
+      .then((r) => r.json().catch(() => ({})))
+      .then((data) => {
+        if (!cancelled) setSebTestingBypass(Boolean(data?.allowStandardBrowser));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCode, displayPreview?.delivery_mode, workspace.isDemo]);
+
   // Pre-mint and auto-save the student's Student Code + Test Code on the backend as soon as a SEB preview opens
   useEffect(() => {
     const mode = String(displayPreview?.delivery_mode || '').toLowerCase();
-    if (inSebKiosk || isRunningInSeb() || workspace.isDemo || mode !== 'seb' || !activeCode) {
+    if (insideSebSession || workspace.isDemo || mode !== 'seb' || !activeCode) {
       return;
     }
     let cancelled = false;
@@ -1980,6 +2021,7 @@ function StudentHome({
         email: studentEmail || '',
         displayName: studentName || 'Student',
         title: displayPreview?.title || '',
+        origin: typeof window !== 'undefined' ? window.location.origin : '',
         autoStart: true,
       }),
     })
@@ -2077,11 +2119,15 @@ function StudentHome({
               </div>
               <h2>Test joined</h2>
               <p className="test-joined-subtitle">
-                {displayPreview.delivery_mode === 'seb'
-                  ? "This is a lockdown test. To open the test please click Start in SEB when you're ready."
-                  : displayPreview.is_scheduled_locked
-                    ? 'This scheduled assessment is locked until the start time reaches 00:00:00.'
-                    : "Your assessment is ready. Click Begin assessment when you're ready."}
+                {displayPreview.delivery_mode === 'seb' && !insideSebSession && !workspace.isDemo
+                  ? sebTestingBypass
+                    ? 'Testing Mode is enabled by your teacher — you can start directly in this browser or launch Safe Exam Browser.'
+                    : "This is a lockdown test. Click Start in SEB when you're ready."
+                  : displayPreview.delivery_mode === 'seb' && insideSebSession
+                    ? "Safe Exam Browser session verified. Click Begin assessment when you're ready."
+                    : displayPreview.is_scheduled_locked
+                      ? 'This scheduled assessment is locked until the start time reaches 00:00:00.'
+                      : "Your assessment is ready. Click Begin assessment when you're ready."}
               </p>
 
               <div className="test-joined-card">
@@ -2164,29 +2210,79 @@ function StudentHome({
               {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
 
               {sebBlockedInfo && (
-                <div className="seb-recovery-card">
+                <div className="seb-recovery-card" role="alert">
                   <div className="eyebrow">
-                    <ShieldAlert size={13} /> SAFE EXAM BROWSER LAUNCH
+                    <ShieldAlert size={13} />{' '}
+                    {sebBlockedInfo.debug || sebBlockedInfo.reason
+                      ? `SEB VALIDATION ERROR · ${sebBlockedInfo.debug?.code || 'SEB_FORBIDDEN'}`
+                      : 'SAFE EXAM BROWSER LAUNCH'}
                   </div>
-                  <p>
-                    Launching Safe Exam Browser with auto-login token. If SEB did not open automatically, download the
-                    exam .seb file below and open it.
-                  </p>
-                  <div className="seb-actions">
-                    <a
-                      className="button primary"
-                      href={buildSebLaunchUrl(`${window.location.origin}${sebBlockedInfo.sebConfigUrl}`)}
-                    >
-                      <ShieldCheck size={14} /> Open in SEB
-                    </a>
-                    <a
-                      className="button secondary"
-                      href={sebBlockedInfo.sebConfigUrl}
-                      download={`${sebBlockedInfo.code}.seb`}
-                    >
-                      <Download size={14} /> Download .seb file
-                    </a>
-                  </div>
+                  {sebBlockedInfo.reason ? (
+                    <div className="seb-debug-banner">
+                      <p className="seb-debug-reason">
+                        <strong>Reason:</strong> {sebBlockedInfo.reason}
+                      </p>
+                      {sebBlockedInfo.debug && (
+                        <dl className="seb-debug-meta">
+                          {sebBlockedInfo.debug.reconstructedUrl && (
+                            <div>
+                              <dt>Verified URL</dt>
+                              <dd><code>{sebBlockedInfo.debug.reconstructedUrl}</code></dd>
+                            </div>
+                          )}
+                          {sebBlockedInfo.debug.expectedHashPrefix && (
+                            <div>
+                              <dt>Expected vs Received</dt>
+                              <dd>
+                                <code>{sebBlockedInfo.debug.expectedHashPrefix}</code> vs{' '}
+                                <code>
+                                  {sebBlockedInfo.debug.receivedRequestHashPrefix ||
+                                    sebBlockedInfo.debug.receivedConfigHashPrefix ||
+                                    'missing'}
+                                </code>
+                              </dd>
+                            </div>
+                          )}
+                          <div>
+                            <dt>Client signals</dt>
+                            <dd>
+                              UA:{sebBlockedInfo.debug.hasSebUserAgent ? 'yes' : 'no'} · Bridge:
+                              {sebBlockedInfo.debug.hasSebClientHeader ? 'yes' : 'no'} · Referer:
+                              {sebBlockedInfo.debug.hasSebReferer ? 'yes' : 'no'} · StrictHash:
+                              {sebBlockedInfo.debug.requireHash ? 'on' : 'off'}
+                            </dd>
+                          </div>
+                        </dl>
+                      )}
+                      {sebBlockedInfo.debug?.hint && (
+                        <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
+                          {sebBlockedInfo.debug.hint}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p>
+                      Launching Safe Exam Browser with auto-saved student &amp; test codes. If SEB did not open
+                      automatically, download the exam <code>.seb</code> file below and open it.
+                    </p>
+                  )}
+                  {!insideSebSession && (
+                    <div className="seb-actions">
+                      <a
+                        className="button primary"
+                        href={buildSebLaunchUrl(`${window.location.origin}${sebBlockedInfo.sebConfigUrl}`)}
+                      >
+                        <ShieldCheck size={14} /> Open in SEB
+                      </a>
+                      <a
+                        className="button secondary"
+                        href={`${sebBlockedInfo.sebConfigUrl}${sebBlockedInfo.sebConfigUrl.includes('?') ? '&' : '?'}origin=${encodeURIComponent(window.location.origin)}`}
+                        download={`Papertrail_${sebBlockedInfo.code}.seb`}
+                      >
+                        <Download size={14} /> Download .seb file
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2203,7 +2299,7 @@ function StudentHome({
                 >
                   <ArrowLeft size={14} /> Back to Home
                 </Button>
-                {displayPreview.delivery_mode === 'seb' && !workspace.isDemo && !isRunningInSeb() ? (
+                {displayPreview.delivery_mode === 'seb' && !workspace.isDemo && !insideSebSession && !sebTestingBypass ? (
                   sebTicketInfo && sebTicketInfo.testCode === activeCode && !displayPreview.is_scheduled_locked ? (
                     <a
                       className="button primary"
@@ -2234,7 +2330,11 @@ function StudentHome({
                     disabled={busy || displayPreview.is_scheduled_locked}
                     onClick={() => start(false)}
                   >
-                    {displayPreview.is_scheduled_locked ? 'Locked until start' : 'Begin assessment'}{' '}
+                    {displayPreview.is_scheduled_locked
+                      ? 'Locked until start'
+                      : sebTestingBypass && !insideSebSession
+                        ? 'Begin (Testing mode)'
+                        : 'Begin assessment'}{' '}
                     <ArrowRight size={15} />
                   </Button>
                 )}
@@ -2251,14 +2351,17 @@ function StudentHome({
 
               {displayPreview.delivery_mode === 'seb' &&
                 !workspace.isDemo &&
-                !isRunningInSeb() &&
+                !insideSebSession &&
                 sebTicketInfo &&
                 sebTicketInfo.testCode === activeCode && (
                   <p className="muted seb-ticket-ready-note" style={{ margin: '8px 0 0', fontSize: 12 }}>
                     <ShieldCheck size={12} style={{ verticalAlign: '-1px', marginRight: 4 }} />
                     Auto-saved on backend · Student <strong>{sebTicketInfo.studentCode}</strong> · Test{' '}
                     <strong>{sebTicketInfo.testCode}</strong> ·{' '}
-                    <a href={sebTicketInfo.configPath} download={`Papertrail_${sebTicketInfo.testCode}.seb`}>
+                    <a
+                      href={`${sebTicketInfo.configPath}${sebTicketInfo.configPath.includes('?') ? '&' : '?'}origin=${encodeURIComponent(window.location.origin)}`}
+                      download={`Papertrail_${sebTicketInfo.testCode}.seb`}
+                    >
                       Download .seb fallback
                     </a>
                   </p>
@@ -3797,7 +3900,7 @@ function ExamAttempt({
             <label className="display-setting">
               Color palette
               <select
-                value={displayPrefs.palette || 'roseberry-mint'}
+                value={displayPrefs.palette || 'espresso-gold'}
                 onChange={(event) => {
                   const nextPal = normalizePalette(event.target.value);
                   setDisplayPrefs({ ...displayPrefs, palette: nextPal });

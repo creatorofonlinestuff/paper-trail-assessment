@@ -13,11 +13,37 @@ export interface SebConfigOptions {
 
 export const DEFAULT_SEB_QUIT_PASSWORD = 'exitseb';
 
+const SEB_SESSION_KEY = 'papertrail:seb-session';
+
+export function clearSebSessionFlag(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(SEB_SESSION_KEY);
+    }
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
+export function isLocalhostOrigin(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Reliably detects whether the app is currently running inside Safe Exam Browser
  * (native SEB user-agent / JS bridge) or an explicit SEB kiosk route (`?seb=1`).
+ * Once detected in a live browser tab, persists to sessionStorage so URL cleanup
+ * (history.replaceState removing ?seb_ticket=) never drops the tab out of SEB mode.
  */
 export function isRunningInSeb(opts?: { userAgent?: string; search?: string; hasBridge?: boolean }): boolean {
+  const isPureTestCall =
+    opts?.userAgent !== undefined || opts?.search !== undefined || opts?.hasBridge !== undefined;
+
   const ua =
     opts?.userAgent !== undefined
       ? opts.userAgent
@@ -35,14 +61,48 @@ export function isRunningInSeb(opts?: { userAgent?: string; search?: string; has
       ? opts.hasBridge
       : typeof window !== 'undefined' && Boolean((window as any).SafeExamBrowser);
 
-  if (hasBridge) return true;
-  if (/\bSEB\b|SafeExamBrowser/i.test(ua)) return true;
+  const remember = () => {
+    if (isPureTestCall) return;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(SEB_SESSION_KEY, '1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  if (hasBridge) {
+    remember();
+    return true;
+  }
+  if (/\bSEB\b|SafeExamBrowser/i.test(ua)) {
+    remember();
+    return true;
+  }
   try {
     const params = new URLSearchParams(search);
     const flag = params.get('seb');
-    if (flag === '1' || flag === 'true' || params.has('seb_token') || params.has('seb_ticket')) return true;
+    if (flag === '0' || flag === 'false') {
+      if (!isPureTestCall) clearSebSessionFlag();
+      return false;
+    }
+    if (flag === '1' || flag === 'true' || params.has('seb_token') || params.has('seb_ticket')) {
+      remember();
+      return true;
+    }
   } catch {
     // Ignore malformed query string
+  }
+
+  if (!isPureTestCall) {
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SEB_SESSION_KEY) === '1') {
+        return true;
+      }
+    } catch {
+      // Ignore restricted storage
+    }
   }
   return false;
 }

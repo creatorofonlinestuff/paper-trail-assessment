@@ -1,50 +1,51 @@
 /* Papertrail Design System — TEA Assessment Workspace */
 :root,
+html[data-app-palette="espresso-gold"],
 html[data-app-palette="roseberry-mint"] {
   --ui-font: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
   --display-font: 'Lora', Georgia, serif;
   --mono-font: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
 
-/* Palette 1 (default): Editorial Roseberry & Warm Ivory — calm neutral canvas */
-  --ink: #18181B;
-  --muted: #52525B;
-  --line: #E4E4E7;
-  --line-strong: #D1D1D6;
-  --paper: #F7F7F5;
-  --surface: #FFFFFF;
-  --soft: #F1F0EE;
-  --topbar-bg: rgba(255, 255, 255, 0.94);
+  /* Default: Espresso & Gold (Dark Editorial Luxury) */
+  --ink: #FAF3E8;
+  --muted: #D6C3AE;
+  --line: #382B24;
+  --line-strong: #57443A;
+  --paper: #14100E;
+  --surface: #1F1815;
+  --soft: #2A201C;
+  --topbar-bg: rgba(20, 16, 14, 0.94);
 
-  --action: #9F1239;
-  --action-strong: #881337;
-  --action-soft: #FFE4E6;
-  --on-action: #FFFFFF;
+  --action: #E5A93C;
+  --action-strong: #F2C15F;
+  --action-soft: #3D2D14;
+  --on-action: #1E1508;
   --accent: var(--action);
   --accent-ink: var(--action-strong);
   --bg: var(--paper);
 
-  --aside-bg: #18181B;
-  --aside-ink: #FAFAFA;
-  --aside-muted: #A1A1AA;
+  --aside-bg: #0E0B09;
+  --aside-ink: #FAF3E8;
+  --aside-muted: #E7D4BF;
 
-  --green: #0F766E;
-  --green-dark: #115E59;
-  --green-soft: #E6F6F3;
-  --mint: #2DD4BF;
+  --green: #7DD3A8;
+  --green-dark: #C2F2D9;
+  --green-soft: #173426;
+  --mint: #7DD3A8;
 
-  --berry: #9F1239;
-  --berry-dark: #881337;
-  --berry-soft: #FFE4E6;
+  --berry: #F0A37E;
+  --berry-dark: #FCD6C4;
+  --berry-soft: #422216;
 
-  --warning: #92400E;
-  --warning-soft: #FEF3C7;
-  --gold: #B45309;
-  --danger: #B91C1C;
-  --danger-soft: #FEE2E2;
+  --warning: #F5C35B;
+  --warning-soft: #3B2B10;
+  --gold: #E5A93C;
+  --danger: #FB9B9B;
+  --danger-soft: #43181B;
 
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 2px 8px -2px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-md: 0 10px 26px -8px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-sm: 0 2px 10px -2px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 12px 30px -8px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
   --transition-ui: 180ms var(--ease-ui);
 
@@ -53,6 +54,7 @@ html[data-app-palette="roseberry-mint"] {
   font-family: var(--ui-font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+  color-scheme: dark;
   color: var(--ink);
   background: var(--paper);
 }
@@ -11592,31 +11594,51 @@ html[data-app-typeface="focus"] {
 }
 
 .seb-kiosk-screen {
-  min-height: 100vh;
+  min-height: 100dvh;
+  width: 100%;
+  max-width: 100vw;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--paper);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+}
+
+.seb-kiosk-shell-wrap {
+  min-height: 100dvh;
+  width: 100%;
+  max-width: 100vw;
+  box-sizing: border-box;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
 
 .seb-gate-main {
-  flex: 1;
+  flex: 1 0 auto;
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px 20px;
+  padding: clamp(14px, 3vh, 32px) clamp(14px, 3vw, 28px);
 }
 
 .seb-gate-card {
   width: 100%;
-  max-width: 520px;
+  max-width: 540px;
+  box-sizing: border-box;
   background: var(--surface);
+  color: var(--ink);
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
-  padding: 28px 30px;
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.08);
+  border-radius: 16px;
+  padding: clamp(18px, 3vh, 28px) clamp(18px, 3vw, 30px);
+  box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: clamp(12px, 2vh, 18px);
 }
 
 .seb-gate-head {
@@ -12868,8 +12890,13 @@ html[data-app-palette] {
 html[data-app-palette="iris-obsidian"],
 html[data-app-palette="emerald-charcoal"],
 html[data-app-palette="espresso-gold"],
+html[data-app-palette="roseberry-mint"],
 html[data-app-palette="nordic-midnight"],
-html[data-app-palette="graphite-studio"] {
+html[data-app-palette="graphite-studio"],
+html[data-app-palette="velvet-moss-dark"],
+html[data-app-palette="petrol-copper-dark"],
+html[data-app-palette="prussian-jade-dark"],
+html[data-app-palette="botanical-plum-dark"] {
   color-scheme: dark;
 }
 
@@ -12897,8 +12924,13 @@ select optgroup {
 html[data-app-palette="iris-obsidian"] .preview-sheet-content,
 html[data-app-palette="emerald-charcoal"] .preview-sheet-content,
 html[data-app-palette="espresso-gold"] .preview-sheet-content,
+html[data-app-palette="roseberry-mint"] .preview-sheet-content,
 html[data-app-palette="nordic-midnight"] .preview-sheet-content,
-html[data-app-palette="graphite-studio"] .preview-sheet-content {
+html[data-app-palette="graphite-studio"] .preview-sheet-content,
+html[data-app-palette="velvet-moss-dark"] .preview-sheet-content,
+html[data-app-palette="petrol-copper-dark"] .preview-sheet-content,
+html[data-app-palette="prussian-jade-dark"] .preview-sheet-content,
+html[data-app-palette="botanical-plum-dark"] .preview-sheet-content {
   background: var(--soft);
   color: var(--ink);
   border-color: var(--line-strong);
@@ -13308,4 +13340,621 @@ a.button.primary {
   color: var(--action);
   font-weight: 600;
   text-decoration: underline;
+}
+
+/* ==========================================================================
+   Luxury Curated Color Palettes (User Swatch Families A, 2, 3, 4)
+   Dark, Mixed (Deep Sidebar + Luminous Canvas), & Bright Editorial Modes
+   ========================================================================== */
+
+/* Palette 4 Dark: #313E28 #3D4051 #81229B #DEE87D */
+html[data-app-palette="velvet-moss-dark"] {
+  --ink: #F3F5EC;
+  --muted: #C2C8B8;
+  --line: #323743;
+  --line-strong: #4A5061;
+  --paper: #121611;
+  --surface: #1B2118;
+  --soft: #262C24;
+  --topbar-bg: rgba(18, 22, 17, 0.94);
+  --action: #DEE87D;
+  --action-strong: #EBF29F;
+  --action-soft: #2E3820;
+  --on-action: #192112;
+  --aside-bg: #0D100C;
+  --aside-ink: #F3F5EC;
+  --aside-muted: #C2C8B8;
+  --green: #A7D489;
+  --green-dark: #D5EEC4;
+  --green-soft: #21311B;
+  --mint: #DEE87D;
+  --berry: #D392E8;
+  --berry-dark: #ECCBF6;
+  --berry-soft: #3A1A46;
+  --warning: #E8C97D;
+  --warning-soft: #362D16;
+  --gold: #DEE87D;
+  --danger: #F79A9A;
+  --danger-soft: #3E1A1D;
+}
+
+/* Palette 2 Dark: #EC9393 #68A3C0 #BB7135 #0C767D */
+html[data-app-palette="petrol-copper-dark"] {
+  --ink: #F4F1EC;
+  --muted: #B9C8CB;
+  --line: #1E383C;
+  --line-strong: #2F555B;
+  --paper: #091618;
+  --surface: #102326;
+  --soft: #173035;
+  --topbar-bg: rgba(9, 22, 24, 0.94);
+  --action: #D98C4E;
+  --action-strong: #E7A46D;
+  --action-soft: #3A2515;
+  --on-action: #1A0F07;
+  --aside-bg: #061012;
+  --aside-ink: #F4F1EC;
+  --aside-muted: #9FC2C8;
+  --green: #6BC2B8;
+  --green-dark: #BCE8E2;
+  --green-soft: #0E3538;
+  --mint: #68A3C0;
+  --berry: #EC9393;
+  --berry-dark: #F9CBCB;
+  --berry-soft: #402022;
+  --warning: #E7B36D;
+  --warning-soft: #382712;
+  --gold: #D98C4E;
+  --danger: #EC9393;
+  --danger-soft: #401C1E;
+}
+
+/* Palette 3 Dark: #A8EBD7 #2F4565 #78A183 #C464C2 */
+html[data-app-palette="prussian-jade-dark"] {
+  --ink: #F0F5F4;
+  --muted: #B5C4D4;
+  --line: #273A54;
+  --line-strong: #3C567A;
+  --paper: #0F1723;
+  --surface: #182334;
+  --soft: #213047;
+  --topbar-bg: rgba(15, 23, 35, 0.94);
+  --action: #A8EBD7;
+  --action-strong: #C6F3E5;
+  --action-soft: #1B3B3A;
+  --on-action: #0C2220;
+  --aside-bg: #0A1019;
+  --aside-ink: #F0F5F4;
+  --aside-muted: #B5C4D4;
+  --green: #8CC49B;
+  --green-dark: #CBE8D3;
+  --green-soft: #1C3629;
+  --mint: #A8EBD7;
+  --berry: #DB8CD9;
+  --berry-dark: #F1C9F0;
+  --berry-soft: #3C1F3E;
+  --warning: #E9C77B;
+  --warning-soft: #362C14;
+  --gold: #A8EBD7;
+  --danger: #F59BA8;
+  --danger-soft: #3F1B24;
+}
+
+/* Palette A Dark: #C2FD55 #AD5C91 #60C3B4 #419433 */
+html[data-app-palette="botanical-plum-dark"] {
+  --ink: #F2F5F1;
+  --muted: #B9C7BE;
+  --line: #26352C;
+  --line-strong: #3B5244;
+  --paper: #0E1410;
+  --surface: #161F19;
+  --soft: #202C24;
+  --topbar-bg: rgba(14, 20, 16, 0.94);
+  --action: #60C3B4;
+  --action-strong: #83D4C8;
+  --action-soft: #153833;
+  --on-action: #081F1C;
+  --aside-bg: #090D0A;
+  --aside-ink: #F2F5F1;
+  --aside-muted: #B2C7B9;
+  --green: #9CE06A;
+  --green-dark: #D0F5B3;
+  --green-soft: #1E3618;
+  --mint: #C2FD55;
+  --berry: #D48BB9;
+  --berry-dark: #EFCBE1;
+  --berry-soft: #3B1E32;
+  --warning: #D8E27D;
+  --warning-soft: #313414;
+  --gold: #C2FD55;
+  --danger: #F5989D;
+  --danger-soft: #401B1F;
+}
+
+/* Palette 4 Mixed: Deep Charcoal-Slate Sidebar + Warm Alabaster Canvas */
+html[data-app-palette="atelier-slate-mix"] {
+  --ink: #1F222C;
+  --muted: #4F5364;
+  --line: #E0DDD5;
+  --line-strong: #C5C0B5;
+  --paper: #F4F2EC;
+  --surface: #FFFFFF;
+  --soft: #EBE8E0;
+  --topbar-bg: rgba(244, 242, 236, 0.94);
+  --action: #6E1D85;
+  --action-strong: #551468;
+  --action-soft: #F1E3F5;
+  --on-action: #FFFFFF;
+  --aside-bg: #262835;
+  --aside-ink: #F5F4EF;
+  --aside-muted: #C7CAD6;
+  --green: #315426;
+  --green-dark: #233D1B;
+  --green-soft: #E9F0DE;
+  --mint: #DEE87D;
+  --berry: #81229B;
+  --berry-dark: #5C1670;
+  --berry-soft: #F2E4F7;
+  --warning: #7D5A10;
+  --warning-soft: #F7EFD6;
+  --gold: #788224;
+  --danger: #A62632;
+  --danger-soft: #FBE6E8;
+}
+
+/* Palette 2 Mixed: Deep Petrol Sidebar + Warm Sandstone Linen Canvas */
+html[data-app-palette="coastal-copper-mix"] {
+  --ink: #12282B;
+  --muted: #476064;
+  --line: #E2DBD1;
+  --line-strong: #C7BCB0;
+  --paper: #F6F2EC;
+  --surface: #FFFFFF;
+  --soft: #EDE7DE;
+  --topbar-bg: rgba(246, 242, 236, 0.94);
+  --action: #0C6B72;
+  --action-strong: #085157;
+  --action-soft: #DEF1F2;
+  --on-action: #FFFFFF;
+  --aside-bg: #0A2A2E;
+  --aside-ink: #F6F2EC;
+  --aside-muted: #B6D2D6;
+  --green: #0C767D;
+  --green-dark: #085055;
+  --green-soft: #E0F2F3;
+  --mint: #68A3C0;
+  --berry: #A15E28;
+  --berry-dark: #7B4419;
+  --berry-soft: #F8EAE0;
+  --warning: #92561C;
+  --warning-soft: #F9ECDC;
+  --gold: #BB7135;
+  --danger: #A63A3A;
+  --danger-soft: #FCE8E8;
+}
+
+/* Palette 3 Mixed: Prussian Blue Sidebar + Misty Parchment Canvas */
+html[data-app-palette="nordic-sage-mix"] {
+  --ink: #1B283A;
+  --muted: #4C5D72;
+  --line: #D8E0DC;
+  --line-strong: #B9C7C1;
+  --paper: #F2F5F3;
+  --surface: #FFFFFF;
+  --soft: #E6ECE9;
+  --topbar-bg: rgba(242, 245, 243, 0.94);
+  --action: #2F4565;
+  --action-strong: #1F314A;
+  --action-soft: #E3EAF2;
+  --on-action: #FFFFFF;
+  --aside-bg: #1E2E45;
+  --aside-ink: #F2F7F5;
+  --aside-muted: #BFD0E0;
+  --green: #3D6B4B;
+  --green-dark: #2B4E36;
+  --green-soft: #E1F0E7;
+  --mint: #A8EBD7;
+  --berry: #8E378C;
+  --berry-dark: #682566;
+  --berry-soft: #F5E4F5;
+  --warning: #845916;
+  --warning-soft: #F7EDD8;
+  --gold: #4D7A5B;
+  --danger: #A32F43;
+  --danger-soft: #FAE5E9;
+}
+
+/* Palette A Mixed: Botanical Forest Sidebar + Gallery Stone Canvas */
+html[data-app-palette="verdant-mulberry-mix"] {
+  --ink: #18231B;
+  --muted: #495A4E;
+  --line: #DCE0D7;
+  --line-strong: #BFC6B8;
+  --paper: #F4F5F0;
+  --surface: #FFFFFF;
+  --soft: #E9ECE4;
+  --topbar-bg: rgba(244, 245, 240, 0.94);
+  --action: #2D6E23;
+  --action-strong: #1F5118;
+  --action-soft: #E3F2DF;
+  --on-action: #FFFFFF;
+  --aside-bg: #16221A;
+  --aside-ink: #F4F6F1;
+  --aside-muted: #B8C9BD;
+  --green: #2D6E23;
+  --green-dark: #1E4C17;
+  --green-soft: #E3F3DF;
+  --mint: #60C3B4;
+  --berry: #8E4474;
+  --berry-dark: #6B3056;
+  --berry-soft: #F5E6F0;
+  --warning: #6F6A12;
+  --warning-soft: #F4F5D8;
+  --gold: #419433;
+  --danger: #A12D35;
+  --danger-soft: #FAE6E7;
+}
+
+/* Palette 2 Bright: Warm Travertine Paper + Burnished Copper Accent */
+html[data-app-palette="terracotta-harbor-light"] {
+  --ink: #1D2528;
+  --muted: #525E63;
+  --line: #E6DDD2;
+  --line-strong: #CDC0B1;
+  --paper: #FAF6F0;
+  --surface: #FFFFFF;
+  --soft: #F1EAE0;
+  --topbar-bg: rgba(250, 246, 240, 0.95);
+  --action: #9B5723;
+  --action-strong: #7C4217;
+  --action-soft: #F8E8DA;
+  --on-action: #FFFFFF;
+  --aside-bg: #F3ECE2;
+  --aside-ink: #1D2528;
+  --aside-muted: #5B666A;
+  --green: #0C767D;
+  --green-dark: #085157;
+  --green-soft: #E0F2F3;
+  --mint: #68A3C0;
+  --berry: #9B5723;
+  --berry-dark: #753E14;
+  --berry-soft: #F8E8DA;
+  --warning: #8C5114;
+  --warning-soft: #F9ECDC;
+  --gold: #BB7135;
+  --danger: #A63A3A;
+  --danger-soft: #FCE8E8;
+}
+
+/* Apply rich moody sidebar contrast automatically for Mixed palettes */
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar {
+  background: var(--aside-bg);
+  color: var(--aside-ink);
+  border-right-color: rgba(255, 255, 255, 0.1);
+  --ink: var(--aside-ink);
+  --muted: var(--aside-muted);
+  --line: rgba(255, 255, 255, 0.14);
+}
+
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .nav-link {
+  color: var(--aside-muted);
+}
+
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .nav-link:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .nav-link.selected {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .role-tag,
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .sidebar-caption,
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .account-copy span {
+  color: var(--aside-muted);
+}
+
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .account-copy strong,
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .icon-button,
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .brand {
+  color: var(--aside-ink);
+}
+
+:is(
+  html[data-app-palette="atelier-slate-mix"],
+  html[data-app-palette="coastal-copper-mix"],
+  html[data-app-palette="nordic-sage-mix"],
+  html[data-app-palette="verdant-mulberry-mix"]
+) .sidebar .avatar {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+/* ==========================================================================
+   Trends Custom Range Inputs & Subject Color Configuration Modal
+   ========================================================================== */
+.trends-custom-range {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trends-date-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.trends-date-field input[type='date'] {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--ui-font);
+  font-size: 12px;
+  padding: 0;
+  min-width: 118px;
+}
+
+.trends-color-modal {
+  width: min(620px, 94vw);
+  max-height: min(86dvh, 680px);
+  overflow-y: auto;
+  padding: 24px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.trends-color-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trends-color-modal-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+}
+
+.trends-color-modal-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.trends-color-preview-chip {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: var(--shadow-xs);
+  flex-shrink: 0;
+}
+
+.trends-color-modal-subject {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.trends-color-modal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.trends-hex-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.trends-hex-text-input {
+  width: 88px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--mono-font);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.trends-hex-text-input.invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-soft);
+}
+
+.trends-hex-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.trends-color-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* ==========================================================================
+   SEB Validation Debug Banner & Compact SEB Window Responsive Fit
+   ========================================================================== */
+.seb-debug-banner {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.seb-debug-reason {
+  margin: 0 0 8px;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.seb-debug-meta {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.seb-debug-meta > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.seb-debug-meta dt {
+  font-weight: 700;
+  color: var(--muted);
+  min-width: 118px;
+}
+
+.seb-debug-meta dd {
+  margin: 0;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+@media (max-width: 640px) {
+  .seb-gate-fields-grid {
+    grid-template-columns: 1fr;
+  }
+  .seb-kiosk-bar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .seb-kiosk-meta,
+  .seb-kiosk-sep {
+    display: none;
+  }
+}
+
+/* Center and balance the SEB-only terminal inside any SEB window size (no half-cut left pinning!) */
+.seb-kiosk-shell-wrap > *,
+.seb-only-terminal-shell {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.seb-only-terminal {
+  width: min(920px, calc(100% - 36px)) !important;
+  max-width: 920px !important;
+  margin: clamp(16px, 3vh, 32px) auto !important;
+  padding: clamp(18px, 3vw, 30px) !important;
+  box-sizing: border-box;
+  border-radius: 16px;
+}
+
+.seb-only-terminal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (max-height: 740px) {
+  .seb-gate-main {
+    align-items: flex-start;
+    padding-top: 16px;
+    padding-bottom: 20px;
+  }
+  .seb-gate-card {
+    padding: 18px 22px;
+    gap: 12px;
+  }
+  .seb-gate-head h1 {
+    font-size: 20px;
+  }
+  .seb-gate-emblem {
+    width: 34px;
+    height: 34px;
+  }
 }

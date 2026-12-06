@@ -1568,10 +1568,17 @@ async function startServer() {
       quitPasswordHash: string;
       isUntimed?: boolean;
       allowResume?: boolean;
+      allowStandardBrowser?: boolean;
       lockdownUrl?: string;
       syncedAt: string;
     }
   >();
+
+  const isSebTestingBypassEnabled = (code?: string | null): boolean => {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return false;
+    return Boolean(sebSyncedRegistry.get(clean)?.allowStandardBrowser);
+  };
 
   interface SebLaunchTicketRecord {
     ticketId: string;
@@ -1674,15 +1681,46 @@ async function startServer() {
     return null;
   };
 
+  const isLocalHostName = (value: string) =>
+    /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(String(value || '').trim());
+
   const resolveRequestOrigin = (req: express.Request): string => {
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    // 1. Honor explicit live origin passed by client (?origin=https://... or body.origin)
+    const explicitRaw = String(req.query?.origin || (req.body as any)?.origin || '').trim();
+    if (explicitRaw) {
+      try {
+        const parsed = new URL(explicitRaw);
+        if (parsed.protocol === 'https:' && !isLocalHostName(parsed.host)) {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore invalid origin param
+      }
+    }
+
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const rawHost = forwardedHost || String(req.get('host') || '').split(',')[0].trim();
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
     const envOrigin = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-    return host
-      ? `${proto}://${host}`
-      : envOrigin && envOrigin !== 'MY_APP_URL'
-        ? envOrigin
-        : 'http://localhost:3000';
+
+    // 2. Always enforce https:// on any non-localhost host (Cloud Run TLS termination proxy)
+    if (rawHost && !isLocalHostName(rawHost)) {
+      const proto = forwardedProto === 'http' ? 'https' : forwardedProto || 'https';
+      return `${proto}://${rawHost}`;
+    }
+
+    // 3. Prefer configured public APP_URL over localhost when available
+    if (envOrigin && envOrigin !== 'MY_APP_URL' && /^https:\/\//i.test(envOrigin)) {
+      try {
+        const parsedEnv = new URL(envOrigin);
+        if (!isLocalHostName(parsedEnv.host)) return parsedEnv.origin;
+      } catch {}
+    }
+
+    if (rawHost) {
+      return `${forwardedProto || req.protocol || 'http'}://${rawHost}`;
+    }
+    return 'http://localhost:3000';
   };
 
   /**
@@ -1953,6 +1991,8 @@ async function startServer() {
       const safeHttpLockdown = /^https?:\/\//i.test(rawLockdown) ? rawLockdown : '';
       const syncedAt = new Date().toISOString();
 
+      const allowStandardBrowser = Boolean(req.body?.allowStandardBrowser);
+
       sebSyncedRegistry.set(code, {
         code,
         title,
@@ -1961,6 +2001,7 @@ async function startServer() {
         quitPasswordHash,
         isUntimed: Boolean(req.body?.isUntimed),
         allowResume: Boolean(req.body?.allowResume),
+        allowStandardBrowser,
         lockdownUrl: safeHttpLockdown,
         syncedAt,
       });
@@ -1975,6 +2016,7 @@ async function startServer() {
         code,
         title,
         syncedAt,
+        allowStandardBrowser,
         configUrl,
         launchUrl,
         previewUrl,
@@ -2000,6 +2042,7 @@ async function startServer() {
         code: cleanCode,
         title: active?.title || '',
         deliveryMode: dbCfg?.deliveryMode || memCfg?.deliveryMode || 'standard',
+        allowStandardBrowser: Boolean(memCfg?.allowStandardBrowser),
         configUrl,
         launchUrl,
         previewUrl: `${origin}/?code=${encodeURIComponent(cleanCode)}&seb=1`,
@@ -2051,15 +2094,18 @@ async function startServer() {
       if (/^https?:\/\//i.test(rawCustom) && !/\/api\/seb\/(config|launch)\//i.test(rawCustom)) {
         try {
           const parsed = new URL(rawCustom);
-          parsed.searchParams.set('seb', '1');
-          parsed.searchParams.set('code', cleanCode);
-          if (ticketRec) {
-            parsed.searchParams.set('seb_ticket', ticketRec.ticketId);
-            parsed.searchParams.set('student_code', ticketRec.studentCode);
-            if (ticketRec.autoStart) parsed.searchParams.set('autostart', '1');
+          // Never embed a stale localhost lockdownUrl inside a downloaded .seb plist when serving a live origin
+          if (!(isLocalHostName(parsed.host) && !isLocalHostName(new URL(origin).host))) {
+            parsed.searchParams.set('seb', '1');
+            parsed.searchParams.set('code', cleanCode);
+            if (ticketRec) {
+              parsed.searchParams.set('seb_ticket', ticketRec.ticketId);
+              parsed.searchParams.set('student_code', ticketRec.studentCode);
+              if (ticketRec.autoStart) parsed.searchParams.set('autostart', '1');
+            }
+            if (verifiedSebToken) parsed.searchParams.set('seb_token', verifiedSebToken);
+            startUrl = parsed.toString();
           }
-          if (verifiedSebToken) parsed.searchParams.set('seb_token', verifiedSebToken);
-          startUrl = parsed.toString();
         } catch {
           startUrl = defaultStart;
         }
@@ -4040,11 +4086,16 @@ async function startServer() {
       const sebCfg = await lookupAssessmentSebConfig(code);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        const sebCheck = isSebHandshakeValid(req, {
+          ...sebCfg,
+          ownerPreview,
+          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+        });
         if (!sebCheck.valid) {
           res.status(403).json({
             error: sebCheck.reason,
             code: 'SEB_FORBIDDEN',
+            sebDebug: sebCheck.debug,
             sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
           });
           return;
@@ -4111,11 +4162,16 @@ async function startServer() {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        const sebCheck = isSebHandshakeValid(req, {
+          ...sebCfg,
+          ownerPreview,
+          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+        });
         if (!sebCheck.valid) {
           res.status(403).json({
             error: sebCheck.reason,
             code: 'SEB_FORBIDDEN',
+            sebDebug: sebCheck.debug,
             sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
           });
           return;
@@ -4142,11 +4198,16 @@ async function startServer() {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        const sebCheck = isSebHandshakeValid(req, {
+          ...sebCfg,
+          ownerPreview,
+          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+        });
         if (!sebCheck.valid) {
           res.status(403).json({
             error: sebCheck.reason,
             code: 'SEB_FORBIDDEN',
+            sebDebug: sebCheck.debug,
             sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
           });
           return;
@@ -4165,11 +4226,16 @@ async function startServer() {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const sebCheck = isSebHandshakeValid(req, { ...sebCfg, ownerPreview });
+        const sebCheck = isSebHandshakeValid(req, {
+          ...sebCfg,
+          ownerPreview,
+          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+        });
         if (!sebCheck.valid) {
           res.status(403).json({
             error: sebCheck.reason,
             code: 'SEB_FORBIDDEN',
+            sebDebug: sebCheck.debug,
             sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
           });
           return;

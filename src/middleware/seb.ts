@@ -1,11 +1,38 @@
 import type { NextFunction, Request, Response } from 'express';
-import { verifySebRequestHash } from '../lib/sebHash.ts';
+import { computeSebRequestHash, verifySebRequestHash } from '../lib/sebHash.ts';
 
 export interface SebPaperConfig {
   browserExamKey?: string | null;
   configKeyHash?: string | null;
   requireHash?: boolean | null;
   ownerPreview?: boolean;
+  allowStandardBrowser?: boolean | null;
+}
+
+export interface SebDebugDetails {
+  code:
+    | 'MISSING_KEY_CONFIG'
+    | 'NOT_SEB_BROWSER'
+    | 'MISSING_REQUEST_HASH'
+    | 'URL_HASH_MISMATCH';
+  reconstructedUrl: string;
+  expectedHashPrefix?: string;
+  receivedRequestHashPrefix?: string;
+  receivedConfigHashPrefix?: string;
+  requireHash: boolean;
+  hasSebUserAgent: boolean;
+  hasSebReferer: boolean;
+  hasSebClientHeader: boolean;
+  hint: string;
+}
+
+export function reconstructCloudRunHttpsUrl(req: Request): string {
+  const pathWithQuery = req.originalUrl || req.url || '/';
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim();
+  const host = forwardedHost || req.get('host') || 'localhost:3000';
+  return `https://${host}${pathWithQuery}`;
 }
 
 export function extractCandidateRequestUrls(req: Request): string[] {
@@ -22,6 +49,9 @@ export function extractCandidateRequestUrls(req: Request): string[] {
   const host = req.get('host') || '';
   const proto = forwardedProto || req.protocol || 'https';
 
+  // Primary Cloud Run HTTPS canonical URL first
+  candidates.add(reconstructCloudRunHttpsUrl(req));
+
   const addOriginVariants = (origin: string) => {
     const cleanOrigin = origin.replace(/\/+$/, '');
     candidates.add(`${cleanOrigin}${pathWithQuery}`);
@@ -31,12 +61,12 @@ export function extractCandidateRequestUrls(req: Request): string[] {
   };
 
   if (forwardedHost) {
-    addOriginVariants(`${proto}://${forwardedHost}`);
     addOriginVariants(`https://${forwardedHost}`);
+    addOriginVariants(`${proto}://${forwardedHost}`);
   }
   if (host) {
-    addOriginVariants(`${proto}://${host}`);
     addOriginVariants(`https://${host}`);
+    addOriginVariants(`${proto}://${host}`);
     addOriginVariants(`http://${host}`);
   }
 
@@ -72,9 +102,18 @@ export function extractCandidateRequestUrls(req: Request): string[] {
 export function isSebHandshakeValid(
   req: Request,
   paperConfig?: SebPaperConfig,
-): { valid: boolean; reason?: string; mode?: 'seb' | 'owner_preview' } {
+): {
+  valid: boolean;
+  reason?: string;
+  debug?: SebDebugDetails;
+  mode?: 'seb' | 'owner_preview' | 'testing_bypass';
+} {
   if (paperConfig?.ownerPreview) {
     return { valid: true, mode: 'owner_preview' };
+  }
+
+  if (paperConfig?.allowStandardBrowser) {
+    return { valid: true, mode: 'testing_bypass' };
   }
 
   const envBek = String(process.env.SEB_BROWSER_EXAM_KEY || '').trim();
@@ -85,25 +124,43 @@ export function isSebHandshakeValid(
   const candidateBeks = [paperBek, envBek].filter(Boolean);
   const candidateCkhs = [paperCkh, envCkh].filter(Boolean);
   const hasAnyKey = candidateBeks.length > 0 || candidateCkhs.length > 0;
+  const requireHash = Boolean(paperConfig?.requireHash);
 
   const incomingRequestHash = String(req.header('X-SafeExamBrowser-RequestHash') || '').trim();
   const incomingConfigHash = String(req.header('X-SafeExamBrowser-ConfigKeyHash') || '').trim();
+  const sebClientHeader = String(req.header('X-SEB-Client') || '').trim();
   const userAgent = String(req.header('User-Agent') || '');
   const referer = String(req.header('Referer') || '');
-  const hasSebReferer = /[?&]seb=1(?:&|$)/i.test(referer);
+  const hasSebUserAgent = /\bSEB\b|SafeExamBrowser/i.test(userAgent);
+  const hasSebReferer = /[?&](seb=1|seb_ticket=|seb_token=)/i.test(referer);
+  const hasSebClientHeader = sebClientHeader === '1' || sebClientHeader.toLowerCase() === 'true';
+
   const looksLikeSebClient = Boolean(
     incomingRequestHash ||
       incomingConfigHash ||
-      /\bSEB\b|SafeExamBrowser/i.test(userAgent) ||
-      hasSebReferer,
+      hasSebUserAgent ||
+      hasSebReferer ||
+      hasSebClientHeader,
   );
 
+  const reconstructedUrl = reconstructCloudRunHttpsUrl(req);
+
+  // If no cryptographic key is configured
   if (!hasAnyKey) {
-    if (paperConfig?.requireHash) {
+    if (requireHash) {
       return {
         valid: false,
         reason:
-          'Safe Exam Browser cryptographic check is active, but no 64-character Browser Exam Key or Config Key Hash is saved in Settings & Security (Cell 2). Download the exam .seb file or paste the key in Cell 2.',
+          'Missing Key Config: strict SHA-256 hash verification is enabled, but no 64-character Browser Exam Key or Config Key Hash is saved on this assessment.',
+        debug: {
+          code: 'MISSING_KEY_CONFIG',
+          reconstructedUrl,
+          requireHash: true,
+          hasSebUserAgent,
+          hasSebReferer,
+          hasSebClientHeader,
+          hint: 'Either turn off strict hash verification or upload/paste a 64-char Browser Exam Key or Config Key Hash in Teacher Settings.',
+        },
       };
     }
     if (looksLikeSebClient) {
@@ -112,19 +169,41 @@ export function isSebHandshakeValid(
     return {
       valid: false,
       reason:
-        'This exam is locked to Safe Exam Browser. Click "Launch in Safe Exam Browser" or download the exam .seb file below to open it inside SEB.',
+        'Standard Browser Blocked: this assessment requires Safe Exam Browser (missing SEB User-Agent, JS API header, and RequestHash).',
+      debug: {
+        code: 'NOT_SEB_BROWSER',
+        reconstructedUrl,
+        requireHash: false,
+        hasSebUserAgent,
+        hasSebReferer,
+        hasSebClientHeader,
+        hint: 'Launch via Start in SEB / .seb file, or enable "Allow Standard Browser (Testing Mode)" on the assessment.',
+      },
     };
   }
+
+  // If keys exist, verify hashes when present
+  const urls = extractCandidateRequestUrls(req);
 
   if (!incomingRequestHash && !incomingConfigHash) {
+    // When strict requireHash is OFF, allow verified SEB clients (User-Agent / JS API / ?seb=1 kiosk)
+    if (!requireHash && looksLikeSebClient) {
+      return { valid: true, mode: 'seb' };
+    }
     return {
       valid: false,
-      reason:
-        'Safe Exam Browser header missing. Launch this paper via Safe Exam Browser (.seb config) rather than Chrome or Safari.',
+      reason: `Missing RequestHash: X-SafeExamBrowser-RequestHash and X-SafeExamBrowser-ConfigKeyHash headers were not sent for ${reconstructedUrl}.`,
+      debug: {
+        code: 'MISSING_REQUEST_HASH',
+        reconstructedUrl,
+        requireHash,
+        hasSebUserAgent,
+        hasSebReferer,
+        hasSebClientHeader,
+        hint: 'Confirm sendBrowserExamKey is true in your .seb file, or disable strict hash checking / enable "Allow Standard Browser (Testing Mode)" for testing.',
+      },
     };
   }
-
-  const urls = extractCandidateRequestUrls(req);
 
   const requestHashMatched =
     Boolean(incomingRequestHash) &&
@@ -135,10 +214,27 @@ export function isSebHandshakeValid(
     candidateCkhs.some((key) => verifySebRequestHash(urls, incomingConfigHash, key));
 
   if (!requestHashMatched && !configHashMatched) {
+    const primaryKey = candidateBeks[0] || candidateCkhs[0] || '';
+    const expectedForPrimary = primaryKey ? computeSebRequestHash(reconstructedUrl, primaryKey) : '';
+    const receivedHash = incomingRequestHash || incomingConfigHash;
+    const expPrefix = expectedForPrimary ? `${expectedForPrimary.slice(0, 14)}…` : 'none';
+    const gotPrefix = receivedHash ? `${receivedHash.slice(0, 14)}…` : 'none';
+
     return {
       valid: false,
-      reason:
-        'Safe Exam Browser key verification failed. Re-download the latest .seb file from the Launch Card or verify the 64-character Browser Exam Key / Config Key Hash in Cell 2.',
+      reason: `URL Hash Mismatch: expected ${expPrefix} vs got ${gotPrefix} for ${reconstructedUrl}.`,
+      debug: {
+        code: 'URL_HASH_MISMATCH',
+        reconstructedUrl,
+        expectedHashPrefix: expPrefix,
+        receivedRequestHashPrefix: incomingRequestHash ? `${incomingRequestHash.slice(0, 14)}…` : undefined,
+        receivedConfigHashPrefix: incomingConfigHash ? `${incomingConfigHash.slice(0, 14)}…` : undefined,
+        requireHash,
+        hasSebUserAgent,
+        hasSebReferer,
+        hasSebClientHeader,
+        hint: 'Re-download the latest .seb file from the live HTTPS URL so startURL and ConfigKeyHash match, or disable strict SHA-256 hash checking.',
+      },
     };
   }
 
@@ -151,6 +247,7 @@ export function requireSebHandshake(req: Request, res: Response, next: NextFunct
     res.status(403).json({
       error: check.reason || '403 Forbidden: Safe Exam Browser verification failed.',
       code: 'SEB_FORBIDDEN',
+      sebDebug: check.debug,
     });
     return;
   }

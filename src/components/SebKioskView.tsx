@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { parseMixedAccessCode } from '../lib/paperUtils';
-import { buildSebQuitHref, sha256HexBrowser } from '../lib/sebUtils';
+import { buildSebQuitHref, clearSebSessionFlag, sha256HexBrowser } from '../lib/sebUtils';
 import { Button, Field, Notice } from './UI';
 
 export interface SebQuitDialogProps {
@@ -78,8 +78,12 @@ export function SebQuitDialog({
         window.location.href = buildSebQuitHref(window.location.origin);
       } else {
         // Exit SEB kiosk preview mode back to normal browser view
+        clearSebSessionFlag();
         const url = new URL(window.location.href);
         url.searchParams.delete('seb');
+        url.searchParams.delete('seb_ticket');
+        url.searchParams.delete('seb_token');
+        url.searchParams.delete('autostart');
         window.location.href = url.toString();
       }
     } catch {
@@ -295,7 +299,7 @@ export function SebCodeGate({
               <p className="seb-gate-kicker">Locked examination check-in</p>
               <h1>Papertrail Exam Terminal</h1>
               <p className="seb-gate-sub">
-                Enter your personal <strong>Student Code</strong> and your teacher&apos;s <strong>Test Code</strong> to open your paper directly in locked mode.
+                Enter your <strong>Student Code</strong> and <strong>Test Code</strong> to open your paper directly—no Google sign-in required.
               </p>
             </div>
           </div>

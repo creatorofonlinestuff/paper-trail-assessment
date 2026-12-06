@@ -102,6 +102,81 @@ export async function generateStudyDiagram(params: {
   return payload;
 }
 
+export interface DiagramAnalysisResult {
+  analysis: {
+    diagram_type?: string;
+    overview: string;
+    extracted_text?: string[];
+    labels?: Array<{ label: string; role: string }>;
+    schematic_structure?: string;
+    connections?: Array<{ from: string; to: string; relation: string }>;
+    key_elements: string[];
+    relationships: string[];
+    study_tips: string[];
+  };
+  formatted_analysis: string;
+}
+
+export async function analyzeQuestionDiagram(params: {
+  dataUrl: string;
+  questionPrompt?: string;
+  subject?: string;
+  preferences?: {
+    labelFormat?: 'latex' | 'plain';
+    detailLevel?: 'concise' | 'standard' | 'detailed';
+    extractOcrText?: boolean;
+    extractLabels?: boolean;
+    extractSchematic?: boolean;
+    includeStudyTips?: boolean;
+  };
+}): Promise<DiagramAnalysisResult> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/analyze-diagram', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not analyze this diagram right now.');
+  }
+  return payload;
+}
+
+export interface TeaStandardTagSuggestion {
+  code: string;
+  objective: string;
+  framework: string;
+  confidence: number;
+}
+
+export async function suggestRubricTeaTags(params: {
+  title: string;
+  subject?: string;
+  gradeBand?: string;
+  summary?: string;
+  traits?: Array<{
+    name: string;
+    maxPoints: number;
+    bands?: Array<{ level: string; title: string; descriptor: string }>;
+  }>;
+}): Promise<{ suggestions: TeaStandardTagSuggestion[]; keywords: string[] }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/tag-rubric', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not auto-tag rubric TEA standard codes right now.');
+  }
+  return {
+    suggestions: Array.isArray(payload?.suggestions) ? payload.suggestions : [],
+    keywords: Array.isArray(payload?.keywords) ? payload.keywords : [],
+  };
+}
+
 export async function transcribeAudio(params: { audioBase64: string; mimeType: string }): Promise<{ text: string }> {
   const response = await fetch('/api/ai/transcribe', {
     method: 'POST',
@@ -336,3 +411,109 @@ export async function runStudyCompanion(params: {
 }
 
 
+
+export interface CalculusTrainingSample {
+  label: string;
+  timestampIndex: number;
+  scorePercent: number;
+  effortIndex: number;
+  activeMinutes: number;
+  interactionsPerMin: number;
+  stakesWeight: number;
+  timeEfficiency: number;
+  interactionRate: number;
+  blockDwell: number;
+  revisionDepth: number;
+  evidenceDensity: number;
+  focusIntegrity: number;
+  persistence: number;
+}
+
+export interface CalculusTrainingResult {
+  ok: boolean;
+  engine: string;
+  sampleCount: number;
+  epochs: number;
+  learningRate: number;
+  l2Alpha: number;
+  integrals: {
+    effortExposureSimpson: number;
+    effortExposureTrapezoidal: number;
+    quadratureErrorEstimate: number;
+    masteryExposureSimpson: number;
+    meanEffortOverInterval: number;
+    meanMasteryOverInterval: number;
+    cognitiveWorkIntegral: number;
+    effortMasteryGapIntegral: number;
+  };
+  derivatives: {
+    latestMasteryVelocity: number;
+    latestMasteryAcceleration: number;
+    latestEffortVelocity: number;
+    meanMarginalReturn: number;
+    series: Array<{
+      label: string;
+      dM_dt: number;
+      d2M_dt2: number;
+      dE_dt: number;
+      dM_dE: number;
+    }>;
+  };
+  limits: {
+    asymptoticMasteryCeiling: number;
+    intrinsicGrowthRateR: number;
+    forgettingDecayConstantK: number;
+    retentionHalfLifeDays: number;
+    asymptoticRetentionFloor: number;
+    instantaneousInteractionLimit: number;
+    gradientNormLimit: number;
+  };
+  optimization: {
+    initialLoss: number;
+    finalLoss: number;
+    lossReductionPercent: number;
+    bias: number;
+    rmsePercent: number;
+    r2: number;
+    finiteDiffCheckMaxError: number;
+    optimalRecencyLambda: number;
+    recommendedMasteryWeight: number;
+    recommendedEffortWeight: number;
+    learnedWeights: {
+      timeEfficiency: number;
+      interactionRate: number;
+      blockDwell: number;
+      revisionDepth: number;
+      evidenceDensity: number;
+      focusIntegrity: number;
+      persistence: number;
+    };
+    featureDiagnostics: Array<{
+      key: string;
+      label: string;
+      weight: number;
+      weightPercent: number;
+      partialDerivative: number;
+      hessianCurvature: number;
+    }>;
+    lossCurve: Array<{ epoch: number; loss: number; gradNorm: number }>;
+  };
+}
+
+export async function trainCalculusModel(params: {
+  samples: CalculusTrainingSample[];
+  epochs?: number;
+  learningRate?: number;
+  l2Alpha?: number;
+}): Promise<CalculusTrainingResult> {
+  const response = await fetch('/api/ai/train-calculus', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not run the Python calculus AI trainer.');
+  }
+  return payload as CalculusTrainingResult;
+}

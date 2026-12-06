@@ -29,6 +29,7 @@ import {
   Printer,
   RefreshCw,
   Save,
+  ScanEye,
   Search,
   Send,
   Settings2,
@@ -54,12 +55,14 @@ import {
   WorkspaceClient,
 } from '../lib/cloudClient';
 import {
+  analyzeQuestionDiagram,
   analyzeWorkspaceFile,
   generateStudyDiagram,
   invokeLearningAI,
   runGeminiDecision,
   scribeExamText,
 } from '../lib/geminiClient';
+import { computePaperRigorReport } from '../lib/adaptiveEffortEngine';
 import { hasMathNotation, MARKDOWN_TABLE_TEMPLATES } from '../lib/mathFormat';
 import {
   CURRICULUM_BOARDS,
@@ -111,11 +114,29 @@ import {
   updateDynamicQuestionSlot,
 } from '../lib/subjectHierarchy';
 import { CommandTermToolbar } from './CommandTermToolbar';
+import { DiagramAnalyzerPanel } from './DiagramAnalyzerPanel';
+import { DiagramPreferencesModal } from './DiagramPreferencesModal';
 import { FunctionPlotter } from './FunctionPlotter';
 import { GradingMatrix } from './GradingMatrix';
+import { appendFormattedTable } from '../lib/richTableBlocks';
+import {
+  DiagramAnalyzerPreferences,
+  StructuredDiagramAnalysis,
+  loadDiagramPreferences,
+  saveDiagramPreferences,
+} from '../lib/diagramBlocks';
+import {
+  RubricTemplate,
+  formatRubricAsMarkdownTable,
+  formatRubricForAnswerKey,
+} from '../lib/rubricTemplates';
 import { MathText, MathToolbar } from './MathText';
+import { RichContentEditor } from './RichContentEditor';
+import { RubricTemplatesModal } from './RubricTemplatesModal';
+import { type CopyPaperDraftPayload } from './CopyPaperModal';
 import {
   Button,
+  ConfirmDialog,
   Empty,
   Field,
   MathGuideModal,
@@ -132,6 +153,7 @@ type StudioCell = 'questions' | 'settings' | 'students' | 'grading';
 export function Builder({
   workspace,
   assessment,
+  initialDraft = null,
   lockQuestions = false,
   subjects,
   criteria,
@@ -139,11 +161,13 @@ export function Builder({
   onCancel,
   onSaved,
   onOpenGrader,
+  onOpenCopyPaper,
   practiceOnly = false,
   injectedQuestions = null,
 }: {
   workspace: WorkspaceClient;
   assessment: any;
+  initialDraft?: CopyPaperDraftPayload | null;
   lockQuestions?: boolean;
   subjects: any[];
   criteria: any[];
@@ -156,6 +180,7 @@ export function Builder({
     keepOpen?: boolean;
   }) => Promise<void> | void;
   onOpenGrader?: (attempt: any, paper: any) => void;
+  onOpenCopyPaper?: () => void;
   practiceOnly?: boolean;
   injectedQuestions?: { nonce: number; questions: any[] } | null;
 }) {
@@ -227,9 +252,24 @@ export function Builder({
   ]);
   const [openQuestion, setOpenQuestion] = useState(0);
   const [sectionFilterId, setSectionFilterId] = useState<string>('all');
+  const [addItemMenuOpen, setAddItemMenuOpen] = useState(false);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<{
+    index: number;
+    isSection: boolean;
+    label: string;
+    childIndices: number[];
+  } | null>(null);
+  const [diagramAnalyzeBusyIdx, setDiagramAnalyzeBusyIdx] = useState<number | null>(null);
+  const [diagramAnalyzerEnabled, setDiagramAnalyzerEnabled] = useState<Record<number, boolean>>({});
+  const [diagramAnalysisResults, setDiagramAnalysisResults] = useState<Record<number, StructuredDiagramAnalysis>>({});
+  const [diagramAnalysisPrefSig, setDiagramAnalysisPrefSig] = useState<Record<number, string>>({});
+  const [diagramPrefs, setDiagramPrefs] = useState<DiagramAnalyzerPreferences>(() => loadDiagramPreferences());
+  const [diagramPrefsOpen, setDiagramPrefsOpen] = useState(false);
+  const [rubricLibraryOpen, setRubricLibraryOpen] = useState(false);
+  const [rubricTargetIdx, setRubricTargetIdx] = useState<number | null>(null);
   const [importText, setImportText] = useState('');
   const [fileName, setFileName] = useState('');
-  const [scriberOpen, setScriberOpen] = useState(true);
+  const [scriberOpen, setScriberOpen] = useState(false);
   const [statementOfInquiry, setStatementOfInquiry] = useState('');
   const [includeSectionsInAi, setIncludeSectionsInAi] = useState(true);
   const [board, setBoard] = useState<CurriculumBoard>('IB');
@@ -670,6 +710,9 @@ export function Builder({
       const dataUrl = await compressImageToDataUrl(file);
       updateQuestion(index, { image_data_url: dataUrl });
       showToast(`Attached "${file.name}" to item.`, 'success');
+      if (diagramAnalyzerEnabled[index] && diagramPrefs.autoAnalyzeOnUpload) {
+        void analyzeDiagramAt(index, dataUrl);
+      }
     } catch (error) {
       showToast(messageOf(error) || 'Could not attach image.', 'error');
     }
@@ -1561,10 +1604,167 @@ export function Builder({
     showToast('Updated section & question labels using SectionNumber.QuestionNumber (e.g. 1.1, 1.2, 2.1).', 'success');
   };
 
-  const addQuestion = (kind: 'long' | 'section' | 'content' = 'long') => {
+  useEffect(() => {
+    if (!initialDraft || assessment?.id) return;
+    setForm((prev) => ({
+      ...prev,
+      title: initialDraft.title || prev.title,
+      subject_id: initialDraft.subject_id || '',
+      subject_label: initialDraft.subject_label || '',
+      topic: initialDraft.topic || '',
+      grade: initialDraft.grade || '',
+      instructions: initialDraft.instructions || '',
+    }));
+    if (Array.isArray(initialDraft.questions) && initialDraft.questions.length > 0) {
+      setQuestions(
+        computeHierarchicalQuestionLabels(initialDraft.questions, { preserveCustomNonNumeric: true }),
+      );
+      setOpenQuestion(0);
+      setSectionFilterId('all');
+    }
+  }, [initialDraft, assessment?.id]);
+
+  const rigorReport = useMemo(() => computePaperRigorReport(questions), [questions]);
+
+  const analyzeDiagramAt = async (index: number, dataUrlOverride?: string) => {
+    const q = questions[index];
+    const targetDataUrl = dataUrlOverride || q?.image_data_url || '';
+    if (!targetDataUrl) {
+      showToast('Attach or generate a diagram image first.', 'error');
+      return;
+    }
+    setDiagramAnalyzeBusyIdx(index);
+    try {
+      const subjectName =
+        subjects.find((s) => s.id === form.subject_id)?.name || form.subject_label || 'General';
+      const res = await analyzeQuestionDiagram({
+        dataUrl: targetDataUrl,
+        questionPrompt: q?.prompt || '',
+        subject: subjectName,
+        preferences: {
+          labelFormat: diagramPrefs.labelFormat,
+          detailLevel: diagramPrefs.detailLevel,
+          extractOcrText: diagramPrefs.extractOcrText,
+          extractLabels: diagramPrefs.extractLabels,
+          extractSchematic: diagramPrefs.extractSchematic,
+          includeStudyTips: diagramPrefs.includeStudyTips,
+        },
+      });
+      const text = String(res?.formatted_analysis || '').trim();
+      if (!text && !res?.analysis) throw new Error('No analysis text returned.');
+      if (res?.analysis) {
+        setDiagramAnalysisResults((prev) => ({ ...prev, [index]: res.analysis }));
+        setDiagramAnalysisPrefSig((prev) => ({
+          ...prev,
+          [index]: `${diagramPrefs.labelFormat}|${diagramPrefs.detailLevel}|${diagramPrefs.extractOcrText}|${diagramPrefs.extractLabels}|${diagramPrefs.extractSchematic}|${diagramPrefs.includeStudyTips}`,
+        }));
+      }
+      if (text && diagramPrefs.autoUpdateCaption) {
+        updateQuestion(index, { media_caption: text });
+      }
+      showToast(
+        `Extracted structured diagram blocks (${diagramPrefs.labelFormat === 'latex' ? 'LaTeX' : 'plain text'} · ${diagramPrefs.detailLevel}).`,
+        'success',
+      );
+    } catch (err) {
+      showToast(messageOf(err) || 'Could not analyze diagram right now.', 'error');
+    } finally {
+      setDiagramAnalyzeBusyIdx(null);
+    }
+  };
+
+  const insertStructuredDiagramTextBlock = (index: number, markdown: string, diagramType: string) => {
+    const clientId = crypto.randomUUID ? crypto.randomUUID() : `diag-${Date.now()}-${index}`;
+    const qLabel = questions[index]?.label || `${index + 1}`;
+    const newBlock = {
+      client_id: clientId,
+      parent_id: null,
+      subpart_style: 'alpha',
+      block_role: 'text',
+      label: `Diagram Breakdown (Q${qLabel})`,
+      prompt: markdown,
+      source: `AI Vision · ${diagramType}`,
+      image_data_url: '',
+      media_caption: '',
+      youtube_url: '',
+      youtube_start: 0,
+      youtube_end: 0,
+      graph_config: '',
+      split_stimulus: false,
+      proof_mode: false,
+      bloom_level: 'Understand',
+      video_data_url: '',
+      geogebra_config: '',
+      reference_files: [],
+      question_type: 'content',
+      options: [],
+      marks: 0,
+      criteria: [],
+    };
+    setQuestions((list) => {
+      const next = [...list];
+      next.splice(index, 0, newBlock);
+      return computeHierarchicalQuestionLabels(next, { preserveCustomNonNumeric: true });
+    });
+    setOpenQuestion(index);
+    showToast(`Inserted structured "${diagramType}" text block above Q${qLabel}.`, 'success');
+  };
+
+  const insertRubricInstructionBlock = (template: RubricTemplate) => {
+    const clientId = crypto.randomUUID ? crypto.randomUUID() : `rubric-${Date.now()}`;
+    const newBlock = {
+      client_id: clientId,
+      parent_id: null,
+      subpart_style: 'alpha',
+      block_role: 'instruction',
+      label: `Rubric: ${template.standardCode}`,
+      prompt: formatRubricAsMarkdownTable(template),
+      source: 'instruction',
+      image_data_url: '',
+      media_caption: '',
+      youtube_url: '',
+      youtube_start: 0,
+      youtube_end: 0,
+      graph_config: '',
+      split_stimulus: false,
+      proof_mode: false,
+      bloom_level: 'Understand',
+      video_data_url: '',
+      geogebra_config: '',
+      reference_files: [],
+      question_type: 'content',
+      options: [],
+      marks: 0,
+      criteria: [],
+    };
+    setQuestions((list) => {
+      const next = [...list, newBlock];
+      return computeHierarchicalQuestionLabels(next, { preserveCustomNonNumeric: true });
+    });
+    setOpenQuestion(questions.length);
+    showToast(`Added "${template.title}" rubric block to your paper.`, 'success');
+  };
+
+  const getContentRole = (q: any): 'section' | 'instruction' | 'text' | 'question' => {
+    if (q?.question_type === 'section') return 'section';
+    if (q?.question_type === 'content') {
+      const lbl = String(q?.label || '').trim().toLowerCase();
+      const src = String(q?.source || '').trim().toLowerCase();
+      if (q?.block_role === 'instruction' || src === 'instruction' || /^(instruction|direction|guidance|candidate note)/.test(lbl)) {
+        return 'instruction';
+      }
+      return 'text';
+    }
+    return 'question';
+  };
+
+  const addQuestion = (kind: 'long' | 'section' | 'content' | 'instruction' | 'text' = 'long') => {
+    setAddItemMenuOpen(false);
     const nextIndex = questions.length;
     const nextSectionNum = questions.filter((q) => q.question_type === 'section').length + 1;
     const clientId = crypto.randomUUID ? crypto.randomUUID() : `q-${Date.now()}-${nextIndex}`;
+    const isInstruction = kind === 'instruction';
+    const isTextBlock = kind === 'content' || kind === 'text';
     const newItem =
       kind === 'section'
         ? {
@@ -1591,21 +1791,22 @@ export function Builder({
             marks: 0,
             criteria: [],
           }
-        : kind === 'content'
+        : isInstruction || isTextBlock
           ? {
               client_id: clientId,
               parent_id: null,
               subpart_style: 'alpha',
-              label: '',
+              block_role: isInstruction ? 'instruction' : 'text',
+              label: isInstruction ? 'Instructions' : 'Reading Text / Source',
               prompt: '',
-              source: '',
+              source: isInstruction ? 'Instruction' : 'Text',
               image_data_url: '',
               media_caption: '',
               youtube_url: '',
               youtube_start: 0,
               youtube_end: 0,
               graph_config: '',
-              split_stimulus: true,
+              split_stimulus: !isInstruction,
               proof_mode: false,
               bloom_level: 'Understand',
               video_data_url: '',
@@ -1734,12 +1935,43 @@ export function Builder({
     setOpenQuestion(index + 1);
   };
 
-  const removeQuestion = (index: number) => {
+  const requestRemoveQuestion = (index: number) => {
+    if (lockQuestions) return;
+    const target = questions[index];
+    if (!target) return;
+    const isSec = target.question_type === 'section';
+    const childIndices: number[] = [];
+    if (isSec) {
+      for (let i = index + 1; i < questions.length; i += 1) {
+        if (questions[i]?.question_type === 'section') break;
+        childIndices.push(i);
+      }
+    }
+    const role = getContentRole(target);
+    const label =
+      role === 'section'
+        ? target.label || 'Section'
+        : role === 'instruction'
+          ? target.label || 'Instructions block'
+          : role === 'text'
+            ? target.label || 'Text / Source block'
+            : `Question ${target.label || index + 1}`;
+    setPendingDeleteItem({ index, isSection: isSec, label, childIndices });
+  };
+
+  const confirmRemoveQuestion = (includeChildren = false) => {
+    if (!pendingDeleteItem) return;
+    const { index, childIndices, label } = pendingDeleteItem;
+    const removeSet = new Set<number>([index, ...(includeChildren ? childIndices : [])]);
     setQuestions((list) => {
-      const target = list[index];
-      const removedKeys = new Set([target?.id, target?.client_id].filter(Boolean).map(String));
+      const removedKeys = new Set<string>();
+      for (const idx of removeSet) {
+        const it = list[idx];
+        if (it?.id) removedKeys.add(String(it.id));
+        if (it?.client_id) removedKeys.add(String(it.client_id));
+      }
       const next = list
-        .filter((_, i) => i !== index)
+        .filter((_, i) => !removeSet.has(i))
         .map((item) =>
           removedKeys.has(String(item.parent_id || ''))
             ? { ...item, parent_id: null }
@@ -1747,7 +1979,15 @@ export function Builder({
         );
       return computeHierarchicalQuestionLabels(next, { preserveCustomNonNumeric: true });
     });
-    setOpenQuestion((open) => Math.max(0, open > index ? open - 1 : Math.min(open, questions.length - 2)));
+    setOpenQuestion((open) => Math.max(0, Math.min(open > index ? open - removeSet.size : open, Math.max(0, questions.length - removeSet.size - 1))));
+    setSectionFilterId('all');
+    setPendingDeleteItem(null);
+    showToast(
+      includeChildren && childIndices.length
+        ? `Removed ${label} and ${childIndices.length} item${childIndices.length === 1 ? '' : 's'}.`
+        : `Removed ${label}.`,
+      'success',
+    );
   };
 
   // Cell 3 Computed Attempt Stats & Messages
@@ -2282,14 +2522,17 @@ export function Builder({
                 </div>
               </div>
               <div className="studio-add-strip">
+                <Button type="button" variant="secondary" disabled={lockQuestions} onClick={() => addQuestion('instruction')}>
+                  <FileText size={14} /> Instruction
+                </Button>
+                <Button type="button" variant="secondary" disabled={lockQuestions} onClick={() => addQuestion('text')}>
+                  <Text size={14} /> Text
+                </Button>
                 <Button type="button" variant="secondary" disabled={lockQuestions} onClick={() => addQuestion('long')}>
                   <Plus size={14} /> Question
                 </Button>
                 <Button type="button" variant="secondary" disabled={lockQuestions} onClick={() => addQuestion('section')}>
                   <Heading2 size={14} /> Section
-                </Button>
-                <Button type="button" variant="secondary" disabled={lockQuestions} onClick={() => addQuestion('content')}>
-                  <Text size={14} /> Content
                 </Button>
               </div>
               <div className="studio-outline-list">
@@ -2360,12 +2603,74 @@ export function Builder({
             <main className="studio-canvas">
               <div className="studio-canvas-header">
                 <div>
-                  <h2>Sections, TBAs &amp; Questions (1.1, 1.2…)</h2>
+                  <h2>Instructions, Text &amp; Questions</h2>
                   <p>
-                    Organize your paper into sections with clear TBA instructions, and keep child questions neatly grouped underneath.
+                    Clearly separate Instructions, Reading Text / Sources, Sections, and Questions — just like a real digital exam paper.
                   </p>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="builder-canvas-actions">
+                  {!lockQuestions && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        setRubricTargetIdx(openQuestion >= 0 && openQuestion < questions.length ? openQuestion : null);
+                        setRubricLibraryOpen(true);
+                      }}
+                      title="Browse standardized TEA (STAAR, TEKS, TELPAS) and IB MYP rubric templates"
+                    >
+                      <BookMarked size={14} /> Rubric Templates
+                    </Button>
+                  )}
+                  {onOpenCopyPaper && !lockQuestions && (
+                    <Button type="button" variant="secondary" onClick={onOpenCopyPaper}>
+                      <Upload size={14} /> Copy Paper
+                    </Button>
+                  )}
+                  {!lockQuestions && (
+                    <div className="add-item-picker">
+                      <Button
+                        type="button"
+                        aria-expanded={addItemMenuOpen}
+                        aria-haspopup="menu"
+                        onClick={() => setAddItemMenuOpen((prev) => !prev)}
+                      >
+                        <Plus size={15} /> Add Item <ChevronDown size={14} />
+                      </Button>
+                      {addItemMenuOpen && (
+                        <div className="add-item-menu" role="menu" aria-label="Choose content type to add">
+                          <button type="button" role="menuitem" onClick={() => addQuestion('instruction')}>
+                            <FileText size={15} />
+                            <span>
+                              <strong>Instruction</strong>
+                              <small>Candidate rules, timing, or directions</small>
+                            </span>
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => addQuestion('text')}>
+                            <Text size={15} />
+                            <span>
+                              <strong>Text</strong>
+                              <small>Reading passage, case study, or stimulus</small>
+                            </span>
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => addQuestion('long')}>
+                            <HelpCircle size={15} />
+                            <span>
+                              <strong>Question</strong>
+                              <small>Gradable response (essay, short, MCQ, math)</small>
+                            </span>
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => addQuestion('section')}>
+                            <Heading2 size={15} />
+                            <span>
+                              <strong>Section</strong>
+                              <small>Named divider grouping items (1.1, 1.2…)</small>
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {!lockQuestions && questions.some((q) => q.question_type === 'section') && (
                     <Button
                       type="button"
@@ -2381,6 +2686,20 @@ export function Builder({
                   </strong>
                 </div>
               </div>
+
+              {rigorReport.gradableCount > 0 && (
+                <div className="builder-rigor-strip" aria-label="Paper rigor calibration summary">
+                  <span>
+                    <strong>Rigor Calibration:</strong> {rigorReport.rigorScore}/100 ({rigorReport.tierLabel})
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>Higher-order marks: {rigorReport.higherOrderShare}%</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Markschemes: {rigorReport.markschemeCoverage}%</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Stimulus / diagrams: {rigorReport.stimulusCoverage}%</span>
+                </div>
+              )}
 
               {lockQuestions && (
                 <div className="locked-note">
@@ -2536,58 +2855,104 @@ export function Builder({
                   const decisionState = decisionByIndex[index];
                   const isSubpart = Boolean(question.parent_id);
 
+                  const blockRole = getContentRole(question);
+                  const roleTitle =
+                    blockRole === 'section'
+                      ? 'Section'
+                      : blockRole === 'instruction'
+                        ? 'Instructions'
+                        : blockRole === 'text'
+                          ? 'Text / Source'
+                          : 'Question';
+                  const itemDeleteLabel =
+                    blockRole === 'section'
+                      ? `Delete section '${question.label || index + 1}'`
+                      : blockRole === 'instruction'
+                        ? `Delete instruction block ${index + 1}`
+                        : blockRole === 'text'
+                          ? `Delete text block ${index + 1}`
+                          : `Delete question '${question.label || index + 1}'`;
+
                   return (
                     <article
                       className={
                         'question-editor ' +
-                        (isSection ? 'is-section-card ' : isContent ? 'is-content-card ' : '') +
+                        (blockRole === 'section'
+                          ? 'is-section-card '
+                          : blockRole === 'instruction'
+                            ? 'is-content-card is-instruction-card '
+                            : blockRole === 'text'
+                              ? 'is-content-card is-text-card '
+                              : 'is-question-card ') +
                         (isNestedChild ? 'is-section-child ' : '') +
                         (isSubpart ? 'is-subpart-card ' : '') +
                         (expanded ? 'expanded' : '')
                       }
                       key={question.id || question.client_id || 'new-' + index}
                     >
-                      <button
-                        type="button"
-                        className="question-summary"
-                        aria-expanded={expanded}
-                        onClick={() => setOpenQuestion(expanded ? -1 : index)}
-                      >
-                        <span className="question-index">
-                          {isSection ? <Heading2 size={15} /> : isContent ? <Text size={15} /> : question.label || index + 1}
-                        </span>
-                        <span className="question-summary-copy">
-                          <strong>
-                            {isSection
-                              ? `${question.label || 'Section'}${itemSection ? ` · ${itemSection.gradableCount} Qs (${itemSection.totalMarks} marks)` : ''}`
-                              : isContent
-                                ? question.label || 'Text / Content Block'
-                                : `${isSubpart ? 'Subpart' : 'Question'} ${question.label || index + 1}`}
-                          </strong>
-                          <span>
-                            <MathText text={summary} />
+                      <div className="question-summary-row">
+                        <button
+                          type="button"
+                          className="question-summary"
+                          aria-expanded={expanded}
+                          onClick={() => setOpenQuestion(expanded ? -1 : index)}
+                        >
+                          <span className="question-index">
+                            {isSection ? <Heading2 size={15} /> : blockRole === 'instruction' ? <FileText size={15} /> : isContent ? <Text size={15} /> : question.label || index + 1}
                           </span>
-                          {isSection && question.source?.trim() && (
-                            <span className="section-tba-preview">
-                              <strong>TBA:</strong> {question.source}
+                          <span className="question-summary-copy">
+                            <span className={`block-role-kicker role-${blockRole}`}>
+                              {roleTitle}
+                              {isSection && itemSection ? ` · ${itemSection.gradableCount} Qs · ${itemSection.totalMarks} marks` : ''}
+                              {!isSection && isContent ? ' · Non-graded block' : ''}
                             </span>
-                          )}
-                          <small>
-                            {typeNames[question.question_type] || 'Long answer'}
-                            {!isSection && !isContent
-                              ? rollup.childCount > 0
-                                ? ` · Own ${question.marks || 0}m (Total w/ subparts: ${rollup.rolledUpMarks}m)`
-                                : ` · ${question.marks || 0} marks`
-                              : ''}
-                            {question.criteria?.length ? ` · ${question.criteria.length} criteria` : ''}
-                            {question.image_data_url ? ' · Diagram' : ''}
-                            {youtubeParsed ? ' · YouTube' : ''}
-                            {question.graph_config ? ' · Live Plot' : ''}
-                            {question.proof_mode ? ' · Proof Mode' : ''}
-                          </small>
-                        </span>
-                        <ChevronDown className={expanded ? 'summary-chevron open' : 'summary-chevron'} size={17} />
-                      </button>
+                            <strong>
+                              {isSection
+                                ? question.label || 'Section'
+                                : blockRole === 'instruction'
+                                  ? question.label || 'Instructions'
+                                  : isContent
+                                    ? question.label || 'Reading Text / Source'
+                                    : `${isSubpart ? 'Subpart' : 'Question'} ${question.label || index + 1}`}
+                            </strong>
+                            <span>
+                              <MathText text={summary} />
+                            </span>
+                            {isSection && question.source?.trim() && (
+                              <span className="section-tba-preview">
+                                <strong>TBA:</strong> {question.source}
+                              </span>
+                            )}
+                            <small>
+                              {isContent ? (blockRole === 'instruction' ? 'Instruction block' : 'Reading text / stimulus') : typeNames[question.question_type] || 'Long answer'}
+                              {!isSection && !isContent
+                                ? rollup.childCount > 0
+                                  ? ` · Own ${question.marks || 0}m (Total w/ subparts: ${rollup.rolledUpMarks}m)`
+                                  : ` · ${question.marks || 0} marks`
+                                : ''}
+                              {question.criteria?.length ? ` · ${question.criteria.length} criteria` : ''}
+                              {question.image_data_url ? ' · Diagram attached' : ''}
+                              {question.image_data_url && question.media_caption ? ' · AI analysis ready' : ''}
+                              {youtubeParsed ? ' · YouTube' : ''}
+                              {question.graph_config ? ' · Live Plot' : ''}
+                              {question.proof_mode ? ' · Proof Mode' : ''}
+                            </small>
+                          </span>
+                          <ChevronDown className={expanded ? 'summary-chevron open' : 'summary-chevron'} size={17} />
+                        </button>
+                        {!lockQuestions && (
+                          <button
+                            type="button"
+                            className="icon-button danger-ink question-card-delete-btn"
+                            onClick={() => requestRemoveQuestion(index)}
+                            title={itemDeleteLabel}
+                            aria-label={itemDeleteLabel}
+                          >
+                            <Trash2 size={15} />
+                            <span className="delete-btn-text">Delete</span>
+                          </button>
+                        )}
+                      </div>
 
                       {expanded && (
                         <fieldset disabled={lockQuestions} className="question-editor-body">
@@ -2695,9 +3060,9 @@ export function Builder({
                               <button
                                 type="button"
                                 className="icon-button danger-ink"
-                                onClick={() => removeQuestion(index)}
-                                title="Remove"
-                                aria-label={'Remove item ' + (index + 1)}
+                                onClick={() => requestRemoveQuestion(index)}
+                                title="Delete item"
+                                aria-label={itemDeleteLabel}
                               >
                                 <Trash2 size={15} />
                               </button>
@@ -2755,13 +3120,37 @@ export function Builder({
                                 variant="quiet"
                                 onClick={() =>
                                   updateQuestion(index, {
-                                    prompt: `${question.prompt || ''}${MARKDOWN_TABLE_TEMPLATES[0].markdown}`,
+                                    prompt: appendFormattedTable(question.prompt || '', 2, 3),
                                   })
                                 }
-                                title="Insert clean formatted Markdown table"
+                                title="Insert directly editable formatted table"
                               >
                                 <Table2 size={13} /> Insert Table
                               </Button>
+                              {!isSection && (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={Boolean(diagramAnalyzerEnabled[index])}
+                                  className={
+                                    'diagram-analyzer-toggle-btn ' +
+                                    (diagramAnalyzerEnabled[index] ? 'is-on' : '')
+                                  }
+                                  onClick={() =>
+                                    setDiagramAnalyzerEnabled((prev) => ({
+                                      ...prev,
+                                      [index]: !prev[index],
+                                    }))
+                                  }
+                                  title="Toggle AI Vision Diagram Analyzer to extract text, labels, and schematic structures from uploaded images"
+                                >
+                                  <ScanEye size={13} />
+                                  <span>Diagram Analyzer</span>
+                                  <span className="diagram-toggle-track" aria-hidden="true">
+                                    <span className="diagram-toggle-thumb" />
+                                  </span>
+                                </button>
+                              )}
                               <Button
                                 type="button"
                                 variant="quiet"
@@ -2779,6 +3168,45 @@ export function Builder({
                                 updateQuestion(index, {
                                   prompt: question.prompt ? `${question.prompt} ${snippet}` : snippet,
                                 })
+                              }
+                            />
+                          )}
+                          {!isSection && diagramAnalyzerEnabled[index] && (
+                            <DiagramAnalyzerPanel
+                              imageDataUrl={question.image_data_url}
+                              subject={subjects.find((s) => s.id === form.subject_id)?.name || form.subject_label || 'General'}
+                              questionPrompt={question.prompt || ''}
+                              busy={diagramAnalyzeBusyIdx === index}
+                              analysis={diagramAnalysisResults[index] || null}
+                              preferences={diagramPrefs}
+                              prefsChangedSinceAnalysis={
+                                Boolean(diagramAnalysisPrefSig[index]) &&
+                                diagramAnalysisPrefSig[index] !==
+                                  `${diagramPrefs.labelFormat}|${diagramPrefs.detailLevel}|${diagramPrefs.extractOcrText}|${diagramPrefs.extractLabels}|${diagramPrefs.extractSchematic}|${diagramPrefs.includeStudyTips}`
+                              }
+                              onOpenPreferences={() => setDiagramPrefsOpen(true)}
+                              onUploadFile={(file) => void uploadImageFileToQuestion(index, file)}
+                              onRunAnalysis={() => void analyzeDiagramAt(index)}
+                              onInsertIntoEditor={(md) => {
+                                const current = String(question.prompt || '').trim();
+                                updateQuestion(index, {
+                                  prompt: current ? `${current}\n\n${md}` : md,
+                                });
+                                showToast('Inserted structured diagram blocks into editor.', 'success');
+                              }}
+                              onInsertAsTextBlock={(md, diagramType) =>
+                                insertStructuredDiagramTextBlock(index, md, diagramType)
+                              }
+                              onInsertIntoSource={
+                                !isContent
+                                  ? (md) => {
+                                      const current = String(question.source || '').trim();
+                                      updateQuestion(index, {
+                                        source: current ? `${current}\n\n${md}` : md,
+                                      });
+                                      showToast('Added diagram extraction to supporting text.', 'success');
+                                    }
+                                  : undefined
                               }
                             />
                           )}
@@ -2812,21 +3240,14 @@ export function Builder({
                           ) : isContent ? (
                             <>
                               <Field label="Content text">
-                                <textarea
+                                <RichContentEditor
                                   rows={5}
-                                  value={question.prompt}
-                                  onChange={(e) => updateQuestion(index, { prompt: e.target.value })}
-                                  placeholder="Paste or type any reading, case study, formula sheet, dataset, or notes directly."
+                                  value={question.prompt || ''}
+                                  onChange={(next) => updateQuestion(index, { prompt: next })}
+                                  placeholder="Type or paste reading passages, case studies, instructions, or datasets. Click Insert Table to edit formatted tables inline."
+                                  showInsertTableChip
                                 />
                               </Field>
-                              {hasMathNotation(question.prompt) && (
-                                <div className="math-live-preview">
-                                  <span>Math Preview:</span>
-                                  <div>
-                                    <MathText text={question.prompt} />
-                                  </div>
-                                </div>
-                              )}
                               <div className="question-media-field">
                                 <div className="question-media-bar">
                                   <label className="button secondary media-upload-btn">
@@ -2881,6 +3302,26 @@ export function Builder({
                                       src={question.image_data_url}
                                       alt={question.label || 'Content block attachment'}
                                     />
+                                    <div className="diagram-analysis-box">
+                                      <div className="diagram-analysis-head">
+                                        <strong>Descriptive Diagram Study Analysis</strong>
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          disabled={diagramAnalyzeBusyIdx === index}
+                                          onClick={() => analyzeDiagramAt(index)}
+                                        >
+                                          <Sparkles size={13} />
+                                          {diagramAnalyzeBusyIdx === index ? 'Analyzing diagram…' : 'Analyze Diagram (AI)'}
+                                        </Button>
+                                      </div>
+                                      <textarea
+                                        rows={3}
+                                        value={question.media_caption || ''}
+                                        onChange={(e) => updateQuestion(index, { media_caption: e.target.value })}
+                                        placeholder="Click 'Analyze Diagram (AI)' to generate a student-friendly descriptive breakdown of labels, axes, and relationships."
+                                      />
+                                    </div>
                                   </div>
                                 )}
                                 {question.video_data_url && (
@@ -2893,37 +3334,23 @@ export function Builder({
                           ) : (
                             <>
                               <Field label="Question text">
-                                <textarea
+                                <RichContentEditor
                                   rows={3}
-                                  value={question.prompt}
-                                  onChange={(e) => updateQuestion(index, { prompt: e.target.value })}
-                                  placeholder="Write the question students will answer. Use $x^2$ or $$\\frac{a}{b}$$ for equations."
+                                  value={question.prompt || ''}
+                                  onChange={(next) => updateQuestion(index, { prompt: next })}
+                                  placeholder="Write the question students will answer. Click Insert Table for live formatted tables, or use $x^2$ for math."
                                 />
                               </Field>
-                              {(hasMathNotation(question.prompt) || String(question.prompt || '').includes('|')) && (
-                                <div className="math-live-preview">
-                                  <span>Rendered Math &amp; Table Preview:</span>
-                                  <div>
-                                    <MathText text={question.prompt} />
-                                  </div>
-                                </div>
-                              )}
                               <Field label="Supporting text or excerpt (optional)">
-                                <textarea
+                                <RichContentEditor
                                   rows={2}
+                                  compact
                                   value={question.source || ''}
-                                  onChange={(e) => updateQuestion(index, { source: e.target.value })}
+                                  onChange={(next) => updateQuestion(index, { source: next })}
                                   placeholder="Optional context, excerpt, or data table accompanying this question."
+                                  showInsertTableChip
                                 />
                               </Field>
-                              {(hasMathNotation(question.source) || String(question.source || '').includes('|')) && (
-                                <div className="math-live-preview">
-                                  <span>Source Preview:</span>
-                                  <div>
-                                    <MathText text={question.source} />
-                                  </div>
-                                </div>
-                              )}
 
                               <div className="question-studio-toggles">
                                 <Toggle
@@ -3124,13 +3551,26 @@ export function Builder({
                                       src={question.image_data_url}
                                       alt={question.media_caption || `Diagram for question ${question.label || index + 1}`}
                                     />
-                                    <Field label="Diagram caption (optional)">
-                                      <input
+                                    <div className="diagram-analysis-box">
+                                      <div className="diagram-analysis-head">
+                                        <strong>Descriptive Diagram Study Analysis</strong>
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          disabled={diagramAnalyzeBusyIdx === index}
+                                          onClick={() => analyzeDiagramAt(index)}
+                                        >
+                                          <Sparkles size={13} />
+                                          {diagramAnalyzeBusyIdx === index ? 'Analyzing diagram…' : 'Analyze Diagram (AI)'}
+                                        </Button>
+                                      </div>
+                                      <textarea
+                                        rows={3}
                                         value={question.media_caption || ''}
                                         onChange={(e) => updateQuestion(index, { media_caption: e.target.value })}
-                                        placeholder="Figure 1: Supply & demand shift diagram"
+                                        placeholder="Caption or click 'Analyze Diagram (AI)' to generate a descriptive study analysis of labels, relationships, and exam checks for students."
                                       />
-                                    </Field>
+                                    </div>
                                   </div>
                                 )}
                                 {question.video_data_url && (
@@ -3183,6 +3623,18 @@ export function Builder({
                                 label="Answer guide"
                                 hint="Kept out of the live question. Server uses it for objective grading & AI rubric evaluation."
                               >
+                                <div className="answer-guide-toolbar">
+                                  <Button
+                                    type="button"
+                                    variant="quiet"
+                                    onClick={() => {
+                                      setRubricTargetIdx(index);
+                                      setRubricLibraryOpen(true);
+                                    }}
+                                  >
+                                    <BookMarked size={13} /> Insert TEA Rubric Template
+                                  </Button>
+                                </div>
                                 <textarea
                                   rows={2}
                                   value={question.answer_key || ''}
@@ -4181,14 +4633,14 @@ export function Builder({
                         </Field>
                       </div>
                       <Field
-                        label="SEB Quit / Rejoin Unlock Password (optional)"
-                        hint="Leave blank to disable easy quit inside generated .seb files. Stored hashed on server."
+                        label="SEB Quit / Proctor Unlock Password"
+                        hint="Always embedded hashed in generated .seb files so you are never locked out. If left blank, defaults to 'exitseb'."
                       >
                         <input
                           type="password"
                           value={form.seb_quit_password || ''}
                           onChange={(e) => setForm({ ...form, seb_quit_password: e.target.value })}
-                          placeholder="Set teacher unlock password inside SEB"
+                          placeholder="Custom quit password (default: exitseb)"
                         />
                       </Field>
                       <Toggle
@@ -4968,6 +5420,82 @@ export function Builder({
         }}
       />
 
+      <RubricTemplatesModal
+        open={rubricLibraryOpen}
+        onClose={() => setRubricLibraryOpen(false)}
+        activeQuestionLabel={(() => {
+          const idx = rubricTargetIdx ?? (openQuestion >= 0 && openQuestion < questions.length ? openQuestion : null);
+          if (idx === null || !questions[idx]) return undefined;
+          return `Q${questions[idx].label || idx + 1}`;
+        })()}
+        hasActiveQuestion={(() => {
+          const idx = rubricTargetIdx ?? (openQuestion >= 0 && openQuestion < questions.length ? openQuestion : null);
+          return idx !== null && Boolean(questions[idx]) && questions[idx].question_type !== 'section';
+        })()}
+        onApplyToAnswerKey={(template, syncMarks) => {
+          const idx = rubricTargetIdx ?? (openQuestion >= 0 && openQuestion < questions.length ? openQuestion : 0);
+          const q = questions[idx];
+          if (!q || lockQuestions) return;
+          const formatted = formatRubricForAnswerKey(template);
+          const existing = String(q.answer_key || '').trim();
+          const patch: Record<string, any> = {
+            answer_key: existing ? `${existing}\n\n${formatted}` : formatted,
+          };
+          if (syncMarks && q.question_type !== 'content' && q.question_type !== 'section') {
+            patch.marks = template.totalPoints;
+          }
+          updateQuestion(idx, patch);
+          showToast(
+            `Applied "${template.title}" to Q${q.label || idx + 1} answer guide${syncMarks ? ` (${template.totalPoints} marks)` : ''}.`,
+            'success',
+          );
+        }}
+        onInsertRubricBlock={(template) => {
+          if (lockQuestions) return;
+          insertRubricInstructionBlock(template);
+        }}
+        onInsertIntoPrompt={(template) => {
+          const idx = rubricTargetIdx ?? (openQuestion >= 0 && openQuestion < questions.length ? openQuestion : 0);
+          const q = questions[idx];
+          if (!q || lockQuestions) return;
+          const md = formatRubricAsMarkdownTable(template);
+          const existing = String(q.prompt || '').trim();
+          updateQuestion(idx, {
+            prompt: existing ? `${existing}\n\n${md}` : md,
+          });
+          showToast(`Inserted "${template.title}" table into Q${q.label || idx + 1}.`, 'success');
+        }}
+        onExportSuccess={(msg) => showToast(msg, 'success')}
+      />
+
+      <DiagramPreferencesModal
+        open={diagramPrefsOpen}
+        preferences={diagramPrefs}
+        currentLabels={(() => {
+          const activeAnalysis =
+            (openQuestion >= 0 ? diagramAnalysisResults[openQuestion] : null) ||
+            Object.values(diagramAnalysisResults).find((item) => item && ((item.labels?.length ?? 0) > 0 || (item.key_elements?.length ?? 0) > 0)) ||
+            null;
+          if (!activeAnalysis) return undefined;
+          if (Array.isArray(activeAnalysis.labels) && activeAnalysis.labels.length > 0) {
+            return activeAnalysis.labels;
+          }
+          return (activeAnalysis.key_elements || []).map((k: string) => ({
+            label: k,
+            role: 'Extracted diagram element',
+          }));
+        })()}
+        onClose={() => setDiagramPrefsOpen(false)}
+        onSave={(next) => {
+          setDiagramPrefs(next);
+          saveDiagramPreferences(next);
+          showToast(
+            `Saved Diagram Analyzer preferences (${next.labelFormat === 'latex' ? 'LaTeX labels' : 'Plain text'} · ${next.detailLevel}).`,
+            'success',
+          );
+        }}
+      />
+
       {paletteOpen && (
         <div className="modal-backdrop command-palette-backdrop" onClick={() => setPaletteOpen(false)}>
           <div className="command-palette-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Builder command palette">
@@ -5059,6 +5587,56 @@ export function Builder({
             </div>
           </div>
         </div>
+      )}
+
+      {pendingDeleteItem && (
+        pendingDeleteItem.isSection && pendingDeleteItem.childIndices.length > 0 ? (
+          <div className="modal-backdrop" role="presentation" onClick={() => setPendingDeleteItem(null)}>
+            <div
+              className="modal-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-section-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="modal-head">
+                <h2 id="delete-section-title">Delete {pendingDeleteItem.label}?</h2>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Close delete section dialog"
+                  onClick={() => setPendingDeleteItem(null)}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="muted" style={{ margin: 0 }}>
+                This section currently contains {pendingDeleteItem.childIndices.length}{' '}
+                {pendingDeleteItem.childIndices.length === 1 ? 'item' : 'items'}. Choose whether to remove only the section header or the section and all of its items.
+              </p>
+              <div className="modal-actions">
+                <Button type="button" variant="quiet" onClick={() => setPendingDeleteItem(null)}>
+                  Cancel
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => confirmRemoveQuestion(false)}>
+                  Header only
+                </Button>
+                <Button type="button" onClick={() => confirmRemoveQuestion(true)}>
+                  Delete section &amp; {pendingDeleteItem.childIndices.length} items
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <ConfirmDialog
+            open={Boolean(pendingDeleteItem)}
+            title={`Delete ${pendingDeleteItem.label}?`}
+            message={`Are you sure you want to remove "${pendingDeleteItem.label}" from this assessment draft?`}
+            confirmLabel="Delete"
+            onConfirm={() => confirmRemoveQuestion(false)}
+            onCancel={() => setPendingDeleteItem(null)}
+          />
+        )
       )}
     </div>
   );

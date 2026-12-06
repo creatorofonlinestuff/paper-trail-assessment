@@ -4,9 +4,65 @@ export interface SebConfigOptions {
   allowVirtualMachine?: boolean;
   blockScreenSharing?: boolean;
   quitPasswordHash?: string;
+  quitUrl?: string;
+  showTaskBar?: boolean;
   rejoinLock?: boolean;
   allowTrackedQuit?: boolean;
   browserViewMode?: number;
+}
+
+export const DEFAULT_SEB_QUIT_PASSWORD = 'exitseb';
+
+/**
+ * Reliably detects whether the app is currently running inside Safe Exam Browser
+ * (native SEB user-agent / JS bridge) or an explicit SEB kiosk route (`?seb=1`).
+ */
+export function isRunningInSeb(opts?: { userAgent?: string; search?: string; hasBridge?: boolean }): boolean {
+  const ua =
+    opts?.userAgent !== undefined
+      ? opts.userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  const search =
+    opts?.search !== undefined
+      ? opts.search
+      : typeof window !== 'undefined'
+        ? window.location.search || ''
+        : '';
+  const hasBridge =
+    opts?.hasBridge !== undefined
+      ? opts.hasBridge
+      : typeof window !== 'undefined' && Boolean((window as any).SafeExamBrowser);
+
+  if (hasBridge) return true;
+  if (/\bSEB\b|SafeExamBrowser/i.test(ua)) return true;
+  try {
+    const params = new URLSearchParams(search);
+    const flag = params.get('seb');
+    if (flag === '1' || flag === 'true' || params.has('seb_token')) return true;
+  } catch {
+    // Ignore malformed query string
+  }
+  return false;
+}
+
+export function buildSebQuitHref(origin: string): string {
+  const cleanOrigin = String(origin || '').replace(/\/+$/, '');
+  return cleanOrigin ? `${cleanOrigin}/api/seb/quit` : '/api/seb/quit';
+}
+
+export async function sha256HexBrowser(input: string): Promise<string> {
+  const text = String(input || '');
+  if (!text) return '';
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const encoded = new TextEncoder().encode(text);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  return '';
 }
 
 export interface ParsedSebConfig {
@@ -59,11 +115,16 @@ export function generateSebConfigXml(options: SebConfigOptions): string {
   const allowVm = options.allowVirtualMachine ? '<true/>' : '<false/>';
   const blockCapture = options.blockScreenSharing === false ? '<true/>' : '<false/>';
   const rejoinLock = options.rejoinLock !== false;
-  const allowQuitXml =
-    options.allowTrackedQuit || options.quitPasswordHash || !rejoinLock ? '<true/>' : '<false/>';
+  const allowQuit = Boolean(options.allowTrackedQuit || options.quitPasswordHash || !rejoinLock);
+  const allowQuitXml = allowQuit ? '<true/>' : '<false/>';
+  const ignoreExitKeysXml = allowQuit ? '<false/>' : '<true/>';
+  const showTaskBarXml = options.showTaskBar === false ? '<false/>' : '<true/>';
   const viewMode = Number.isFinite(Number(options.browserViewMode)) ? Number(options.browserViewMode) : rejoinLock ? 1 : 0;
   const quitLine = options.quitPasswordHash
     ? `  <key>hashedQuitPassword</key>\n  <string>${escapeXml(options.quitPasswordHash)}</string>\n`
+    : '';
+  const quitUrlLine = options.quitUrl
+    ? `  <key>quitURL</key>\n  <string>${escapeXml(normalizeUrlWithoutFragment(options.quitUrl))}</string>\n  <key>quitURLConfirm</key>\n  <false/>\n  <key>quitURLRestart</key>\n  <false/>\n`
     : '';
 
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -102,20 +163,26 @@ export function generateSebConfigXml(options: SebConfigOptions): string {
   <false/>
 ${quitLine}  <key>hideBrowserWindowToolbar</key>
   <true/>
+  <key>ignoreExitKeys</key>
+  ${ignoreExitKeysXml}
   <key>mainBrowserWindowHeight</key>
   <string>100%</string>
   <key>mainBrowserWindowWidth</key>
   <string>100%</string>
   <key>originatorVersion</key>
   <string>SEB_3.7</string>
-  <key>restartExamUseStartURL</key>
+${quitUrlLine}  <key>restartExamUseStartURL</key>
   <true/>
   <key>sendBrowserExamKey</key>
   <true/>
+  <key>showQuitButton</key>
+  ${allowQuitXml}
   <key>showReloadButton</key>
   <true/>
+  <key>showTaskBar</key>
+  ${showTaskBarXml}
   <key>showTime</key>
-  <false/>
+  <true/>
   <key>startURL</key>
   <string>${startUrl}</string>
 </dict>

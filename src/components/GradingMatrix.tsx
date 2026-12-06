@@ -106,6 +106,7 @@ export function GradingMatrix({
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number; studentName: string } | null>(null);
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
   const [aiSuggestion, setAiSuggestion] = useState<any>(null);
+  const [teacherContextNote, setTeacherContextNote] = useState('');
   const [localError, setLocalError] = useState('');
 
   // Embedded Multi-Board & Level Strictness Examiner (works automatically with zero forced save-to-library)
@@ -385,7 +386,14 @@ export function GradingMatrix({
         source: activeQuestion.source || '',
         answer_key: activeQuestion.answer_key || '',
         marks: activeQuestion.marks,
-        custom_prompt: customPromptText.trim(),
+        custom_prompt: [
+          customPromptText.trim(),
+          teacherContextNote.trim()
+            ? `Natural language teacher context for this specific student response: ${teacherContextNote.trim()}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         strictness,
         board: curriculumBoard,
         verify_board_updates: verifyBoardUpdates,
@@ -1557,13 +1565,23 @@ export function GradingMatrix({
                   placeholder="Write natural, specific feedback referencing the student's response…"
                 />
               </Field>
+              <Field
+                label="Natural language context for AI suggestions (optional)"
+                hint="Add personal context (effort observed, focus area, tone) before clicking Suggestions."
+              >
+                <input
+                  value={teacherContextNote}
+                  onChange={(e) => setTeacherContextNote(e.target.value)}
+                  placeholder="e.g. Strong effort in class; focus feedback on missing S.I. units and formula setup…"
+                />
+              </Field>
             </div>
           )}
 
           {!readOnly && aiSuggestion && (
             <div className="grader-ai-box">
               <strong>
-                Strict Examiner Draft
+                Personalized Formative Suggestion
                 {aiSuggestion.examiner_verdict ? ` · ${aiSuggestion.examiner_verdict}` : ''}
               </strong>
               <MathText as="p" text={aiSuggestion.feedback} />
@@ -1577,7 +1595,7 @@ export function GradingMatrix({
               )}
               {aiSuggestion.suggested_marks != null && (
                 <small>
-                  Suggested score: {aiSuggestion.suggested_marks} / {activeQuestion.marks}
+                  Suggested score: {aiSuggestion.suggested_marks} / {activeQuestion.marks} (auto-saves to grading matrix when applied)
                 </small>
               )}
               <div className="ai-key-actions">
@@ -1585,7 +1603,7 @@ export function GradingMatrix({
                   Use feedback only
                 </Button>
                 <Button type="button" onClick={() => applyAiSuggestion(true)}>
-                  Apply feedback &amp; marks
+                  Apply &amp; auto-save score
                 </Button>
                 <Button type="button" variant="quiet" onClick={() => setAiSuggestion(null)}>
                   Dismiss
@@ -1598,11 +1616,15 @@ export function GradingMatrix({
             <div className="matrix-inspector-footer">
               <Button type="button" variant="secondary" disabled={aiBusy} onClick={draftAiFeedback}>
                 <Sparkles size={14} />
-                {aiBusy ? 'Drafting…' : 'Draft natural feedback with Gemini'}
+                {aiBusy ? 'Generating suggestions…' : 'Suggestions'}
               </Button>
               <span className={`matrix-autosave-status ${autoSaveState}`}>
                 <CheckCircle2 size={14} />
-                {autoSaveState === 'saving' ? 'Saving automatically…' : 'Changes auto-saved'}
+                {autoSaveState === 'saving'
+                  ? 'Auto-saving to matrix…'
+                  : autoSaveState === 'error'
+                    ? 'Save retry needed'
+                    : 'Auto-saved to matrix'}
               </span>
             </div>
           )}

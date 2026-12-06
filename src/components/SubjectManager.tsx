@@ -3,7 +3,9 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FolderTree,
+  Globe,
   Pencil,
   Plus,
   Search,
@@ -43,6 +45,7 @@ export function SubjectManager({
   onChanged: () => void;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [criteriaSources, setCriteriaSources] = useState<Array<{ title: string; uri: string }>>([]);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [selectedNodeId, setSelectedNodeId] = useState<string>('');
 
@@ -315,13 +318,20 @@ export function SubjectManager({
     if (!rootSubjectForSelected) return;
     setAiCriteriaBusy(true);
     setNotice('');
+    setCriteriaSources([]);
     try {
       const res = await invokeLearningAI(workspace.rawSb, {
         task: 'suggest_subject_criteria',
+        subject_name: rootSubjectForSelected.name,
         subjectName: rootSubjectForSelected.name,
+        programme: rootSubjectForSelected.curriculum || '',
         board: aiCriteriaBoard,
       });
       const suggested = res.criteria || [];
+      const sources: Array<{ title: string; uri: string }> = Array.isArray(res.web_sources)
+        ? res.web_sources.filter((s: any) => s && s.uri)
+        : [];
+      setCriteriaSources(sources);
       if (!suggested.length) throw new Error('No criteria suggested. Try again.');
       for (const c of suggested) {
         await workspace.createCriterion({
@@ -331,7 +341,13 @@ export function SubjectManager({
           descriptor: c.descriptor || '',
         });
       }
-      showNotice(`Added ${suggested.length} ${aiCriteriaBoard} criteria for ${rootSubjectForSelected.name}.`, 'success');
+      const sourceNote = sources.length
+        ? ` (grounded in ${sources.length} Google Search syllabus source${sources.length === 1 ? '' : 's'})`
+        : '';
+      showNotice(
+        `Added ${suggested.length} official ${aiCriteriaBoard} criteria for ${rootSubjectForSelected.name}${sourceNote}.`,
+        'success',
+      );
       onChanged();
     } catch (err) {
       showNotice(messageOf(err) || 'Failed to auto-populate criteria.', 'error');
@@ -637,9 +653,30 @@ export function SubjectManager({
                   <option value="CBSE">CBSE Board Rubric</option>
                 </select>
                 <Button type="button" variant="secondary" disabled={aiCriteriaBusy} onClick={autoPopulateCriteria}>
-                  {aiCriteriaBusy ? 'Generating criteria…' : 'Generate with AI'}
+                  {aiCriteriaBusy ? 'Searching official syllabus…' : 'Fetch official criteria (Google)'}
                 </Button>
               </div>
+              {criteriaSources.length > 0 && (
+                <div className="ai-criteria-sources" role="region" aria-label="Google Search curriculum sources">
+                  <span className="ai-criteria-sources-label">
+                    <Globe size={13} /> Verified syllabus sources:
+                  </span>
+                  <div className="ai-criteria-sources-links">
+                    {criteriaSources.slice(0, 5).map((src, idx) => (
+                      <a
+                        key={`${src.uri}-${idx}`}
+                        href={src.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ai-criteria-source-link"
+                      >
+                        {src.title || src.uri.replace(/^https?:\/\//, '').slice(0, 42)}
+                        <ExternalLink size={11} />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <form className="criterion-form" onSubmit={addCriterion}>
                 <Field label="Criterion name">

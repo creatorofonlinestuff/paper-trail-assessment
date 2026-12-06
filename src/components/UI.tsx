@@ -6,14 +6,18 @@ import {
   Clock3,
   Cloud,
   Copy,
+  Download,
+  FileCode2,
+  FileDown,
   FileEdit,
+  FileText,
   GraduationCap,
   HardDrive,
   Lock,
   LogOut,
+  MessageSquare,
   Mic,
   Printer,
-  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -26,9 +30,24 @@ import {
   MATH_SNIPPETS,
   SPECIAL_CHAR_GROUPS,
 } from '../lib/mathFormat';
-import { isGradableQuestion, parseYouTubeEmbed, USER_PALETTES } from '../lib/paperUtils';
+import {
+  downloadPapersJson,
+  downloadPapersPdf,
+  downloadPapersWord,
+} from '../lib/paperExport';
+import {
+  isGradableQuestion,
+  parseYouTubeEmbed,
+  prepareBulkExportPapers,
+  USER_PALETTES,
+} from '../lib/paperUtils';
 import { initials, messageOf } from '../lib/storageUtils';
 import { MathText } from './MathText';
+import {
+  TeacherAvatarGlyph,
+  TeacherReportStamp,
+  useTeacherAvatar,
+} from './TeacherAvatarWidget';
 
 export function Notice({
   children,
@@ -516,6 +535,11 @@ export function PreviewModal({
   questions: Array<any>;
   onClose: () => void;
 }) {
+  const teacherAvatar = useTeacherAvatar();
+  const [includeKeys, setIncludeKeys] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportStatus, setExportStatus] = useState('');
+
   useEffect(() => {
     if (!open) return;
     document.body.classList.add('printing-modal');
@@ -540,6 +564,51 @@ export function PreviewModal({
     .filter(Boolean)
     .join(' · ');
 
+  const exportItems = prepareBulkExportPapers([
+    {
+      paper: { ...form, subject_name: subject },
+      questions,
+    },
+  ]);
+
+  const flashExport = (msg: string) => {
+    setExportStatus(msg);
+    window.setTimeout(() => setExportStatus(''), 3200);
+  };
+
+  const handlePdfDownload = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadPapersPdf(exportItems, {
+        studentMode: !includeKeys,
+        showAnswerLines: true,
+        includeAnswerKeys: includeKeys,
+        teacherAvatar,
+      });
+      flashExport(`Downloaded ${filename}`);
+    } catch {
+      flashExport('Could not generate PDF directly. Use Print instead.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleWordDownload = () => {
+    const filename = downloadPapersWord(exportItems, {
+      studentMode: !includeKeys,
+      showAnswerLines: true,
+      includeAnswerKeys: includeKeys,
+      teacherAvatar,
+    });
+    flashExport(`Downloaded ${filename}`);
+  };
+
+  const handleJsonDownload = () => {
+    const filename = downloadPapersJson(exportItems);
+    flashExport(`Downloaded ${filename}`);
+  };
+
   let gradableSeq = 0;
 
   return (
@@ -551,18 +620,43 @@ export function PreviewModal({
         aria-label="Assessment paper preview"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="preview-toolbar">
-          <strong>Paper preview</strong>
-          <div className="ai-key-actions" style={{ marginTop: 0 }}>
-            <Button type="button" variant="secondary" onClick={() => window.print()}>
-              <Printer size={15} /> Print / save as PDF
+        <div className="preview-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <strong>Paper preview &amp; export</strong>
+            {exportStatus && (
+              <small role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--action)' }}>
+                <Download size={12} /> {exportStatus}
+              </small>
+            )}
+          </div>
+          <label className="checkline" style={{ fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={includeKeys}
+              onChange={(e) => setIncludeKeys(e.target.checked)}
+            />
+            Include markscheme
+          </label>
+          <div className="ai-key-actions" style={{ marginTop: 0, flexWrap: 'wrap' }}>
+            <Button type="button" onClick={() => void handlePdfDownload()} disabled={exportingPdf}>
+              <FileDown size={15} /> {exportingPdf ? 'Building PDF…' : 'Download PDF'}
+            </Button>
+            <Button type="button" variant="secondary" onClick={handleWordDownload}>
+              <FileText size={15} /> Word (.doc)
+            </Button>
+            <Button type="button" variant="secondary" onClick={handleJsonDownload}>
+              <FileCode2 size={15} /> JSON
+            </Button>
+            <Button type="button" variant="quiet" onClick={() => window.print()}>
+              <Printer size={15} /> Print
             </Button>
             <Button type="button" variant="secondary" onClick={onClose}>
               Close
             </Button>
           </div>
         </div>
-        <div className="preview-sheet student-print-mode">
+        <div className={'preview-sheet ' + (includeKeys ? '' : 'student-print-mode')}>
+          <TeacherReportStamp avatar={teacherAvatar} compact />
           <h1>{form.title || 'Assessment preview'}</h1>
           <div className="preview-sheet-meta">{meta}</div>
           {form.instructions && <div className="preview-sheet-instructions">{form.instructions}</div>}
@@ -654,6 +748,20 @@ export function PreviewModal({
                     style={{ height: Math.max(1, Number(question.marks) || 1) * 18 + 'px' }}
                   />
                 )}
+                {includeKeys && (question.answer_key || question.explanation) && (
+                  <div className="bulk-answer-key grade-summary">
+                    {question.answer_key && (
+                      <p>
+                        <strong>Answer guide:</strong> <MathText text={question.answer_key} />
+                      </p>
+                    )}
+                    {question.explanation && (
+                      <p>
+                        <strong>Examiner justification:</strong> <MathText text={question.explanation} />
+                      </p>
+                    )}
+                  </div>
+                )}
               </section>
             );
           })}
@@ -692,6 +800,7 @@ export function Shell({
   links: Array<[string, string, React.ComponentType<{ size?: number }>]>;
   children: React.ReactNode;
 }) {
+  const teacherAvatar = useTeacherAvatar(undefined, profile.display_name);
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -744,10 +853,14 @@ export function Shell({
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-account">
-            <div className="avatar">{initials(profile.display_name)}</div>
+            {role === 'teacher' ? (
+              <TeacherAvatarGlyph avatar={teacherAvatar} size={34} />
+            ) : (
+              <div className="avatar">{initials(profile.display_name)}</div>
+            )}
             <div className="account-copy">
-              <strong>{profile.display_name}</strong>
-              <span>{dualMode ? `${role === 'teacher' ? 'Teacher' : 'Student'} view` : 'Student'}</span>
+              <strong>{role === 'teacher' && teacherAvatar.displayName ? teacherAvatar.displayName : profile.display_name}</strong>
+              <span>{role === 'teacher' ? teacherAvatar.roleTitle || 'Educator' : dualMode ? 'Student view' : 'Student'}</span>
             </div>
             <button type="button" className="icon-button" title="Sign out" aria-label="Sign out" onClick={onSignOut}>
               <LogOut size={16} />
@@ -790,16 +903,20 @@ export function Shell({
               </Button>
             )}
             {onOpenChatbot && (
-              <Button type="button" variant="primary" className="topbar-ai-cta" onClick={onOpenChatbot}>
-                <Sparkles size={15} />
-                AI Assistant
+              <Button type="button" variant="secondary" className="topbar-ai-cta" onClick={onOpenChatbot}>
+                <MessageSquare size={15} />
+                {role === 'teacher' ? 'Teaching Desk' : 'Study Coach'}
               </Button>
             )}
             <span className={'sync-label ' + (demoMode ? 'demo-sync' : '')}>
               {demoMode ? <HardDrive size={13} /> : <Cloud size={13} />}
               {demoMode ? 'Local demo' : 'Cloud sync'}
             </span>
-            <div className="avatar small-avatar">{initials(profile.display_name)}</div>
+            {role === 'teacher' ? (
+              <TeacherAvatarGlyph avatar={teacherAvatar} size={30} />
+            ) : (
+              <div className="avatar small-avatar">{initials(profile.display_name)}</div>
+            )}
           </div>
         </header>
         <div className="page-content">{children}</div>

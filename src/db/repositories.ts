@@ -846,6 +846,18 @@ export async function updateAssessmentPatch(
   }
 }
 
+export async function deleteAssessment(ownerUid: string, assessmentId: string) {
+  try {
+    const [deleted] = await db
+      .delete(assessments)
+      .where(and(eq(assessments.id, assessmentId), eq(assessments.ownerUid, ownerUid)))
+      .returning({ id: assessments.id, title: assessments.title });
+    return deleted || null;
+  } catch (error) {
+    throw wrapDbError('delete assessment', error);
+  }
+}
+
 /* ---------- Student Code Lookup & Exam Lifecycle ---------- */
 
 export async function lookupAssessmentByCode(code: string) {
@@ -3087,17 +3099,44 @@ export async function getTeacherAnalyticsOverview(ownerUid: string) {
         ? Math.round(attemptPcts.reduce((s, v) => s + v, 0) / attemptPcts.length)
         : null;
 
+      const pResps = respRows.filter((r) => pAttempts.some((a) => a.id === r.attemptId));
+      const totalDwellMs = pResps.reduce((s, r) => {
+        const tel = (r.telemetryJson || {}) as any;
+        return s + Math.max(Number(tel.focusMs || 0), Number(tel.hoverMs || 0));
+      }, 0);
+      const totalInteractions = pResps.reduce((s, r) => {
+        const tel = (r.telemetryJson || {}) as any;
+        return s + Number(tel.edits || 0) + Number(tel.backspaces || 0);
+      }, 0);
+      const totalRevisions = pResps.reduce((s, r) => {
+        const tel = (r.telemetryJson || {}) as any;
+        return s + Number(tel.backspaces || 0);
+      }, 0);
+      const avgActiveMinutes =
+        pAttempts.length > 0 && totalDwellMs > 0
+          ? Math.round((totalDwellMs / pAttempts.length / 60000) * 10) / 10
+          : null;
+      const avgInteractionsPerMin =
+        avgActiveMinutes && avgActiveMinutes > 0 && totalInteractions > 0
+          ? Math.round((totalInteractions / pAttempts.length / Math.max(0.5, avgActiveMinutes)) * 10) / 10
+          : null;
+
       byAssessment.push({
         id: paper.id,
         title: paper.title,
         subject: subj?.name || paper.subjectLabel || 'Unassigned',
         programme: paper.ibProgramme,
         exam_stakes: paper.examStakes,
+        duration_minutes: paper.durationMinutes,
+        question_count: paperQs.length,
         created_at: paper.createdAt,
         submitted_count: pAttempts.length,
         graded_count: attemptPcts.length,
         total_marks: paperMax,
         average_percent: avg,
+        active_minutes: avgActiveMinutes,
+        interactions_per_min: avgInteractionsPerMin,
+        revision_count: pAttempts.length > 0 ? Math.round(totalRevisions / pAttempts.length) : null,
       });
 
       for (const q of paperQs) {
@@ -3110,16 +3149,29 @@ export async function getTeacherAnalyticsOverview(ownerUid: string) {
         if (!qResps.length) continue;
         const qAvg = qResps.reduce((s, r) => s + Number(r.marksAwarded || 0), 0) / qResps.length;
         const qPct = Math.round((qAvg / Math.max(0.5, Number(q.marks || 1))) * 100);
+        const qDwellMs = qResps.reduce((s, r) => {
+          const tel = (r.telemetryJson || {}) as any;
+          return s + Math.max(Number(tel.focusMs || 0), Number(tel.hoverMs || 0));
+        }, 0);
+        const qInteractions = qResps.reduce((s, r) => {
+          const tel = (r.telemetryJson || {}) as any;
+          return s + Number(tel.edits || 0) + Number(tel.backspaces || 0);
+        }, 0);
         questionHeatmap.push({
           assessment_id: paper.id,
           assessment_title: paper.title,
+          subject: subj?.name || paper.subjectLabel || 'Unassigned',
+          topic: subj?.name ? `${subj.name} · ${paper.title}` : paper.title,
           question_id: q.id,
           label: q.label || `Q${q.position + 1}`,
           prompt: q.prompt.slice(0, 110),
           question_type: q.questionType,
+          bloom_level: q.bloomLevel || 'Apply',
           max_marks: Number(q.marks || 1),
           graded_count: qResps.length,
           average_percent: qPct,
+          avg_dwell_seconds: qDwellMs > 0 ? Math.round(qDwellMs / qResps.length / 1000) : null,
+          avg_interactions: qInteractions > 0 ? Math.round(qInteractions / qResps.length) : null,
         });
       }
     }

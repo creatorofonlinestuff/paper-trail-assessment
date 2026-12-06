@@ -3,6 +3,7 @@ import express from 'express';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
@@ -11,8 +12,8 @@ import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
 import { requireAuth, signPapertrailToken, verifyPapertrailToken, type AuthedRequest } from './src/middleware/auth.ts';
 import { isSebHandshakeValid } from './src/middleware/seb.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
-import { decodeSebFileBuffer } from './src/lib/sebHash.ts';
-import { generateSebConfigXml } from './src/lib/sebUtils.ts';
+import { decodeSebFileBuffer, hashSebQuitPassword } from './src/lib/sebHash.ts';
+import { DEFAULT_SEB_QUIT_PASSWORD, generateSebConfigXml } from './src/lib/sebUtils.ts';
 import {
   BRUTAL_IB_EXAMINER_PROMPT,
   IB_LANG_LIT_STRICT_RUBRIC,
@@ -45,6 +46,7 @@ import {
   createSubject,
   deleteAcademicResource,
   deleteAiTrainingExample,
+  deleteAssessment,
   deleteCriterion,
   deleteGradingPrompt,
   deleteResourceFolder,
@@ -1014,12 +1016,20 @@ function buildLearningTask(
   }
 
   if (task === 'suggest_subject_criteria') {
-    const subjectName = String(body.subject_name || 'Subject').trim();
-    const board = inferCurriculumBoard(String(body.programme || ''), String(body.board || ''));
+    const subjectName = String(body.subject_name || body.subjectName || 'Subject').trim();
+    const programme = String(body.programme || body.curriculum || '').trim();
+    const board = inferCurriculumBoard(programme, String(body.board || ''));
     return {
       systemInstruction:
-        `You are an expert ${board} curriculum coordinator. Return official, verified real curriculum assessment criteria (such as IB MYP Criterion A: Knowing and understanding, Criterion B: Investigating, Criterion C: Communicating, Criterion D: Thinking critically, each with max level 8) for "${subjectName}" under ${board} standards. Do not invent fake criteria.`,
-      prompt: `Subject: ${subjectName}\nBoard: ${board}`,
+        `You are an official ${board} curriculum coordinator. Using the live Google Search syllabus notes provided below, return the EXACT official, authentic assessment criteria / objectives specific to "${subjectName}" under ${board}${programme ? ` (${programme})` : ''}. ` +
+        'CRITICAL: Do NOT return generic placeholder criteria or reuse another subject\'s criteria (for example, IB MYP Mathematics uses B: Investigating patterns & D: Applying mathematics in real-life contexts, whereas IB MYP Sciences uses B: Inquiring and designing, C: Processing and evaluating, D: Reflecting on the impacts of science, and IB MYP Language & Literature uses A: Analysing, B: Organising, C: Producing text, D: Using language; Cambridge IGCSE uses subject-specific AO1/AO2/AO3 assessment objectives; CBSE uses official competency/weightage strands). ' +
+        'Include the exact official criterion/objective name, accurate numeric max_level (e.g. 8 for IB MYP, official weighting or rubric max for DP/IGCSE/CBSE/AP), and a concise descriptor summarizing the official published strands.',
+      prompt:
+        `Subject: ${subjectName}\nBoard: ${board}` +
+        (programme ? `\nProgramme / Level: ${programme}` : '') +
+        (onlineResearchContext
+          ? `\n\n--- LIVE GOOGLE SEARCH OFFICIAL SYLLABUS RESEARCH ---\n${onlineResearchContext}\n--- END RESEARCH ---\nExtract the exact verified criteria for "${subjectName}" from this research.`
+          : ''),
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -1566,10 +1576,16 @@ async function startServer() {
       }`;
       const startUrl = cfg.lockdownUrl || defaultStart;
 
+      const effectiveQuitHash = cfg.quitPasswordHash || hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
+      const quitUrl = `${origin}/api/seb/quit`;
+
       const xml = generateSebConfigXml({
         title: cfg.title || `Papertrail ${cleanCode}`,
         startUrl,
-        quitPasswordHash: cfg.quitPasswordHash || undefined,
+        quitPasswordHash: effectiveQuitHash,
+        quitUrl,
+        showTaskBar: true,
+        allowTrackedQuit: true,
         rejoinLock: true,
         browserViewMode: 1,
       });
@@ -1579,6 +1595,189 @@ async function startServer() {
       res.send(xml);
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Could not generate .seb config.' });
+    }
+  });
+
+  app.post('/api/seb/verify-quit', async (req, res) => {
+    try {
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      const rawPassword = String(req.body?.password || '').trim();
+      if (!rawPassword) {
+        res.status(400).json({ ok: false, error: 'Enter the SEB quit password.' });
+        return;
+      }
+      const incomingHash = hashSebQuitPassword(rawPassword);
+      const defaultHash = hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
+      if (code) {
+        const cfg = await lookupAssessmentSebConfig(code).catch(() => null);
+        if (cfg?.quitPasswordHash) {
+          if (incomingHash === cfg.quitPasswordHash.toLowerCase()) {
+            res.json({ ok: true });
+            return;
+          }
+          res.status(403).json({ ok: false, error: 'Incorrect quit password for this assessment.' });
+          return;
+        }
+      }
+      if (incomingHash === defaultHash) {
+        res.json({ ok: true });
+        return;
+      }
+      res.status(403).json({ ok: false, error: 'Incorrect quit password. If unset by your teacher, use exitseb.' });
+    } catch (error: any) {
+      res.status(500).json({ ok: false, error: error?.message || 'Could not verify quit password.' });
+    }
+  });
+
+  app.get('/api/seb/quit', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html><html><head><meta charset="utf-8"><title>Safe Exam Browser Exit</title></head>
+<body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f7f7f5;color:#18181b;">
+  <div style="max-width:440px;padding:32px;background:#fff;border:1px solid #e4e4e7;border-radius:14px;text-align:center;">
+    <h1 style="margin:0 0 8px;font-size:20px;">Session unlocked</h1>
+    <p style="margin:0 0 18px;color:#52525b;font-size:14px;line-height:1.5;">
+      Safe Exam Browser will now close automatically when opened via a Papertrail <code>.seb</code> file. If you are in a standard browser, you may return to the workspace.
+    </p>
+    <a href="/" style="display:inline-block;padding:10px 18px;background:#18181b;color:#fff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Return to Papertrail</a>
+  </div>
+</body></html>`);
+  });
+
+  app.post('/api/seb/code-checkin', async (req, res) => {
+    try {
+      const studentCode = String(req.body?.studentCode || '').trim().toUpperCase();
+      const testCode = String(req.body?.testCode || '').trim().toUpperCase();
+      const displayName = String(req.body?.displayName || '').trim();
+      if (!studentCode || !testCode) {
+        res.status(400).json({ error: 'Both Student Code and Test Code are required.' });
+        return;
+      }
+      const preview = await lookupAssessmentByCode(testCode);
+      if (!preview) {
+        res.status(404).json({ error: `No active assessment found for Test Code "${testCode}".` });
+        return;
+      }
+      const user = await findOrCreateStudentByCode(studentCode, displayName || `Student ${studentCode}`);
+      const teacherExists = await hasTeacherAccount();
+      const token = signPapertrailToken({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        kind: 'guest',
+        guestCode: testCode,
+      });
+      res.json({
+        token,
+        code: testCode,
+        studentCode: user.studentCode || studentCode,
+        preview,
+        profile: {
+          id: user.uid,
+          email: user.email,
+          display_name: user.displayName,
+          username: user.username,
+          student_code: user.studentCode || studentCode,
+          role: 'student',
+          active_view: 'student',
+          palette: user.palette,
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not complete SEB code check-in.' });
+    }
+  });
+
+  app.post('/api/ai/tag-rubric', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const title = String(req.body?.title || '').trim();
+      const subject = String(req.body?.subject || 'General').trim();
+      const gradeBand = String(req.body?.gradeBand || '').trim();
+      const summary = String(req.body?.summary || '').trim();
+      const traits = Array.isArray(req.body?.traits) ? req.body.traits : [];
+
+      if (!title && !summary && traits.length === 0) {
+        res.status(400).json({ error: 'Provide a rubric title, summary, or criteria to auto-tag TEA standard codes.' });
+        return;
+      }
+
+      const traitText = traits
+        .slice(0, 8)
+        .map((t: any) => {
+          const bands = Array.isArray(t?.bands)
+            ? t.bands.map((b: any) => `${b.level} (${b.title}): ${String(b.descriptor || '').slice(0, 180)}`).join(' | ')
+            : '';
+          return `- ${t?.name || 'Criterion'} (max ${t?.maxPoints ?? 0}): ${bands}`;
+        })
+        .join('\n');
+
+      const prompt = [
+        'Analyze this assessment rubric and assign accurate Texas Education Agency (TEA) / TEKS / STAAR / ELPS and IB MYP TEA standard code metadata tags.',
+        `Title: ${title}`,
+        `Subject: ${subject}`,
+        gradeBand ? `Grade Band: ${gradeBand}` : '',
+        summary ? `Summary: ${summary}` : '',
+        traitText ? `Traits & Descriptors:\n${traitText}` : '',
+        'Return 3 to 6 concise, real standard codes with short objective statements and keyword tags suitable for library search.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              suggestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    code: { type: Type.STRING, description: 'Official code such as TEKS §110.36(b)(5)(C), STAAR-ECR-INFO, ELPS §74.4(c)(5), or MYP-SCI-C' },
+                    objective: { type: Type.STRING, description: 'Concise learning objective alignment statement (max 140 chars)' },
+                    framework: { type: Type.STRING, description: 'TEA STAAR, TEKS, TEA TELPAS, or IB MYP TEA' },
+                    confidence: { type: Type.NUMBER, description: '0.0 to 1.0 alignment confidence' },
+                  },
+                  required: ['code', 'objective', 'framework', 'confidence'],
+                },
+              },
+              keywords: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['suggestions', 'keywords'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      const suggestions = Array.isArray(parsed?.suggestions)
+        ? parsed.suggestions
+            .filter((s: any) => s?.code)
+            .slice(0, 8)
+            .map((s: any) => ({
+              code: String(s.code).trim(),
+              objective: String(s.objective || '').trim().slice(0, 180),
+              framework: String(s.framework || 'TEA STAAR').trim(),
+              confidence: Math.max(0.1, Math.min(1, Number(s.confidence ?? 0.85))),
+            }))
+        : [];
+      const keywords = Array.isArray(parsed?.keywords)
+        ? parsed.keywords.map((k: any) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 10)
+        : [];
+
+      res.json({ suggestions, keywords });
+    } catch (error: any) {
+      const status = Number(error?.status) || 500;
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: error?.message || 'Could not auto-tag rubric with Gemini right now.',
+      });
     }
   });
 
@@ -1601,20 +1800,29 @@ async function startServer() {
       let onlineResearchContext = '';
       let webSources: Array<{ title: string; uri: string }> = [];
       const wantsOnlineGrounding =
-        taskName === 'paper' && (body.use_online_data !== false || body.difficulty === 'toughest');
+        (taskName === 'paper' && (body.use_online_data !== false || body.difficulty === 'toughest')) ||
+        taskName === 'suggest_subject_criteria';
 
       if (wantsOnlineGrounding) {
         try {
-          const board = inferCurriculumBoard(String(body.ib_programme || ''), String(body.board || ''));
+          const board = inferCurriculumBoard(
+            String(body.ib_programme || body.programme || body.curriculum || ''),
+            String(body.board || ''),
+          );
+          const subjectLabel = String(body.subject_name || body.subjectName || body.subject || 'Academic Subject').trim();
+          const programmeLabel = String(body.ib_programme || body.programme || body.curriculum || '').trim();
           const topicQuery = String(body.topic || body.statement_of_inquiry || body.material || '').trim().slice(0, 220);
-          const subjectLabel = String(body.subject || 'Academic Subject').trim();
-          const programmeLabel = String(body.ib_programme || '').trim();
+
           const searchPrompt =
-            `Research authentic recent syllabus objectives, official examiner report common student traps, past-paper question structures, ` +
-            `and real empirical quantitative data or case-study facts for:\n` +
-            `Board: ${board} | Level: ${programmeLabel} | Subject: ${subjectLabel} | Topic/Focus: ${topicQuery || subjectLabel}\n` +
-            `Difficulty target: ${body.difficulty === 'toughest' ? 'Hardest unseen Paper-2/Paper-3/Olympiad/High-order challenge problems' : 'Standard exam questions'}.\n` +
-            `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
+            taskName === 'suggest_subject_criteria'
+              ? `Look up the EXACT official published assessment criteria / assessment objectives, strand descriptors, and maximum rubric levels or percentage weightings for:\n` +
+                `Curriculum Board: ${board}${programmeLabel ? ` | Programme/Level: ${programmeLabel}` : ''} | Exact Subject: ${subjectLabel}\n` +
+                `Cite official syllabus guide names (e.g., IBO Subject Guide, Cambridge Assessment International Education syllabus PDF, CBSE academic curriculum, College Board AP CED). List every official criterion/objective letter/code, its exact official title, max level/score, and key strand requirements.`
+              : `Research authentic recent syllabus objectives, official examiner report common student traps, past-paper question structures, ` +
+                `and real empirical quantitative data or case-study facts for:\n` +
+                `Board: ${board} | Level: ${programmeLabel} | Subject: ${subjectLabel} | Topic/Focus: ${topicQuery || subjectLabel}\n` +
+                `Difficulty target: ${body.difficulty === 'toughest' ? 'Hardest unseen Paper-2/Paper-3/Olympiad/High-order challenge problems' : 'Standard exam questions'}.\n` +
+                `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
 
           const groundRes = await ai.models.generateContent({
             model: 'gemini-4-hydrogen',
@@ -1805,9 +2013,15 @@ async function startServer() {
             : '') +
           `\nRaw or dictated exam/worksheet text to transcribe & structure:\n${rawText.slice(0, 22000)}`,
         systemInstruction:
-          'You are an intelligent exam scriber that converts messy pasted papers, OCR snippets, bullet notes, or voice-dictated assessment text into a clean, structured Papertrail exam paper. ' +
-          'Preserve the teacher\'s original question wording and meaning faithfully while fixing spoken punctuation errors or formatting glitches. ' +
-          'Extract question labels (1, 1a, 2...), any reading sources/passages into "source", MCQ/True-False options into "options", mark weights (defaulting sensibly from command terms if unstated), concise "answer_key", and brief student self-check "explanation".',
+          'You are a publication-grade exam scriber that converts messy pasted papers, OCR snippets, reading extracts, bullet notes, video links, diagram descriptions, or voice-dictated assessment text into a clean, publishable Papertrail exam paper. ' +
+          'CRITICAL STRUCTURE RULES:\n' +
+          '1. Section Headers: `question_type: "section"`, `marks: 0`, `label: "Section A"` (or Section 1), `prompt`: section title.\n' +
+          '2. Instructions Blocks: `question_type: "content"`, `marks: 0`, `label: "Instructions"`, `source: "Instruction"`, `prompt`: exact candidate instructions/directions.\n' +
+          '3. Reading Text / Stimulus / Media-Only Blocks: `question_type: "content"`, `marks: 0`, `label: "Text A"` (or Source / Reading / Video Stimulus), `source: "Text"`, `prompt`: full reading passage, case study, markdown table, or data extract. IMPORTANT: Text-only sections and pure reading/video papers are 100% VALID — NEVER fabricate dummy questions if a section or the entire input only contains text, instructions, videos, or diagrams.\n' +
+          '4. Gradable Questions: separate items (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `calculation_sci`, `geogebra_graph`, `multimedia_response`) preserving complex nested labels (`1`, `1a`, `1b`, `1(i)`, `2(a)(ii)`), MCQ options in `options`, exact mark weights (inferred sensibly from command terms if unstated), concise `answer_key`, `bloom_level`, and brief `explanation`.\n' +
+          '5. Videos & Embedded Links: Whenever a YouTube URL (`youtube.com/watch?v=...` or `youtu.be/...`) appears, extract it cleanly into `youtube_url` (and optional integer seconds into `youtube_start` / `youtube_end` if timestamps like `1:20-2:45` or `?t=80` are mentioned) on that stimulus or question block.\n' +
+          '6. Diagrams & Figures: Whenever the text includes a diagram/figure callout (e.g. `[Diagram: ...]`, `Figure 1: ...`, `Insert schematic of ...`, or references an unattached visual), write a crisp, self-contained vector-diagram generation prompt into `diagram_prompt` and a short label in `media_caption` so the teacher can generate the diagram in 1 click.\n' +
+          '7. Math & Tables: Format equations cleanly using `$...$` or `$$...$$` LaTeX and format tabular data as clean GitHub-Flavored Markdown tables (`| Col | Col |`). Preserve the teacher\'s original wording faithfully.',
         thinkingLevel: ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -1846,6 +2060,12 @@ async function startServer() {
                       },
                       options: { type: Type.ARRAY, items: { type: Type.STRING } },
                       marks: { type: Type.NUMBER },
+                      bloom_level: { type: Type.STRING },
+                      youtube_url: { type: Type.STRING },
+                      youtube_start: { type: Type.NUMBER },
+                      youtube_end: { type: Type.NUMBER },
+                      diagram_prompt: { type: Type.STRING },
+                      media_caption: { type: Type.STRING },
                       answer_key: { type: Type.STRING },
                       explanation: { type: Type.STRING },
                     },
@@ -1868,6 +2088,271 @@ async function startServer() {
     } catch (error) {
       const formatted = formatGeminiError(error, 'AI Scriber failed.');
       res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/analyze-diagram', async (req, res) => {
+    try {
+      const ai = createGeminiClient();
+      const dataUrl = String(req.body?.dataUrl || '').trim();
+      const questionPrompt = String(req.body?.questionPrompt || '').trim();
+      const subject = String(req.body?.subject || 'General').trim();
+      if (!dataUrl) {
+        res.status(400).json({ error: 'Attach a diagram image before requesting AI analysis.' });
+        return;
+      }
+
+      const rawPrefs = req.body?.preferences && typeof req.body.preferences === 'object' ? req.body.preferences : {};
+      const labelFormat: 'latex' | 'plain' = rawPrefs.labelFormat === 'plain' ? 'plain' : 'latex';
+      const detailLevel: 'concise' | 'standard' | 'detailed' =
+        rawPrefs.detailLevel === 'concise' || rawPrefs.detailLevel === 'detailed'
+          ? rawPrefs.detailLevel
+          : 'standard';
+      const extractOcrText = rawPrefs.extractOcrText !== false;
+      const extractLabels = rawPrefs.extractLabels !== false;
+      const extractSchematic = rawPrefs.extractSchematic !== false;
+      const includeStudyTips = rawPrefs.includeStudyTips !== false;
+
+      const notationRule =
+        labelFormat === 'plain'
+          ? 'NOTATION MODE — PLAIN TEXT ONLY: Do NOT wrap labels, variables, units, or formulas in LaTeX `$...$` or `\\frac`/`\\Omega` commands. Use clean, readable Unicode plain text (e.g. `R1 = 4 Ω`, `x²`, `dv/dt`, `θ = 30°`). '
+          : 'NOTATION MODE — LATEX: Automatically convert mathematical equations, variables with subscripts/superscripts, Greek symbols, chemical formulas, and SI units into valid inline LaTeX wrapped in `$...$` (e.g. `$R_1 = 4\\,\\Omega$`, `$\\frac{dv}{dt}$`, `$\\theta = 30^\\circ$`). ';
+
+      const detailRule =
+        detailLevel === 'concise'
+          ? 'DETAIL LEVEL — CONCISE: Keep overview to 1–2 crisp sentences and limit lists to the most essential items (2–4 each). '
+          : detailLevel === 'detailed'
+            ? 'DETAIL LEVEL — DETAILED: Provide thorough, high-precision descriptions including exact axis ticks, scale bounds, sub-components, annotations, and secondary relationships (up to 10–12 labels if visible). '
+            : 'DETAIL LEVEL — STANDARD: Provide balanced, exam-ready clarity (2–3 sentence overview, 3–8 key labels). ';
+
+      const featureFlagsRule =
+        `FEATURE FOCUS: ` +
+        `extracted_text=${extractOcrText ? 'EXTRACT ALL readable text/values' : 'return []'}; ` +
+        `labels=${extractLabels ? 'EXTRACT structured {label, role} table' : 'return []'}; ` +
+        `schematic_structure & connections=${extractSchematic ? 'EXTRACT spatial layout & directed connections' : 'return empty string and []'}; ` +
+        `study_tips=${includeStudyTips ? 'INCLUDE 2–3 exam-interpretation checks (never reveal final answer)' : 'return []'}. `;
+
+      const instruction =
+        'You are an expert STEM & Humanities AI vision analyzer converting an uploaded diagram, graph, map, or schematic into both structured editor blocks and a student-friendly descriptive study breakdown (without giving away the final exam answer). ' +
+        notationRule +
+        detailRule +
+        featureFlagsRule +
+        'Return accurate structured JSON with: ' +
+        'diagram_type (short label such as "Coordinate Graph", "Circuit Schematic", "Biological Diagram", "Flowchart", "Geometric Figure", "Data Chart", or "Map"), ' +
+        'overview (clear description of what the diagram represents), ' +
+        'extracted_text (exact OCR text lines, titles, equations, axis labels, values, and units visible in the image), ' +
+        'labels (array of {label, role} objects listing each distinct labeled part/node/axis/symbol and what it represents), ' +
+        'schematic_structure (description of the spatial layout, coordinate axes/scales, hierarchy, or topological structure), ' +
+        'connections (array of {from, to, relation} objects capturing arrows, circuit links, causal pathways, or quantitative relationships between elements), ' +
+        'key_elements (3–6 concise summary strings of critical labeled parts), ' +
+        'relationships (2–4 concise causal, geometric, or data trends visible), and ' +
+        'study_tips (actionable exam-interpretation checks such as units, scales, or boundary conditions).';
+
+      const contextText =
+        `Subject: ${subject}\n` +
+        `Preferences: labelFormat=${labelFormat}, detailLevel=${detailLevel}\n` +
+        (questionPrompt ? `Associated question prompt: ${questionPrompt.slice(0, 1200)}\n` : '') +
+        'Analyze and extract the requested structured elements from this attached diagram accurately.';
+
+      let contents: any;
+      if (dataUrl.startsWith('data:image/svg+xml')) {
+        const rawPayload = dataUrl.includes(';base64,')
+          ? Buffer.from(dataUrl.split(';base64,')[1] || '', 'base64').toString('utf8')
+          : decodeURIComponent(dataUrl.split(',')[1] || '');
+        contents = `${contextText}\n\nSVG Diagram Markup:\n${rawPayload.slice(0, 18000)}`;
+      } else {
+        const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (!match) {
+          res.status(400).json({ error: 'Unsupported diagram image format. Please attach PNG, JPG, WebP, or SVG.' });
+          return;
+        }
+        contents = {
+          parts: [
+            { inlineData: { mimeType: match[1], data: match[2] } },
+            { text: contextText },
+          ],
+        };
+      }
+
+      const response = await generateWithFallback(ai, {
+        contents,
+        systemInstruction: instruction,
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            diagram_type: { type: Type.STRING },
+            overview: { type: Type.STRING },
+            extracted_text: { type: Type.ARRAY, items: { type: Type.STRING } },
+            labels: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  role: { type: Type.STRING },
+                },
+                required: ['label', 'role'],
+              },
+            },
+            schematic_structure: { type: Type.STRING },
+            connections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  from: { type: Type.STRING },
+                  to: { type: Type.STRING },
+                  relation: { type: Type.STRING },
+                },
+                required: ['from', 'to', 'relation'],
+              },
+            },
+            key_elements: { type: Type.ARRAY, items: { type: Type.STRING } },
+            relationships: { type: Type.ARRAY, items: { type: Type.STRING } },
+            study_tips: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: [
+            'diagram_type',
+            'overview',
+            'extracted_text',
+            'labels',
+            'schematic_structure',
+            'connections',
+            'key_elements',
+            'relationships',
+            'study_tips',
+          ],
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}');
+      const parts: string[] = [];
+      if (parsed.overview) {
+        parts.push(`${parsed.diagram_type ? `[${parsed.diagram_type}] ` : ''}Diagram Overview: ${parsed.overview}`);
+      }
+      if (Array.isArray(parsed.key_elements) && parsed.key_elements.length) {
+        parts.push(`Key Labels & Features: ${parsed.key_elements.join(' · ')}`);
+      }
+      if (parsed.schematic_structure) {
+        parts.push(`Schematic Structure: ${parsed.schematic_structure}`);
+      }
+      if (Array.isArray(parsed.relationships) && parsed.relationships.length) {
+        parts.push(`Visible Relationships: ${parsed.relationships.join(' · ')}`);
+      }
+      if (Array.isArray(parsed.study_tips) && parsed.study_tips.length) {
+        parts.push(`Study Check: ${parsed.study_tips.join(' · ')}`);
+      }
+
+      res.json({
+        analysis: parsed,
+        formatted_analysis: parts.join('\n'),
+      });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Could not analyze this diagram right now.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/train-calculus', async (req, res) => {
+    try {
+      const rawSamples = Array.isArray(req.body?.samples) ? req.body.samples : [];
+      if (rawSamples.length < 2) {
+        res.status(400).json({ error: 'At least 2 attempt samples are required for calculus training.' });
+        return;
+      }
+
+      const num = (v: unknown, fallback: number, lo: number, hi: number) => {
+        const parsed = Number(v);
+        if (!Number.isFinite(parsed)) return fallback;
+        return Math.max(lo, Math.min(hi, parsed));
+      };
+
+      const sanitizedPayload = {
+        epochs: Math.round(num(req.body?.epochs, 160, 25, 400)),
+        learningRate: num(req.body?.learningRate, 0.035, 0.002, 0.2),
+        l2Alpha: num(req.body?.l2Alpha, 0.04, 0, 0.5),
+        samples: rawSamples.slice(0, 200).map((s: any, idx: number) => ({
+          label: String(s?.label || `Attempt ${idx + 1}`).slice(0, 80),
+          timestampIndex: num(s?.timestampIndex, idx, 0, 10000),
+          scorePercent: num(s?.scorePercent, 50, 0, 100),
+          effortIndex: num(s?.effortIndex, 50, 0, 100),
+          activeMinutes: num(s?.activeMinutes, 15, 0.5, 600),
+          interactionsPerMin: num(s?.interactionsPerMin, 6, 0, 80),
+          stakesWeight: num(s?.stakesWeight, 1, 0.5, 3),
+          timeEfficiency: num(s?.timeEfficiency, 50, 0, 100),
+          interactionRate: num(s?.interactionRate, 50, 0, 100),
+          blockDwell: num(s?.blockDwell, 50, 0, 100),
+          revisionDepth: num(s?.revisionDepth, 50, 0, 100),
+          evidenceDensity: num(s?.evidenceDensity, 50, 0, 100),
+          focusIntegrity: num(s?.focusIntegrity, 80, 0, 100),
+          persistence: num(s?.persistence, 60, 0, 100),
+        })),
+      };
+
+      const scriptPath = path.resolve(process.cwd(), 'python', 'calculus_trainer.py');
+      if (!fs.existsSync(scriptPath)) {
+        res.status(500).json({ error: 'Python calculus trainer script not found on server.' });
+        return;
+      }
+
+      const pyResult = await new Promise<string>((resolve, reject) => {
+        const proc = spawn('python3', [scriptPath], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: false,
+        });
+        let stdout = '';
+        let stderr = '';
+        let settled = false;
+
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            proc.kill('SIGKILL');
+            reject(new Error('Python calculus trainer timed out.'));
+          }
+        }, 12000);
+
+        proc.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8');
+        });
+        proc.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8');
+        });
+        proc.on('error', (err) => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+        proc.on('close', (code) => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            if (code !== 0) {
+              reject(new Error(stderr.trim() || `Python trainer exited with code ${code}`));
+            } else {
+              resolve(stdout);
+            }
+          }
+        });
+
+        proc.stdin.write(JSON.stringify(sanitizedPayload));
+        proc.stdin.end();
+      });
+
+      const parsed = JSON.parse(pyResult);
+      if (!parsed?.ok) {
+        res.status(400).json({ error: parsed?.error || 'Calculus training failed.' });
+        return;
+      }
+      res.json(parsed);
+    } catch (error: any) {
+      res.status(500).json({
+        error: error?.message || 'Could not run the Python calculus training engine right now.',
+      });
     }
   });
 
@@ -2704,6 +3189,25 @@ async function startServer() {
       const status = Number(error?.status) || 500;
       res.status(status).json({
         error: error?.message || 'Failed to update assessment.',
+        errorKind: error?.errorKind,
+        sqlCode: error?.sqlCode,
+        detail: error?.detail,
+      });
+    }
+  });
+
+  app.delete('/api/cloud/assessments/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const deleted = await deleteAssessment(req.uid!, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Assessment not found or access denied.' });
+        return;
+      }
+      res.json({ deleted: true, id: deleted.id, title: deleted.title });
+    } catch (error: any) {
+      const status = Number(error?.status) || 500;
+      res.status(status).json({
+        error: error?.message || 'Failed to delete assessment.',
         errorKind: error?.errorKind,
         sqlCode: error?.sqlCode,
         detail: error?.detail,
@@ -4247,12 +4751,20 @@ async function startServer() {
     };
 
     try {
-      const ai = createGeminiClient();
+      const liveAi = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
       const url = new URL(req.url || '/ws/live-translate', 'http://localhost');
       const targetLang = String(url.searchParams.get('target') || 'es').replace(/[^a-zA-Z-]/g, '').slice(0, 12) || 'es';
 
-      liveSession = await ai.live.connect({
-        model: 'gemini-3.5-live-translate-preview',
+      liveSession = await liveAi.live.connect({
+        model: 'gemini-4-live-translate',
         config: {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},

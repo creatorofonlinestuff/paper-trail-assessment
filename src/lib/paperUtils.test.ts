@@ -450,14 +450,16 @@ test('computeAttemptLifecycleState & computeExtendedDeadline handle joined, in_p
   );
 });
 
-test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 10 user palettes', () => {
+test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 14 user palettes', () => {
   const cleaned = cleanSingleQuestionFeedback('Feed Up: This assessment asks you to analyze trade. Feed Forward: Add concrete data.');
   assert.equal(cleaned.includes('assessment asks'), false);
   assert.equal(cleaned.includes('this question asks'), true);
   assert.equal(cleaned.includes('Feed Up:'), false);
-  assert.equal(USER_PALETTES.length, 10);
+  assert.equal(USER_PALETTES.length, 14);
   assert.ok(USER_PALETTES.some((p) => p.id === 'nordic-midnight'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'slate-amber'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'oxford-ink'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'graphite-studio'));
 });
 
 test('isSebHandshakeValid verifies BEK, ConfigKeyHash, proxy URLs, requireHash lock, and ownerPreview', () => {

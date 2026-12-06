@@ -78,7 +78,11 @@ export type PaletteId =
   | 'cobalt-chalk'
   | 'emerald-charcoal'
   | 'espresso-gold'
-  | 'nordic-midnight';
+  | 'nordic-midnight'
+  | 'oxford-ink'
+  | 'botanical-archive'
+  | 'burgundy-library'
+  | 'graphite-studio';
 
 export interface PaletteOption {
   id: PaletteId;
@@ -148,6 +152,30 @@ export const USER_PALETTES: PaletteOption[] = [
     subtitle: 'Midnight Navy · Steel · Glacier Blue',
     swatches: ['#0D131F', '#141D2E', '#38BDF8', '#E0F2FE'],
   },
+  {
+    id: 'oxford-ink',
+    name: 'Oxford Ink',
+    subtitle: 'Warm Vellum · Oxford Blue · Brass',
+    swatches: ['#F9F8F4', '#162447', '#9A6B26', '#ECE8DC'],
+  },
+  {
+    id: 'botanical-archive',
+    name: 'Botanical Archive',
+    subtitle: 'Herbarium Paper · Cypress · Moss',
+    swatches: ['#F6F8F5', '#1B3A2F', '#3F7D58', '#E2ECE5'],
+  },
+  {
+    id: 'burgundy-library',
+    name: 'Burgundy Library',
+    subtitle: 'Ivory Folio · Claret · Antique Walnut',
+    swatches: ['#FBF7F5', '#2E1A1E', '#7C1D35', '#F0E4E1'],
+  },
+  {
+    id: 'graphite-studio',
+    name: 'Graphite Studio (Dark)',
+    subtitle: 'Matte Graphite · Ash · Soft Sand',
+    swatches: ['#121316', '#1C1E24', '#D6B272', '#ECE9E2'],
+  },
 ];
 
 export function safeLockdownUrl(value = ''): string {
@@ -208,7 +236,8 @@ export const ULTRA_STRICT_EXAMINER_PROMPT = `Grade at MAXIMUM CHIEF-EXAMINER STR
    - Cambridge (IGCSE / AS / A-Level): Apply strict M1 (method), A1 (accuracy), B1 (independent), and E1 (explanation) separation. Correct answer with missing/wrong working loses M-marks; sign errors, premature rounding, wrong significant figures, or missing physical units lose A-marks immediately. State/Describe gets zero marks without exact scientific/technical keywords.
    - CBSE (Class 10 / 12): Apply strict Board Marking Scheme value-point rules and step-marking. Missing formula statement, wrong substitution, missing S.I. unit, or omitting mandatory NCERT key terms deducts exact step-marks immediately.
 3. No "Buzzword Soup" Credit: Listing keywords without demonstrating causal mechanism, mathematical proof, or source data citation is capped at 0–1 marks. Repeating the question stem earns 0 marks.
-4. Zero Generic Praise: Never write flattering filler ("Good effort", "Great start", "You tried"). Address ONLY this specific question and student response, quote the flawed or missing segment, explain why marks were deducted under official examiner standards, and state the exact required point.`;
+4. Criterion-by-Criterion Justification & Board Alignment: Every mark awarded or withheld MUST include: (a) the exact criterion / value-point code (e.g. M1/A1, Criterion A Strand ii, TEKS/STAAR band, CBSE step), (b) a verbatim quote or omission from the student's response, and (c) an explicit reference to the current 2025–2026 board examiner requirement (e.g. Nature of Science uncertainty, TEA Zero Rule, analytical proof vs GDC output, competency application).
+5. Research-Backed Improvement & Zero Generic Praise: Never write flattering filler ("Good effort", "Great start", "You tried"). Close each item with one concrete, evidence-based revision step naming the exact missing concept, formula, unit, or textual quotation needed to unlock the next mark band.`;
 
 export const BRUTAL_IB_EXAMINER_PROMPT = `Grade as a senior IB Chief Examiner applying official IB markscheme & command-term discipline with zero fluff or unearned sympathy:
 1. Command-term audit first: verify whether the student actually executed the command term ("Outline", "Explain", "Analyse", "Evaluate", "To what extent"). Giving only definitions or summary on an "Analyse" or "Evaluate" prompt caps the score in Band 1–2 or 3–4.

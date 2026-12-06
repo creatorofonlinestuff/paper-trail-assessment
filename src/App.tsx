@@ -8,9 +8,11 @@ import {
   consumeSebHandoff,
   createWorkspaceClient,
   getInMemoryAuthSession,
+  setInMemoryAuthSession,
   signOutActiveSession,
   subscribeInMemoryAuth,
 } from './lib/cloudClient';
+import { isRunningInSeb } from './lib/sebUtils';
 import { demoMode, sb } from './lib/supabaseClient';
 import {
   DISPLAY_DEFAULTS,
@@ -30,6 +32,7 @@ import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/Aut
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TeacherPortal } from './components/TeacherPortal';
 import { StudentPortal } from './components/StudentPortal';
+import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
 import { Button } from './components/UI';
 
 export default function App() {
@@ -58,6 +61,8 @@ export default function App() {
     () => (typeof window !== 'undefined' ? parseUrlAssessmentCode(window.location.search) : ''),
     [],
   );
+  const sebMode = useMemo(() => isRunningInSeb(), []);
+  const [sebQuitOpen, setSebQuitOpen] = useState(false);
 
   useEffect(() => {
     const syncPrefs = (ev?: Event) => {
@@ -304,7 +309,46 @@ export default function App() {
     );
   }
 
-  if (!activeSession || !workspace) return <AuthPage demoMode={demoMode} initialCode={urlJoinCode} />;
+  const handleSebCodeLaunch = async (payload: { studentCode: string; testCode: string; displayName?: string }) => {
+    const resp = await fetch('/api/seb/code-checkin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.token) {
+      throw new Error(data?.error || 'Could not verify Student Code and Test Code.');
+    }
+    setInMemoryAuthSession({
+      mode: 'guest',
+      token: data.token,
+      userId: data.profile.id,
+      profile: data.profile,
+      teacherExists: Boolean(data.teacherExists),
+      guestCode: data.code,
+      guestPreview: data.preview,
+    });
+  };
+
+  if (!activeSession || !workspace) {
+    if (sebMode) {
+      return (
+        <>
+          <SebCodeGate
+            initialTestCode={urlJoinCode}
+            onLaunchWithCodes={handleSebCodeLaunch}
+            onRequestQuit={() => setSebQuitOpen(true)}
+          />
+          <SebQuitDialog
+            open={sebQuitOpen}
+            assessmentCode={urlJoinCode}
+            onClose={() => setSebQuitOpen(false)}
+          />
+        </>
+      );
+    }
+    return <AuthPage demoMode={demoMode} initialCode={urlJoinCode} />;
+  }
 
   if (!profile) {
     return (
@@ -356,9 +400,9 @@ export default function App() {
     );
   }
 
-  const canUseDualWorkspace = profile.role === 'teacher';
+  const canUseDualWorkspace = profile.role === 'teacher' && !sebMode;
   const effectiveRole: 'teacher' | 'student' =
-    canUseDualWorkspace && !practiceMode ? 'teacher' : 'student';
+    sebMode ? 'student' : canUseDualWorkspace && !practiceMode ? 'teacher' : 'student';
 
   const switchToTeacherView = () => {
     setPracticeAssessment(null);
@@ -394,71 +438,93 @@ export default function App() {
         />
       )}
 
-      {effectiveRole === 'teacher' ? (
-        <ErrorBoundary scope="teacher-portal">
-          <TeacherPortal
-            profile={profile}
-            workspace={workspace}
-            demoMode={activeSession.mode === 'demo'}
-            onSignOut={handleSignOut}
-            onPractice={(assessment) => {
-              setPracticeAssessment(assessment || null);
-              setPracticeMode(true);
-              writePreferredView('student');
-              if (canUseDualWorkspace && activeSession.mode === 'cloud') {
-                workspace.updateProfile({ active_view: 'student' }).catch(() => {});
-              }
-            }}
-            onOpenChatbot={() => setChatbotOpen(true)}
-            chatbotDraft={chatbotDraft}
-            palette={palette}
-            onChangePalette={handleChangePalette}
-          />
-        </ErrorBoundary>
-      ) : (
-        <ErrorBoundary
-          scope="student-portal"
-          onSwitchTeacher={canUseDualWorkspace ? switchToTeacherView : undefined}
-        >
-          <StudentPortal
-            profile={profile}
-            workspace={workspace}
-            demoMode={activeSession.mode === 'demo'}
-            teacherMode={canUseDualWorkspace}
-            initialAssessment={
-              canUseDualWorkspace
-                ? practiceAssessment
-                : memorySession?.guestCode
-                  ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
-                  : urlJoinCode
-                    ? { code: urlJoinCode }
-                    : null
-            }
-            onReturnTeacher={switchToTeacherView}
-            onSignOut={handleSignOut}
-            onOpenChatbot={() => setChatbotOpen(true)}
-            palette={palette}
-            onChangePalette={handleChangePalette}
-            onQuotaExceeded={() => setQuotaBanner(true)}
-          />
-        </ErrorBoundary>
+      {sebMode && (
+        <SebKioskBar
+          studentName={profile.display_name}
+          studentCode={profile.student_code || profile.studentCode}
+          assessmentCode={memorySession?.guestCode || urlJoinCode}
+          onRequestQuit={() => setSebQuitOpen(true)}
+        />
       )}
 
-      <AIChatbot
-        open={chatbotOpen}
-        onClose={() => setChatbotOpen(false)}
-        workspace={workspace}
-        role={effectiveRole}
-        workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
-        onInsertDraftQuestions={
-          canUseDualWorkspace
-            ? (draftQuestions) => {
-                setPracticeMode(false);
-                setChatbotDraft({ nonce: Date.now(), questions: draftQuestions });
+      <div className={sebMode ? 'seb-kiosk-shell-wrap' : undefined}>
+        {effectiveRole === 'teacher' ? (
+          <ErrorBoundary scope="teacher-portal">
+            <TeacherPortal
+              profile={profile}
+              workspace={workspace}
+              demoMode={activeSession.mode === 'demo'}
+              onSignOut={handleSignOut}
+              onPractice={(assessment) => {
+                setPracticeAssessment(assessment || null);
+                setPracticeMode(true);
+                writePreferredView('student');
+                if (canUseDualWorkspace && activeSession.mode === 'cloud') {
+                  workspace.updateProfile({ active_view: 'student' }).catch(() => {});
+                }
+              }}
+              onOpenChatbot={() => setChatbotOpen(true)}
+              chatbotDraft={chatbotDraft}
+              palette={palette}
+              onChangePalette={handleChangePalette}
+            />
+          </ErrorBoundary>
+        ) : (
+          <ErrorBoundary
+            scope="student-portal"
+            onSwitchTeacher={canUseDualWorkspace ? switchToTeacherView : undefined}
+          >
+            <StudentPortal
+              profile={profile}
+              workspace={workspace}
+              demoMode={activeSession.mode === 'demo'}
+              teacherMode={canUseDualWorkspace}
+              sebKioskMode={sebMode}
+              initialAssessment={
+                canUseDualWorkspace
+                  ? practiceAssessment
+                  : memorySession?.guestCode
+                    ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
+                    : urlJoinCode
+                      ? { code: urlJoinCode }
+                      : null
               }
-            : undefined
-        }
-      />
+              onReturnTeacher={switchToTeacherView}
+              onSignOut={handleSignOut}
+              onOpenChatbot={sebMode ? undefined : () => setChatbotOpen(true)}
+              palette={palette}
+              onChangePalette={handleChangePalette}
+              onQuotaExceeded={() => setQuotaBanner(true)}
+            />
+          </ErrorBoundary>
+        )}
+      </div>
+
+      {!sebMode && (
+        <AIChatbot
+          open={chatbotOpen}
+          onClose={() => setChatbotOpen(false)}
+          workspace={workspace}
+          role={effectiveRole}
+          workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
+          onInsertDraftQuestions={
+            canUseDualWorkspace
+              ? (draftQuestions) => {
+                  setPracticeMode(false);
+                  setChatbotDraft({ nonce: Date.now(), questions: draftQuestions });
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {sebMode && (
+        <SebQuitDialog
+          open={sebQuitOpen}
+          assessmentCode={memorySession?.guestCode || urlJoinCode}
+          onClose={() => setSebQuitOpen(false)}
+        />
+      )}
     </>
   );
 }

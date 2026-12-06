@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Settings2, Sparkles } from 'lucide-react';
+import { BookOpen, Check, Settings2 } from 'lucide-react';
 import { WorkspaceClient } from '../lib/cloudClient';
 import { USER_PALETTES } from '../lib/paperUtils';
 import {
@@ -11,6 +11,7 @@ import {
   readLocalJson,
   saveDisplayPreferences,
 } from '../lib/storageUtils';
+import { TeacherAvatarCustomizer } from './TeacherAvatarWidget';
 import { Button, Field, Notice, Toggle } from './UI';
 
 export function AccountSettings({
@@ -59,10 +60,13 @@ export function AccountSettings({
       <div className="page-heading">
         <div>
           <div className="eyebrow">YOUR ACCOUNT</div>
-          <h1>Account settings</h1>
-          <p>Set a sign-in username and choose the workspace palette and reading settings that suit you.</p>
+          <h1>Account &amp; workspace personalization</h1>
+          <p>
+            Customize your profile identity, typography, color palette, and reading comfort so the workspace feels calm, focused, and unmistakably yours.
+          </p>
         </div>
       </div>
+
       <section className="section-card account-settings-card">
         <div className="account-settings-intro">
           <div className="paper-mark">
@@ -73,15 +77,32 @@ export function AccountSettings({
             <span>{username ? '@' + username : 'No username set yet'}</span>
           </div>
           {(profile.student_code || (profile as any).studentCode) && (
-            <div className="student-code-badge-pill" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--soft)', border: '1px solid var(--line-strong)', padding: '6px 10px', borderRadius: '8px', fontSize: '12px', fontFamily: 'var(--mono-font)', fontWeight: 700 }}>
-              <span>Code: {profile.student_code || (profile as any).studentCode}</span>
+            <div
+              className="student-code-badge-pill"
+              style={{
+                marginLeft: 'auto',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                background: 'var(--soft)',
+                border: '1px solid var(--line-strong)',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                fontSize: '12px',
+                fontFamily: 'var(--mono-font)',
+                fontWeight: 700,
+              }}
+            >
+              <span>Student Code: {profile.student_code || (profile as any).studentCode}</span>
               <button
                 type="button"
                 className="icon-button"
                 onClick={() => {
-                  navigator.clipboard.writeText(profile.student_code || (profile as any).studentCode);
+                  navigator.clipboard.writeText(
+                    profile.student_code || (profile as any).studentCode,
+                  );
                 }}
-                title="Copy student code"
+                title="Copy student code for Safe Exam Browser check-in"
               >
                 <Check size={13} />
               </button>
@@ -98,7 +119,9 @@ export function AccountSettings({
               pattern="[a-z0-9_]{3,24}"
               autoComplete="username"
               value={username}
-              onChange={(event) => setUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+              onChange={(event) =>
+                setUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+              }
               placeholder="e.g. garvit_s"
             />
           </Field>
@@ -110,22 +133,28 @@ export function AccountSettings({
             : 'In local demo mode, preferences stay in this browser.'}
         </p>
       </section>
+
+      <section className="section-card">
+        <TeacherAvatarCustomizer userId={profile.id} fallbackName={profile.display_name} />
+      </section>
+
+      <DisplayPreferences profile={profile} workspace={workspace} onPaletteChange={onPaletteChange} />
+
       <section className="section-card ai-settings-card">
         <div className="section-heading">
           <div>
-            <div className="eyebrow">GOOGLE GEMINI AI</div>
-            <h2>Server-managed AI assistant</h2>
+            <div className="eyebrow">ACADEMIC SERVICES</div>
+            <h2>Assessment drafting &amp; marking engine</h2>
             <p>
-              Paper drafting, answer guides, formative grading feedback, flashcards, debate coaching, fieldwork
-              grounding, and voice coaching run securely through the server endpoint.
+              Paper drafting, answer guides, board-aligned marking justifications, diagram extraction,
+              and rubric standard tagging run securely through your school&apos;s server endpoint — and are automatically disabled inside Safe Exam Browser sittings.
             </p>
           </div>
           <span className="status-label open">
-            <Sparkles size={14} /> Server proxy active
+            <BookOpen size={14} /> Connected
           </span>
         </div>
       </section>
-      <DisplayPreferences profile={profile} workspace={workspace} onPaletteChange={onPaletteChange} />
     </div>
   );
 }
@@ -165,8 +194,11 @@ function DisplayPreferences({
     <section className="section-card display-preferences-card">
       <div className="section-heading">
         <div>
-          <h2>Theme palette &amp; inclusive reading preferences</h2>
-          <p>Switch workspace palettes, dyslexia-friendly typography, speech speed, and focus reading ruler.</p>
+          <div className="eyebrow">APPEARANCE &amp; READABILITY</div>
+          <h2>Color palette &amp; typography</h2>
+          <p>
+            Choose from {USER_PALETTES.length} calm academic palettes, refined font pairings, speech speed, and focus reading tools.
+          </p>
         </div>
       </div>
 
@@ -198,25 +230,38 @@ function DisplayPreferences({
       </div>
 
       <div className="display-preferences-grid">
+        <Field label="Font pairing">
+          <select
+            value={preferences.typeface}
+            onChange={(event) => update('typeface', event.target.value)}
+          >
+            <option value="sans">Plus Jakarta Sans + Lora (Default)</option>
+            <option value="editorial">Fraunces + DM Sans (Editorial Exam)</option>
+            <option value="humanities">Source Serif 4 + Manrope (Academic Journal)</option>
+            <option value="modern">Outfit + DM Sans (Clean Studio)</option>
+            <option value="serif">Lora Serif (Classic Print)</option>
+            <option value="focus">IBM Plex Mono + Manrope (Technical / STEM)</option>
+            <option value="dyslexic">Dyslexia-Friendly Spacing</option>
+          </select>
+        </Field>
         <Field label="Text size">
-          <select value={preferences.textSize} onChange={(event) => update('textSize', event.target.value)}>
+          <select
+            value={preferences.textSize}
+            onChange={(event) => update('textSize', event.target.value)}
+          >
             <option value="regular">Regular</option>
             <option value="large">Large</option>
             <option value="extra-large">Extra large</option>
           </select>
         </Field>
         <Field label="Line spacing">
-          <select value={preferences.lineSpacing} onChange={(event) => update('lineSpacing', event.target.value)}>
+          <select
+            value={preferences.lineSpacing}
+            onChange={(event) => update('lineSpacing', event.target.value)}
+          >
             <option value="comfortable">Comfortable</option>
             <option value="relaxed">Relaxed</option>
             <option value="wide">Wide</option>
-          </select>
-        </Field>
-        <Field label="Typeface">
-          <select value={preferences.typeface} onChange={(event) => update('typeface', event.target.value)}>
-            <option value="sans">Plus Jakarta Sans</option>
-            <option value="serif">Lora Serif</option>
-            <option value="dyslexic">Dyslexia-Friendly Spacing</option>
           </select>
         </Field>
         <Field label="Read-aloud speech speed">

@@ -108,7 +108,7 @@ import {
   updateCriterionTarget,
   updateDynamicQuestionSlot,
 } from '../lib/subjectHierarchy';
-import { buildSebLaunchUrl } from '../lib/sebUtils';
+import { buildSebLaunchUrl, isRunningInSeb } from '../lib/sebUtils';
 import {
   DISPLAY_DEFAULTS,
   activeAttemptKey,
@@ -142,7 +142,9 @@ import { Builder } from './Builder';
 import { FunctionPlotter } from './FunctionPlotter';
 import { GeoGebraPanel } from './GeoGebraPanel';
 import { GradingMatrix } from './GradingMatrix';
+import { appendFormattedTable } from '../lib/richTableBlocks';
 import { MathText, MathToolbar } from './MathText';
+import { RichContentEditor } from './RichContentEditor';
 import { ResourceLibrary } from './ResourceLibrary';
 import { ScientificCalculator } from './ScientificCalculator';
 import { SectionQuestionNavigator } from './SectionQuestionNavigator';
@@ -155,6 +157,7 @@ export function StudentPortal({
   demoMode,
   onSignOut,
   teacherMode = false,
+  sebKioskMode = false,
   initialAssessment = null,
   onReturnTeacher,
   onOpenChatbot,
@@ -167,6 +170,7 @@ export function StudentPortal({
   demoMode: boolean;
   onSignOut: () => void;
   teacherMode?: boolean;
+  sebKioskMode?: boolean;
   initialAssessment?: any;
   onReturnTeacher?: () => void;
   onOpenChatbot?: () => void;
@@ -174,7 +178,10 @@ export function StudentPortal({
   onChangePalette?: (paletteId: string) => void;
   onQuotaExceeded?: () => void;
 }) {
-  const allowedTabs = ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
+  const inSeb = Boolean(sebKioskMode) || isRunningInSeb();
+  const allowedTabs = inSeb
+    ? ['home', 'enter', 'attempts']
+    : ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
   const [tab, setTab] = useState(() => {
     const saved = readLocalJson(activeTabKey(profile.id));
     return allowedTabs.includes(saved) ? saved : 'home';
@@ -309,7 +316,14 @@ export function StudentPortal({
     ['practice', 'Peer practice', Users],
     ['account', 'Account', Settings2],
   ];
-  const studentLinks = teacherMode ? allLinks.filter((link) => link[0] !== 'practice') : allLinks;
+  const studentLinks = inSeb
+    ? [
+        ['home', 'Exam check-in', FilePlus2] as [string, string, React.ComponentType<{ size?: number }>],
+        ['attempts', 'My attempts', ClipboardList] as [string, string, React.ComponentType<{ size?: number }>],
+      ]
+    : teacherMode
+      ? allLinks.filter((link) => link[0] !== 'practice')
+      : allLinks;
 
   return (
     <Shell
@@ -319,11 +333,11 @@ export function StudentPortal({
       setActive={selectStudentTab}
       onSignOut={onSignOut}
       demoMode={demoMode}
-      dualMode={teacherMode}
-      onSwitchRole={onReturnTeacher}
-      onOpenChatbot={onOpenChatbot}
+      dualMode={inSeb ? false : teacherMode}
+      onSwitchRole={inSeb ? undefined : onReturnTeacher}
+      onOpenChatbot={inSeb ? undefined : onOpenChatbot}
       palette={palette}
-      onChangePalette={onChangePalette}
+      onChangePalette={inSeb ? undefined : onChangePalette}
       links={studentLinks}
     >
       {restoring ? (
@@ -1958,7 +1972,7 @@ function StudentHome({
                 >
                   <ArrowLeft size={14} /> Back to Home
                 </Button>
-                {displayPreview.delivery_mode === 'seb' && !workspace.isDemo ? (
+                {displayPreview.delivery_mode === 'seb' && !workspace.isDemo && !isRunningInSeb() ? (
                   <Button
                     type="button"
                     disabled={busy || sebLaunching || displayPreview.is_scheduled_locked}
@@ -4947,6 +4961,14 @@ function ExamAnswer({
           <button
             type="button"
             className="button secondary math-pad-toggle"
+            onClick={() => onChange(appendFormattedTable(String(value || ''), 2, 3))}
+            title="Insert a directly editable formatted table"
+          >
+            + Insert Table
+          </button>
+          <button
+            type="button"
+            className="button secondary math-pad-toggle"
             onClick={() => {
               setProofModeActive(true);
               setProofSteps(parseProofSteps(value));
@@ -4968,23 +4990,17 @@ function ExamAnswer({
           onInsert={(snippet) => onChange((value ? String(value) + ' ' : '') + snippet + ' ')}
         />
       )}
-      <textarea
-        rows={question.question_type === 'short' ? 3 : 10}
-        value={value || ''}
+      <RichContentEditor
+        rows={question.question_type === 'short' ? 3 : 8}
+        value={String(value || '')}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(next) => onChange(next)}
         placeholder={
           question.question_type === 'short'
-            ? 'Write your answer… (supports $LaTeX$ math and | Tables |)'
-            : 'Write your response here… (use Insert Math above for equations or | Col | for tables)'
+            ? 'Write your answer… (use + Insert Table for formatted tables or $LaTeX$ for math)'
+            : 'Write your response here… (click + Insert Table for live formatted tables or Insert Math for equations)'
         }
       />
-      {typeof value === 'string' && (/[$\\]/.test(value) || value.includes('|')) && (
-        <div className="math-live-preview">
-          <span>Formatted Math &amp; Table Preview</span>
-          <MathText as="div" text={value} />
-        </div>
-      )}
     </div>
   );
 }

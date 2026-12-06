@@ -115,6 +115,10 @@ const VALID_PALETTES = new Set([
   'emerald-charcoal',
   'espresso-gold',
   'nordic-midnight',
+  'oxford-ink',
+  'botanical-archive',
+  'burgundy-library',
+  'graphite-studio',
 ]);
 
 export function normalizePalette(value?: string): string {

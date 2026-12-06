@@ -909,6 +909,21 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       });
     },
 
+    async deleteAssessment(id: string) {
+      return withWriteRetry('deleteAssessment', async () => {
+        if (isCloud) {
+          return cloudFetch<{ deleted: boolean; id: string }>(`/api/cloud/assessments/${id}`, {
+            method: 'DELETE',
+          });
+        }
+        await demoOrLegacySb.from('questions').delete().eq('assessment_id', id);
+        await demoOrLegacySb.from('attempts').delete().eq('assessment_id', id);
+        const { error } = await demoOrLegacySb.from('assessments').delete().eq('id', id);
+        if (error) throw error;
+        return { deleted: true, id };
+      });
+    },
+
     /* ---------- Submissions, Grading Matrix, Extra Time & Publication ---------- */
     async getAssessmentMatrix(assessmentId: string) {
       if (isCloud) {

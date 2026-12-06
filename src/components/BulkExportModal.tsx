@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Printer, X } from 'lucide-react';
+import { Download, FileCode2, FileDown, FileText, Printer, X } from 'lucide-react';
+import {
+  downloadPapersJson,
+  downloadPapersPdf,
+  downloadPapersWord,
+} from '../lib/paperExport';
 import { BulkExportPaperItem, isGradableQuestion, prepareBulkExportPapers } from '../lib/paperUtils';
 import { MathText } from './MathText';
+import { TeacherReportStamp, useTeacherAvatar } from './TeacherAvatarWidget';
 import { Button } from './UI';
 
 export function BulkExportModal({
@@ -17,10 +23,13 @@ export function BulkExportModal({
   error?: string;
   onClose: () => void;
 }) {
+  const teacherAvatar = useTeacherAvatar();
   const [studentMode, setStudentMode] = useState(true);
   const [showAnswerLines, setShowAnswerLines] = useState(true);
   const [showAnswerKeys, setShowAnswerKeys] = useState(false);
   const [pageBreakBetween, setPageBreakBetween] = useState(true);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportStatus, setExportStatus] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -35,21 +44,71 @@ export function BulkExportModal({
   const prepared: BulkExportPaperItem[] = prepareBulkExportPapers(items);
   const includeKeys = !studentMode && showAnswerKeys;
 
+  const flashStatus = (msg: string) => {
+    setExportStatus(msg);
+    window.setTimeout(() => setExportStatus(''), 3400);
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!prepared.length || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const filename = await downloadPapersPdf(prepared, {
+        studentMode,
+        showAnswerLines,
+        includeAnswerKeys: includeKeys,
+        pageBreakBetween,
+        teacherAvatar,
+      });
+      flashStatus(`Downloaded PDF: ${filename}`);
+    } catch {
+      flashStatus('Could not build PDF automatically. Use Print / Save as PDF instead.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleDownloadWord = () => {
+    if (!prepared.length) return;
+    const filename = downloadPapersWord(prepared, {
+      studentMode,
+      showAnswerLines,
+      includeAnswerKeys: includeKeys,
+      pageBreakBetween,
+      teacherAvatar,
+    });
+    flashStatus(`Downloaded Word document: ${filename}`);
+  };
+
+  const handleDownloadJson = () => {
+    if (!prepared.length) return;
+    const filename = downloadPapersJson(prepared);
+    flashStatus(`Downloaded structured backup: ${filename}`);
+  };
+
   return (
     <div className="modal-backdrop print-modal-backdrop" role="presentation" onClick={onClose}>
       <div
         className="modal-dialog preview-dialog bulk-export-dialog print-modal-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="Bulk assessment PDF and print export"
+        aria-label="Assessment paper export pack"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="preview-toolbar bulk-export-toolbar">
           <div className="bulk-export-title">
             <strong>
-              Combined PDF / Print Pack ({prepared.length} {prepared.length === 1 ? 'paper' : 'papers'})
+              Export Assessment Pack ({prepared.length} {prepared.length === 1 ? 'paper' : 'papers'})
             </strong>
-            <small className="muted">Use your browser’s Save as PDF destination for a single combined PDF.</small>
+            <small className="muted">
+              {exportStatus ? (
+                <span role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--action)' }}>
+                  <Download size={12} /> {exportStatus}
+                </span>
+              ) : (
+                'Download directly as PDF, editable Word (.doc), JSON archive, or print cleanly.'
+              )}
+            </small>
           </div>
           <div className="bulk-export-options">
             <label className="checkline">
@@ -90,9 +149,37 @@ export function BulkExportModal({
               Page break between papers
             </label>
           </div>
-          <div className="ai-key-actions" style={{ marginTop: 0 }}>
-            <Button type="button" onClick={() => window.print()} disabled={loading || !prepared.length}>
-              <Printer size={15} /> Print / Save Combined PDF
+          <div className="ai-key-actions" style={{ marginTop: 0, flexWrap: 'wrap' }}>
+            <Button
+              type="button"
+              onClick={() => void handleDownloadPdf()}
+              disabled={loading || !prepared.length || exportingPdf}
+            >
+              <FileDown size={15} /> {exportingPdf ? 'Building PDF…' : 'Download PDF'}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleDownloadWord}
+              disabled={loading || !prepared.length}
+            >
+              <FileText size={15} /> Word (.doc)
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleDownloadJson}
+              disabled={loading || !prepared.length}
+            >
+              <FileCode2 size={15} /> JSON
+            </Button>
+            <Button
+              type="button"
+              variant="quiet"
+              onClick={() => window.print()}
+              disabled={loading || !prepared.length}
+            >
+              <Printer size={15} /> Print
             </Button>
             <Button type="button" variant="secondary" onClick={onClose}>
               <X size={15} /> Close
@@ -102,7 +189,7 @@ export function BulkExportModal({
 
         {loading ? (
           <div className="loading-inline" style={{ padding: 24 }}>
-            <span className="spinner" /> Gathering selected assessments for combined export…
+            <span className="spinner" /> Gathering selected assessments for export…
           </div>
         ) : error ? (
           <div className="notice error">{error}</div>
@@ -132,8 +219,9 @@ export function BulkExportModal({
                     <span>
                       Paper {paperIdx + 1} of {prepared.length}
                     </span>
-                    {paper.code && <span>Code: {paper.code}</span>}
+                    {paper.code && <span>Test code: {paper.code}</span>}
                   </div>
+                  <TeacherReportStamp avatar={teacherAvatar} compact />
                   <h1>{paper.title || 'Untitled Assessment'}</h1>
                   <div className="preview-sheet-meta">{meta}</div>
                   {paper.instructions && <div className="preview-sheet-instructions">{paper.instructions}</div>}
@@ -231,7 +319,7 @@ export function BulkExportModal({
                             )}
                             {question.explanation && (
                               <p>
-                                <strong>Explanation:</strong> <MathText text={question.explanation} />
+                                <strong>Examiner justification:</strong> <MathText text={question.explanation} />
                               </p>
                             )}
                           </div>

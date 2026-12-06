@@ -203,25 +203,57 @@ export const SPECIAL_CHAR_GROUPS: Array<{
 export const MARKDOWN_TABLE_TEMPLATES: Array<{
   id: string;
   label: string;
+  size: string;
+  description: string;
   markdown: string;
 }> = [
   {
+    id: 'grid-2x2',
+    label: '2×2 Grid',
+    size: '2×2',
+    description: 'Compact two-column grid with headers',
+    markdown:
+      '\n| Column 1 | Column 2 |\n|---|---|\n| | |\n| | |\n',
+  },
+  {
+    id: 'grid-3x3',
+    label: '3×3 with Headers',
+    size: '3×3',
+    description: 'Balanced three-column table with 3 rows',
+    markdown:
+      '\n| Header 1 | Header 2 | Header 3 |\n|---|---|---|\n| | | |\n| | | |\n| | | |\n',
+  },
+  {
     id: 'data',
     label: 'Data / Math Table',
+    size: '3×3',
+    description: 'Values, formula evaluation & rate of change',
     markdown:
-      '\n| $x$ | $f(x) = x^2 + 1$ | Rate of change |\n|---|---|---|\n| $-1$ | $2$ | Decreasing |\n| $0$ | $1$ | Turning point |\n| $2$ | $5$ | Increasing |\n',
+      '\n| $x$ | $f(x) = x^2 + 1$ | Rate of change |\n|---|:---:|---|\n| $-1$ | $2$ | Decreasing |\n| $0$ | $1$ | Turning point |\n| $2$ | $5$ | Increasing |\n',
   },
   {
     id: 'compare',
     label: 'Comparison Table',
+    size: '2×3',
+    description: 'Side-by-side concept analysis matrix',
     markdown:
       '\n| Criterion | Concept A | Concept B |\n|---|---|---|\n| Mechanism | Point 1 | Point 1 |\n| Evidence | Source quote | Source quote |\n',
   },
   {
+    id: 'lab-trials',
+    label: 'Lab Trials Table',
+    size: '3×4',
+    description: 'Repeated experimental measurements & mean',
+    markdown:
+      '\n| Independent | Trial 1 | Trial 2 | Mean |\n|---|:---:|:---:|:---:|\n| | | | |\n| | | | |\n| | | | |\n',
+  },
+  {
     id: 'rubric',
     label: 'Step Markscheme Table',
+    size: '2×3',
+    description: 'Value points, formulas & mark allocation',
     markdown:
-      '\n| Step / Value Point | Formula / Evidence | Marks |\n|---|---|---|\n| State rule | $$E = mc^2$$ | 1 |\n| Substitute & unit | Accurate working with S.I. unit | 2 |\n',
+      '\n| Step / Value Point | Formula / Evidence | Marks |\n|---|---|---:|\n| State rule | $E = mc^2$ | 1 |\n| Substitute & unit | Accurate working with S.I. unit | 2 |\n',
   },
 ];
 

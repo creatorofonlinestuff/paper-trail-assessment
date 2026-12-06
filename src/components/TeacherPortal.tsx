@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   BookOpen,
   Check,
   CheckCircle2,
@@ -61,6 +62,7 @@ import {
 } from '../lib/subjectHierarchy';
 import {
   Button,
+  ConfirmDialog,
   Empty,
   Field,
   Notice,
@@ -69,7 +71,9 @@ import {
   Stat,
   StatusLabel,
 } from './UI';
+import { AnalyticsPanel } from './AnalyticsPanel';
 import { Builder } from './Builder';
+import { CopyPaperModal, type CopyPaperDraftPayload } from './CopyPaperModal';
 import { GradingMatrix } from './GradingMatrix';
 import { MathText } from './MathText';
 import { AccountSettings } from './AccountSettings';
@@ -109,6 +113,9 @@ export function TeacherPortal({
   const [chosenAssessment, setChosenAssessment] = useState('');
   const [activeAttempt, setActiveAttempt] = useState<any>(null);
   const [quickMakerOpen, setQuickMakerOpen] = useState(false);
+  const [copyPaperOpen, setCopyPaperOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<any>(null);
+  const [deleting, setDeleting] = useState(false);
   const lastDraftNonceRef = useRef<number>(0);
 
   const showNotice = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
@@ -173,11 +180,37 @@ export function TeacherPortal({
     }
   };
 
+  const confirmDeleteAssessment = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    const target = pendingDelete;
+    try {
+      await workspace.deleteAssessment(target.id);
+      setAssessments((prev) => prev.filter((item) => item.id !== target.id));
+      if (chosenAssessment === target.id) setChosenAssessment('');
+      if (builder?.id === target.id) setBuilder(null);
+      setPendingDelete(null);
+      showNotice(`Deleted "${target.title}".`, 'success');
+    } catch (error) {
+      showNotice(messageOf(error) || 'Could not delete assessment.', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleCopyPaperConfirm = (draft: CopyPaperDraftPayload) => {
+    setCopyPaperOpen(false);
+    setActiveAttempt(null);
+    setBuilder({ isNew: true, initialDraft: draft });
+    showNotice(`Structured "${draft.title}" into neat sections. Review and save when ready.`, 'success');
+  };
+
   const teacherLinks: Array<[string, string, React.ComponentType<{ size?: number }>]> = [
     ['overview', 'Overview', LayoutDashboard],
     ['assessments', 'Assessments', ClipboardList],
     ['subjects', 'Subject Manager', BookOpen],
     ['submissions', 'Submissions', Users],
+    ['analytics', 'Analytics', BarChart3],
     ['account', 'Account', Settings2],
   ];
 
@@ -210,12 +243,14 @@ export function TeacherPortal({
         <Builder
           workspace={workspace}
           assessment={builder.isNew ? null : builder}
+          initialDraft={builder.initialDraft || null}
           lockQuestions={Boolean(builder.lockQuestions)}
           subjects={subjects}
           criteria={criteria}
           teacherName={profile.display_name}
           injectedQuestions={chatbotDraft}
           onCancel={() => setBuilder(null)}
+          onOpenCopyPaper={() => setCopyPaperOpen(true)}
           onOpenGrader={(attempt, paper) => {
             setChosenAssessment(paper?.id || attempt.assessment_id);
             setBuilder(null);
@@ -256,6 +291,9 @@ export function TeacherPortal({
               busy={busy}
               onCreate={() => openBuilder(null)}
               onQuickCreate={() => setQuickMakerOpen(true)}
+              onCopyPaper={() => setCopyPaperOpen(true)}
+              onEdit={openBuilder}
+              onDelete={(item) => setPendingDelete(item)}
               onNavigate={setTab}
             />
           )}
@@ -266,7 +304,9 @@ export function TeacherPortal({
               busy={busy}
               onCreate={() => openBuilder(null)}
               onQuickCreate={() => setQuickMakerOpen(true)}
+              onCopyPaper={() => setCopyPaperOpen(true)}
               onEdit={openBuilder}
+              onDelete={(item) => setPendingDelete(item)}
               onToggleStatus={toggleStatus}
               onTogglePublish={togglePublish}
               onCopy={async (code) => {
@@ -307,6 +347,19 @@ export function TeacherPortal({
               onNotice={showNotice}
             />
           )}
+          {tab === 'analytics' && (
+            <AnalyticsPanel
+              workspace={workspace}
+              role="teacher"
+              onOpenAssessment={(assessmentId) => {
+                const match = assessments.find((a) => a.id === assessmentId);
+                if (match) {
+                  setChosenAssessment(match.id);
+                  setTab('submissions');
+                }
+              }}
+            />
+          )}
           {tab === 'account' && (
             <AccountSettings profile={profile} workspace={workspace} onPaletteChange={onChangePalette} />
           )}
@@ -325,6 +378,27 @@ export function TeacherPortal({
         }}
         onNotice={showNotice}
       />
+      <CopyPaperModal
+        open={copyPaperOpen}
+        subjects={subjects}
+        criteria={criteria}
+        onClose={() => setCopyPaperOpen(false)}
+        onConfirmDraft={handleCopyPaperConfirm}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title="Delete assessment?"
+        message={
+          pendingDelete
+            ? `Are you sure you want to delete "${pendingDelete.title}"? This permanently removes the paper, its questions, and any associated student attempts.`
+            : ''
+        }
+        confirmLabel={deleting ? 'Deleting…' : 'Delete assessment'}
+        onConfirm={confirmDeleteAssessment}
+        onCancel={() => {
+          if (!deleting) setPendingDelete(null);
+        }}
+      />
     </Shell>
   );
 }
@@ -334,12 +408,18 @@ function TeacherOverview({
   busy,
   onCreate,
   onQuickCreate,
+  onCopyPaper,
+  onEdit,
+  onDelete,
   onNavigate,
 }: {
   assessments: any[];
   busy: boolean;
   onCreate: () => void;
   onQuickCreate?: () => void;
+  onCopyPaper?: () => void;
+  onEdit?: (item: any) => void;
+  onDelete?: (item: any) => void;
   onNavigate: (tab: string) => void;
 }) {
   const drafts = assessments.filter((item) => item.status === 'draft').length;
@@ -354,6 +434,11 @@ function TeacherOverview({
           <p>Manage subjects, save drafts, open papers, and review student work question by question.</p>
         </div>
         <div className="ai-key-actions" style={{ marginTop: 0 }}>
+          {onCopyPaper && (
+            <Button variant="secondary" onClick={onCopyPaper}>
+              <Upload size={15} /> Copy Paper
+            </Button>
+          )}
           {onQuickCreate && (
             <Button variant="secondary" onClick={onQuickCreate}>
               <Sparkles size={16} /> 1-Click Fast Paper
@@ -383,7 +468,13 @@ function TeacherOverview({
         {assessments.length ? (
           <div className="assessment-rows">
             {assessments.slice(0, 5).map((item) => (
-              <AssessmentRow key={item.id} item={item} compact />
+              <AssessmentRow
+                key={item.id}
+                item={item}
+                compact
+                onEdit={onEdit ? () => onEdit({ ...item, lockQuestions: item.attempt_count > 0 }) : undefined}
+                onDelete={onDelete ? () => onDelete(item) : undefined}
+              />
             ))}
           </div>
         ) : (
@@ -404,9 +495,9 @@ function TeacherOverview({
         </div>
         <div>
           <strong>Already have a paper drafted?</strong>
-          <span>Paste the whole paper in the builder or ask Papertrail AI to draft a Bloom-balanced question set.</span>
+          <span>Choose your subject &amp; criteria, paste the raw text, and automatically separate Instructions, Text, and Questions.</span>
         </div>
-        <button type="button" className="text-button" onClick={onCreate}>
+        <button type="button" className="text-button" onClick={onCopyPaper || onCreate}>
           Try it <ArrowRight size={15} />
         </button>
       </div>
@@ -414,7 +505,17 @@ function TeacherOverview({
   );
 }
 
-function AssessmentRow({ item, compact = false }: { item: any; compact?: boolean }) {
+function AssessmentRow({
+  item,
+  compact = false,
+  onEdit,
+  onDelete,
+}: {
+  item: any;
+  compact?: boolean;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}) {
   return (
     <div className="assessment-row">
       <div className="paper-mark">
@@ -433,6 +534,32 @@ function AssessmentRow({ item, compact = false }: { item: any; compact?: boolean
       </div>
       <StatusLabel status={item.status} />
       {!compact && <span className="row-metric">{item.total_marks || 0} marks</span>}
+      {(onEdit || onDelete) && (
+        <div className="assessment-row-actions">
+          {onEdit && (
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onEdit}
+              title={`Edit ${item.title}`}
+              aria-label={`Edit '${item.title}'`}
+            >
+              <Settings2 size={15} />
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              className="icon-button danger-ink"
+              onClick={onDelete}
+              title={`Delete ${item.title}`}
+              aria-label={`Delete '${item.title}'`}
+            >
+              <Trash2 size={15} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -443,7 +570,9 @@ function AssessmentList({
   busy,
   onCreate,
   onQuickCreate,
+  onCopyPaper,
   onEdit,
+  onDelete,
   onToggleStatus,
   onTogglePublish,
   onCopy,
@@ -457,7 +586,9 @@ function AssessmentList({
   busy: boolean;
   onCreate: () => void;
   onQuickCreate?: () => void;
+  onCopyPaper?: () => void;
   onEdit: (item: any) => void;
+  onDelete?: (item: any) => void;
   onToggleStatus: (item: any) => void;
   onTogglePublish: (item: any) => void;
   onCopy: (code: string) => void;
@@ -535,6 +666,11 @@ function AssessmentList({
           {selectedIds.length > 0 && (
             <Button type="button" variant="secondary" onClick={openBulkExport}>
               <Printer size={16} /> Bulk export PDF ({selectedIds.length})
+            </Button>
+          )}
+          {onCopyPaper && (
+            <Button type="button" variant="secondary" onClick={onCopyPaper}>
+              <Upload size={15} /> Copy Paper
             </Button>
           )}
           {onQuickCreate && (
@@ -701,6 +837,18 @@ function AssessmentList({
                         >
                           {item.results_published ? 'Unpublish results' : 'Release results'}
                         </Button>
+                        {onDelete && (
+                          <Button
+                            type="button"
+                            variant="quiet"
+                            className="danger-ink"
+                            onClick={() => onDelete(item)}
+                            aria-label={`Delete '${item.title}'`}
+                            title="Delete assessment"
+                          >
+                            <Trash2 size={14} /> Delete
+                          </Button>
+                        )}
                       </div>
                       {item.attempt_count > 0 && (
                         <div className="small-help">

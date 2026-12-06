@@ -86,6 +86,7 @@ import {
   parseYouTubeEmbed,
   safeLockdownUrl,
 } from '../lib/paperUtils';
+import { buildNuancedExamDirective } from '../lib/examBlueprint';
 import { generateSebConfigXml, parseSebConfigXml } from '../lib/sebUtils';
 import { compressImageToDataUrl, extractStudyFileText, initials, messageOf } from '../lib/storageUtils';
 import {
@@ -195,6 +196,7 @@ export function Builder({
     grade: '',
     instructions: '',
     duration_minutes: 60,
+    is_untimed: false,
     status: practiceOnly ? 'open' : 'draft',
     multiple_attempts: true,
     attempt_limit: 0,
@@ -321,11 +323,101 @@ export function Builder({
   const [xrayView, setXrayView] = useState(false);
   const [mathToolsOpen, setMathToolsOpen] = useState<Record<number, boolean>>({});
   const [sebStatus, setSebStatus] = useState<{ configured: boolean } | null>(null);
+  const [sebSyncState, setSebSyncState] = useState<{
+    status: 'idle' | 'syncing' | 'synced' | 'error';
+    code?: string;
+    syncedAt?: string;
+    configUrl?: string;
+    launchUrl?: string;
+    previewUrl?: string;
+    quitUrl?: string;
+    error?: string;
+  }>({ status: 'idle' });
+  const [sebDraftCode] = useState<string>(() =>
+    `PT-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+  );
   const [sebFileSummary, setSebFileSummary] = useState('');
   const [sebFilePassword, setSebFilePassword] = useState('');
   const [pendingSebFile, setPendingSebFile] = useState<{ name: string; base64: string } | null>(null);
   const [sebInspectBusy, setSebInspectBusy] = useState(false);
   const importTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const effectiveSebCode = String(assessment?.code || form.code || sebDraftCode || '')
+    .trim()
+    .toUpperCase();
+
+  useEffect(() => {
+    if (practiceOnly || form.delivery_mode !== 'seb' || effectiveSebCode.length < 3) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      setSebSyncState((prev) => ({ ...prev, status: 'syncing', code: effectiveSebCode, error: undefined }));
+      try {
+        const subjectName =
+          subjects.find((s) => s.id === form.subject_id)?.name || form.subject_label || '';
+        const resp = await fetch('/api/seb/sync-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: effectiveSebCode,
+            title: form.title || `Papertrail ${effectiveSebCode}`,
+            subject: subjectName,
+            deliveryMode: 'seb',
+            quitPassword: form.seb_quit_password || '',
+            isUntimed: Boolean(form.is_untimed || Number(form.duration_minutes) === 0),
+            allowResume: Boolean(form.resume_allowed),
+            lockdownUrl: form.lockdown_url || '',
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (cancelled) return;
+        if (!resp.ok || !data?.synced) {
+          setSebSyncState({
+            status: 'error',
+            code: effectiveSebCode,
+            error: data?.error || 'Could not auto-sync SEB configuration.',
+          });
+          return;
+        }
+        setSebSyncState({
+          status: 'synced',
+          code: data.code || effectiveSebCode,
+          syncedAt: data.syncedAt,
+          configUrl: data.configUrl,
+          launchUrl: data.launchUrl,
+          previewUrl: data.previewUrl,
+          quitUrl: data.quitUrl,
+        });
+      } catch (err: any) {
+        if (!cancelled) {
+          setSebSyncState({
+            status: 'error',
+            code: effectiveSebCode,
+            error: err?.message || 'Network error while syncing SEB config.',
+          });
+        }
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    practiceOnly,
+    form.delivery_mode,
+    form.title,
+    form.subject_id,
+    form.subject_label,
+    form.seb_quit_password,
+    form.is_untimed,
+    form.duration_minutes,
+    form.resume_allowed,
+    form.lockdown_url,
+    effectiveSebCode,
+    subjects,
+  ]);
 
   // Cell 3 & Cell 4 Live Matrix, Proctoring, AI Training & Chat State
   const [matrixData, setMatrixData] = useState<{
@@ -921,10 +1013,27 @@ export function Builder({
     setSebFileSummary(`${fileNameLabel}: ${parsed.summary}`);
     setForm((prev) => ({
       ...prev,
-      lockdown_url: parsed.startUrl && safeLockdownUrl(parsed.startUrl) ? safeLockdownUrl(parsed.startUrl) : prev.lockdown_url,
+      lockdown_url:
+        parsed.startUrl && safeLockdownUrl(parsed.startUrl) && !/\/api\/seb\/(config|launch)\//i.test(parsed.startUrl)
+          ? safeLockdownUrl(parsed.startUrl)
+          : prev.lockdown_url,
       seb_config_key_hash: parsed.configKeyHash || prev.seb_config_key_hash,
-      seb_require_hash: parsed.configKeyHash ? true : prev.seb_require_hash,
+      // Keep multi-computer compatibility ON unless teacher explicitly toggles strict hash lock
+      seb_require_hash: prev.seb_require_hash,
     }));
+  };
+
+  const inspectSebViaBackend = async (base64: string, password: string) => {
+    const resp = await fetch('/api/seb/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileBase64: base64, password }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok && !data?.needsPassword) {
+      throw new Error(data?.error || 'Could not inspect .seb file on server.');
+    }
+    return data;
   };
 
   const handleSebFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -932,23 +1041,33 @@ export function Builder({
     event.target.value = '';
     if (!file) return;
     setSebInspectBusy(true);
+    setSebFileSummary(`Inspecting ${file.name}…`);
     try {
       const buf = await file.arrayBuffer();
       const base64 = arrayBufferToBase64(buf);
-      if (workspace.inspectSebFile && !workspace.isDemo) {
-        const res = await workspace.inspectSebFile(base64, sebFilePassword);
+      try {
+        const res = await inspectSebViaBackend(base64, sebFilePassword);
         if (res.needsPassword) {
           setPendingSebFile({ name: file.name, base64 });
           setSebFileSummary(
-            `${file.name} is encrypted with a SEB Settings password. Enter the password below and click Decrypt & Inspect.`,
+            `${file.name} is encrypted with a SEB Settings password. Enter the password above and click Decrypt & Inspect.`,
           );
+          showToast('Encrypted .seb detected — enter its Settings password to decrypt.', 'info');
           return;
         }
         if (res.ok) {
           setPendingSebFile(null);
           applySebInspectResult(file.name, res);
+          showToast(`Loaded ${file.name} and extracted SEB configuration.`, 'success');
           return;
         }
+        if (res.error) {
+          setSebFileSummary(`${file.name}: ${res.error}`);
+          showToast(res.error, 'error');
+          return;
+        }
+      } catch {
+        // Fallback to local XML parsing if offline
       }
       const text = new TextDecoder().decode(buf);
       const parsed = parseSebConfigXml(text);
@@ -958,8 +1077,11 @@ export function Builder({
         setPendingSebFile(null);
       }
       applySebInspectResult(file.name, parsed);
+      showToast(`Parsed ${file.name}.`, 'success');
     } catch (error) {
-      setSebFileSummary(messageOf(error) || 'Could not inspect .seb file.');
+      const msg = messageOf(error) || 'Could not inspect .seb file.';
+      setSebFileSummary(msg);
+      showToast(msg, 'error');
     } finally {
       setSebInspectBusy(false);
     }
@@ -969,16 +1091,19 @@ export function Builder({
     if (!pendingSebFile) return;
     setSebInspectBusy(true);
     try {
-      const res = await workspace.inspectSebFile(pendingSebFile.base64, sebFilePassword);
+      const res = await inspectSebViaBackend(pendingSebFile.base64, sebFilePassword);
       if (res.needsPassword || !res.ok) {
         setSebFileSummary(res.error || 'Incorrect .seb Settings password — check and try again.');
+        showToast(res.error || 'Incorrect .seb Settings password.', 'error');
         return;
       }
       applySebInspectResult(pendingSebFile.name, res);
       setPendingSebFile(null);
       showToast('Decrypted .seb file and extracted Config Key Hash.', 'success');
     } catch (error) {
-      setSebFileSummary(messageOf(error) || 'Could not decrypt .seb file.');
+      const msg = messageOf(error) || 'Could not decrypt .seb file.';
+      setSebFileSummary(msg);
+      showToast(msg, 'error');
     } finally {
       setSebInspectBusy(false);
     }
@@ -1245,12 +1370,17 @@ export function Builder({
             ]
               .filter(Boolean)
               .join('\n');
+      const nuanceDirective = buildNuancedExamDirective({
+        mode: sourceText.length >= 250 ? 'syllabus_synthesis' : 'preset',
+        globalContext: form.global_context || '',
+        syllabusNotes: sourceText.length >= 25 ? sourceText.slice(0, 15000) : '',
+      });
       const data = await invokeLearningAI(workspace.rawSb, {
         task: 'paper',
         board,
         author_mode: authorMode,
         use_online_data: useOnlineData,
-        material: synthesizedNotes,
+        material: `${nuanceDirective}\n\n${synthesizedNotes}`,
         subject: subjectName,
         subject_id: form.subject_id || undefined,
         sub_subject_id: form.sub_subject_id || undefined,
@@ -4429,15 +4559,44 @@ export function Builder({
                     placeholder="e.g. MYP 4"
                   />
                 </Field>
-                <Field label="Duration (minutes)">
+                <Field
+                  label="Duration (minutes)"
+                  hint={form.is_untimed ? 'Untimed mode active — no countdown expiration or auto-submit.' : undefined}
+                >
                   <input
-                    disabled={lockQuestions}
+                    disabled={lockQuestions || Boolean(form.is_untimed)}
                     type="number"
-                    min={1}
+                    min={form.is_untimed ? 0 : 1}
                     max={600}
-                    value={form.duration_minutes}
+                    value={form.is_untimed ? 0 : form.duration_minutes}
                     onChange={(e) => setForm({ ...form, duration_minutes: Number(e.target.value) })}
                   />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                    <Toggle
+                      label="Untimed test (no countdown expiration)"
+                      checked={Boolean(form.is_untimed || Number(form.duration_minutes) === 0)}
+                      onChange={(value) =>
+                        setForm({
+                          ...form,
+                          is_untimed: value,
+                          duration_minutes: value ? 0 : Math.max(15, Number(form.duration_minutes) || 60),
+                          auto_submit: value ? false : form.auto_submit,
+                        })
+                      }
+                    />
+                    <Toggle
+                      label="Unproctored & resumable (students can Save & pause anytime)"
+                      checked={Boolean(form.resume_allowed && form.focus_lock_enabled === false)}
+                      onChange={(value) =>
+                        setForm({
+                          ...form,
+                          resume_allowed: value ? true : form.resume_allowed,
+                          focus_lock_enabled: value ? false : true,
+                          block_clipboard: value ? false : true,
+                        })
+                      }
+                    />
+                  </div>
                 </Field>
                 <Field label="Access status">
                   <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
@@ -4681,14 +4840,91 @@ export function Builder({
                           </div>
                         </Field>
                       </div>
-                      <div className="seb-actions">
-                        <label className="button secondary media-upload-btn">
-                          <Upload size={14} /> {sebInspectBusy ? 'Inspecting…' : 'Upload & inspect .seb'}
-                          <input type="file" accept=".seb,.xml,.plist" onChange={handleSebFileUpload} />
-                        </label>
-                        <Button type="button" variant="secondary" onClick={downloadHardenedSebConfig}>
-                          Download exam .seb
-                        </Button>
+                      <div className="seb-autosync-box">
+                        <div className="seb-autosync-head">
+                          <span className="eyebrow" style={{ margin: 0 }}>
+                            <ShieldCheck size={13} />{' '}
+                            {sebSyncState.status === 'syncing'
+                              ? `Syncing SEB code ${effectiveSebCode}…`
+                              : sebSyncState.status === 'synced'
+                                ? `Auto-synced · Live · Code ${sebSyncState.code || effectiveSebCode}`
+                                : sebSyncState.status === 'error'
+                                  ? 'SEB sync retry needed'
+                                  : `Ready to sync · Code ${effectiveSebCode}`}
+                          </span>
+                          {sebSyncState.syncedAt && (
+                            <span className="muted" style={{ fontSize: 11 }}>
+                              Updated {new Date(sebSyncState.syncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          )}
+                        </div>
+                        <p className="muted" style={{ fontSize: 12, margin: '6px 0 10px' }}>
+                          {sebSyncState.status === 'error'
+                            ? sebSyncState.error
+                            : 'Exam code, quit password hash, and clean URL-filter-off launch rules sync automatically to the student view whenever you edit SEB settings.'}
+                        </p>
+                        <div className="seb-actions">
+                          <label className="button secondary media-upload-btn">
+                            <Upload size={14} /> {sebInspectBusy ? 'Inspecting…' : 'Upload & inspect .seb'}
+                            <input type="file" accept=".seb,.xml,.plist" onChange={handleSebFileUpload} />
+                          </label>
+                          <Button type="button" variant="secondary" onClick={downloadHardenedSebConfig}>
+                            Download exam .seb
+                          </Button>
+                          <a
+                            className="button secondary"
+                            href={`/api/seb/universal.seb${form.seb_quit_password ? `?quit=${encodeURIComponent(form.seb_quit_password)}` : ''}`}
+                            download="Papertrail_Universal_Terminal.seb"
+                          >
+                            Universal .seb (all tests)
+                          </a>
+                          {sebSyncState.launchUrl && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(sebSyncState.launchUrl || '');
+                                showToast('Copied sebs:// launch link.', 'success');
+                              }}
+                            >
+                              <Copy size={14} /> Copy sebs:// link
+                            </Button>
+                          )}
+                          {sebSyncState.previewUrl && (
+                            <a
+                              className="button secondary"
+                              href={sebSyncState.previewUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <ScanEye size={14} /> Test in SEB Preview
+                            </a>
+                          )}
+                        </div>
+                        <details className="seb-manual-guide">
+                          <summary>Multi-computer &amp; manual .seb setup guide (1 file vs multiple files)</summary>
+                          <ul>
+                            <li>
+                              <strong>No file needed (recommended):</strong> Students click <em>Open in SEB</em> in the Student Portal. The backend saves their <strong>Student Code + Test Code</strong> into a signed launch ticket (<code>sebs://.../api/seb/launch/pt_….seb</code>) and opens straight into their paper on any Windows, macOS, or iPad computer.
+                            </li>
+                            <li>
+                              <strong>1 Universal file for ALL tests:</strong> Click <em>Universal .seb (all tests)</em> above and put it on every lab PC once. Students open it and enter their Student Code + Test Code.
+                            </li>
+                            <li>
+                              <strong>Multiple per-test files (optional):</strong> You can download a separate <em>exam .seb</em> per paper if you want unique quit passwords or direct paper launch URLs.
+                            </li>
+                            <li>
+                              <strong>Important URL note:</strong> Safe Exam Browser runs without Google login cookies. Always point <code>Start URL</code> to your <strong>Shared / Deployed App URL</strong> (<code>https://…</code>), not a private preview URL behind a Google login wall.
+                            </li>
+                            <li>
+                              <strong>If configuring manually in SEB Config Tool:</strong> set <strong>General → Start URL</strong> to{' '}
+                              <code>{sebSyncState.previewUrl || `${window.location.origin}/?code=${effectiveSebCode}&seb=1`}</code>,{' '}
+                              <strong>Browser → Quit URL</strong> to <code>{sebSyncState.quitUrl || `${window.location.origin}/api/seb/quit`}</code>,{' '}
+                              <strong>Network → Enable URL Filter</strong> to <strong>OFF</strong>,{' '}
+                              <strong>Browser → Enable JavaScript</strong> to <strong>ON</strong>, and set your <strong>Quit Password</strong> (default: <code>exitseb</code>) with <em>Allow user to quit SEB</em> ticked. Keep <em>Strict SHA-256 hash lock</em> OFF unless every device uses the exact same `.seb` file.
+                            </li>
+                          </ul>
+                        </details>
                       </div>
                       {sebFileSummary && <small className="seb-file-summary">{sebFileSummary}</small>}
                     </div>

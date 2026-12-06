@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -25,6 +25,7 @@ import {
   Hourglass,
   Languages,
   LayoutDashboard,
+  Lightbulb,
   LineChart,
   Link2,
   Lock,
@@ -110,6 +111,17 @@ import {
 } from '../lib/subjectHierarchy';
 import { buildSebLaunchUrl, isRunningInSeb } from '../lib/sebUtils';
 import {
+  SavedStudyPlan,
+  buildAssessmentPlanKey,
+  getSavedPlansForAssessment,
+  removeSavedStudyPlan,
+  saveStudyPlanVersion,
+  toggleStudyPlanPin,
+  toggleStudyPlanTopicCheck,
+} from '../lib/studyPlans';
+import { PapertrailLogo } from './PapertrailBrand';
+import { SubjectTrendsWidget } from './SubjectTrendsWidget';
+import {
   DISPLAY_DEFAULTS,
   activeAttemptKey,
   activeTabKey,
@@ -158,29 +170,42 @@ export function StudentPortal({
   onSignOut,
   teacherMode = false,
   sebKioskMode = false,
+  autoStartSeb = false,
+  onRequestSebQuit,
   initialAssessment = null,
   onReturnTeacher,
   onOpenChatbot,
+  onRequestTutorHint,
   palette,
   onChangePalette,
   onQuotaExceeded,
 }: {
-  profile: { id: string; display_name: string; username?: string | null; palette?: string };
+  profile: {
+    id: string;
+    display_name: string;
+    email?: string | null;
+    username?: string | null;
+    student_code?: string | null;
+    palette?: string;
+  };
   workspace: WorkspaceClient;
   demoMode: boolean;
   onSignOut: () => void;
   teacherMode?: boolean;
   sebKioskMode?: boolean;
+  autoStartSeb?: boolean;
+  onRequestSebQuit?: () => void;
   initialAssessment?: any;
   onReturnTeacher?: () => void;
   onOpenChatbot?: () => void;
+  onRequestTutorHint?: (payload: { prompt: string; contextOverride: string }) => void;
   palette?: string;
   onChangePalette?: (paletteId: string) => void;
   onQuotaExceeded?: () => void;
 }) {
   const inSeb = Boolean(sebKioskMode) || isRunningInSeb();
   const allowedTabs = inSeb
-    ? ['home', 'enter', 'attempts']
+    ? ['home']
     : ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
   const [tab, setTab] = useState(() => {
     const saved = readLocalJson(activeTabKey(profile.id));
@@ -316,14 +341,119 @@ export function StudentPortal({
     ['practice', 'Peer practice', Users],
     ['account', 'Account', Settings2],
   ];
-  const studentLinks = inSeb
-    ? [
-        ['home', 'Exam check-in', FilePlus2] as [string, string, React.ComponentType<{ size?: number }>],
-        ['attempts', 'My attempts', ClipboardList] as [string, string, React.ComponentType<{ size?: number }>],
-      ]
-    : teacherMode
-      ? allLinks.filter((link) => link[0] !== 'practice')
-      : allLinks;
+  const studentLinks = teacherMode
+    ? allLinks.filter((link) => link[0] !== 'practice')
+    : allLinks;
+
+  // Dedicated TESTS-ONLY interface inside Safe Exam Browser (zero sidebar, zero past attempts)
+  if (inSeb) {
+    return (
+      <div className="seb-exam-only-shell">
+        {restoring ? (
+          <div className="seb-only-center">
+            <div className="loading-inline">
+              <span className="spinner" /> Verifying locked examination session…
+            </div>
+          </div>
+        ) : activeAttempt && examOpen && !attemptSubmitted ? (
+          <div className="seb-only-runner">
+            <ErrorBoundary scope="exam-attempt">
+              <ExamAttempt
+                key={activeAttempt.id}
+                workspace={workspace}
+                attempt={activeAttempt}
+                studentId={profile.id}
+                studentName={profile.display_name}
+                isActive={true}
+                teacherMode={false}
+                onSubmitted={() => {
+                  setAttemptSubmitted(true);
+                  setExamOpen(false);
+                  setAttemptsVersion((v) => v + 1);
+                }}
+                onExit={() => {
+                  setExamOpen(false);
+                  setActiveAttempt(null);
+                }}
+                onChangePalette={onChangePalette}
+              />
+            </ErrorBoundary>
+          </div>
+        ) : attemptSubmitted ? (
+          <div className="seb-only-center">
+            <section className="seb-receipt-card" aria-label="Examination submission receipt">
+              <div className="seb-receipt-icon">
+                <CheckCircle2 size={28} />
+              </div>
+              <div className="eyebrow">SUBMISSION RECORDED</div>
+              <h1>Paper submitted securely</h1>
+              <p>
+                Your responses have been locked and recorded. Past attempts and grades are disabled inside Safe Exam Browser to maintain exam integrity — view results later in your standard browser once published.
+              </p>
+              <div className="seb-receipt-meta tabular-nums">
+                <span>Candidate: {profile.display_name}</span>
+                <span>·</span>
+                <span>Ref: {String(activeAttempt?.id || 'CONFIRMED').slice(0, 12).toUpperCase()}</span>
+                <span>·</span>
+                <span>{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              </div>
+              <div className="seb-receipt-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    removeLocalValue(activeAttemptKey(profile.id));
+                    setActiveAttempt(null);
+                    setAttemptSubmitted(false);
+                    setExamOpen(false);
+                  }}
+                >
+                  Enter another Test Code
+                </Button>
+                {onRequestSebQuit && (
+                  <Button type="button" onClick={onRequestSebQuit}>
+                    Exit Safe Exam Browser
+                  </Button>
+                )}
+              </div>
+            </section>
+          </div>
+        ) : (
+          <div className="seb-only-terminal">
+            <div className="seb-only-terminal-head">
+              <PapertrailLogo size={22} />
+              <span>Tests-only kiosk · Past attempts, study tools, and AI are disabled</span>
+            </div>
+            {activeAttempt && !attemptSubmitted && (
+              <section className="resume-banner" style={{ marginBottom: 16 }}>
+                <div>
+                  <strong>Active examination in progress</strong>
+                  <span>Your answers are saved. Resume immediately to continue.</span>
+                </div>
+                <Button onClick={() => setExamOpen(true)}>
+                  Resume examination <ArrowRight size={15} />
+                </Button>
+              </section>
+            )}
+            <StudentHome
+              workspace={workspace}
+              profileId={profile.id}
+              studentName={profile.display_name}
+              studentEmail={profile.email || ''}
+              studentCode={profile.student_code || ''}
+              onStart={openAttempt}
+              onResults={() => {}}
+              teacherMode={false}
+              inSebKiosk
+              autoStartSeb={autoStartSeb && !activeAttempt}
+              initialAssessment={initialAssessment}
+              refreshTrigger={attemptsVersion}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <Shell
@@ -333,11 +463,11 @@ export function StudentPortal({
       setActive={selectStudentTab}
       onSignOut={onSignOut}
       demoMode={demoMode}
-      dualMode={inSeb ? false : teacherMode}
-      onSwitchRole={inSeb ? undefined : onReturnTeacher}
-      onOpenChatbot={inSeb ? undefined : onOpenChatbot}
+      dualMode={teacherMode}
+      onSwitchRole={onReturnTeacher}
+      onOpenChatbot={onOpenChatbot}
       palette={palette}
-      onChangePalette={inSeb ? undefined : onChangePalette}
+      onChangePalette={onChangePalette}
       links={studentLinks}
     >
       {restoring ? (
@@ -375,6 +505,7 @@ export function StudentPortal({
                   }}
                   onExit={closeAttempt}
                   onChangePalette={onChangePalette}
+                  onRequestTutorHint={inSeb ? undefined : onRequestTutorHint}
                 />
               </ErrorBoundary>
             </div>
@@ -405,6 +536,8 @@ export function StudentPortal({
                     workspace={workspace}
                     profileId={profile.id}
                     studentName={profile.display_name}
+                    studentEmail={profile.email || ''}
+                    studentCode={profile.student_code || ''}
                     onStart={openAttempt}
                     onResults={setResultsAttempt}
                     teacherMode={teacherMode}
@@ -1600,18 +1733,26 @@ function StudentHome({
   workspace,
   profileId,
   studentName = 'Student',
+  studentEmail = '',
+  studentCode = '',
   onStart,
   onResults,
   teacherMode = false,
+  inSebKiosk = false,
+  autoStartSeb = false,
   initialAssessment = null,
   refreshTrigger = 0,
 }: {
   workspace: WorkspaceClient;
   profileId: string;
   studentName?: string;
+  studentEmail?: string;
+  studentCode?: string;
   onStart: (attempt: any) => void;
   onResults: (attempt: any) => void;
   teacherMode?: boolean;
+  inSebKiosk?: boolean;
+  autoStartSeb?: boolean;
   initialAssessment?: any;
   refreshTrigger?: number;
 }) {
@@ -1619,6 +1760,13 @@ function StudentHome({
   const [preview, setPreview] = useState<any>(initialAssessment?.title ? initialAssessment : null);
   const [notice, setNotice] = useState('');
   const [sebBlockedInfo, setSebBlockedInfo] = useState<{ code: string; sebConfigUrl: string } | null>(null);
+  const [sebTicketInfo, setSebTicketInfo] = useState<{
+    testCode: string;
+    studentCode: string;
+    configPath: string;
+    launchUrl: string;
+    previewUrl: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sebLaunching, setSebLaunching] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -1626,6 +1774,7 @@ function StudentHome({
   const [attemptsError, setAttemptsError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const unlockRefreshedRef = useRef<string>('');
+  const sebAutoStartedRef = useRef<boolean>(false);
 
   const loadAttempts = useCallback(async () => {
     try {
@@ -1754,11 +1903,20 @@ function StudentHome({
     }
   };
 
+  useEffect(() => {
+    if (!autoStartSeb || !inSebKiosk || sebAutoStartedRef.current) return;
+    const targetCode = String(preview?.code || initialAssessment?.code || code || '').trim().toUpperCase();
+    if (!targetCode) return;
+    sebAutoStartedRef.current = true;
+    void start(false);
+  }, [autoStartSeb, inSebKiosk, preview?.code, initialAssessment?.code, code]);
+
   const launchInSeb = async () => {
     if (!activeCode) return;
     const insideSebBrowser =
-      typeof navigator !== 'undefined' &&
-      (/SEB/i.test(navigator.userAgent) || window.location.search.includes('seb_token='));
+      inSebKiosk ||
+      isRunningInSeb() ||
+      (typeof navigator !== 'undefined' && /SEB/i.test(navigator.userAgent));
     if (workspace.isDemo || insideSebBrowser) {
       await start(false);
       return;
@@ -1766,6 +1924,27 @@ function StudentHome({
     setSebLaunching(true);
     setNotice('');
     try {
+      // Save student identity + studentCode + testCode on the backend first so SEB opens directly into the exam
+      const ticketResp = await fetch('/api/seb/launch-ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: activeCode,
+          studentCode: studentCode || '',
+          uid: profileId,
+          email: studentEmail || '',
+          displayName: studentName || 'Student',
+          title: preview?.title || initialAssessment?.title || '',
+          autoStart: true,
+        }),
+      });
+      const ticketData = await ticketResp.json().catch(() => ({}));
+      if (ticketResp.ok && ticketData?.configPath) {
+        setSebBlockedInfo({ code: activeCode, sebConfigUrl: ticketData.configPath });
+        window.location.href = ticketData.launchUrl || buildSebLaunchUrl(`${window.location.origin}${ticketData.configPath}`);
+        return;
+      }
+      // Fallback to signed config path
       const sebPath = await workspace.createSebLaunchUrl(activeCode);
       const fullConfigUrl = `${window.location.origin}${sebPath}`;
       setSebBlockedInfo({ code: activeCode, sebConfigUrl: sebPath });
@@ -1777,7 +1956,59 @@ function StudentHome({
     }
   };
 
-  const sebConfigPath = activeCode ? `/api/seb/config/${encodeURIComponent(activeCode)}` : '';
+  const sebConfigPath =
+    sebTicketInfo && sebTicketInfo.testCode === activeCode
+      ? sebTicketInfo.configPath
+      : activeCode
+        ? `/api/seb/config/${encodeURIComponent(activeCode)}`
+        : '';
+
+  // Pre-mint and auto-save the student's Student Code + Test Code on the backend as soon as a SEB preview opens
+  useEffect(() => {
+    const mode = String(displayPreview?.delivery_mode || '').toLowerCase();
+    if (inSebKiosk || isRunningInSeb() || workspace.isDemo || mode !== 'seb' || !activeCode) {
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/seb/launch-ticket', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: activeCode,
+        studentCode: studentCode || '',
+        uid: profileId,
+        email: studentEmail || '',
+        displayName: studentName || 'Student',
+        title: displayPreview?.title || '',
+        autoStart: true,
+      }),
+    })
+      .then((r) => r.json().catch(() => ({})))
+      .then((data) => {
+        if (cancelled || !data?.ok || !data?.configPath) return;
+        setSebTicketInfo({
+          testCode: data.testCode || activeCode,
+          studentCode: data.studentCode || studentCode || '',
+          configPath: data.configPath,
+          launchUrl: data.launchUrl || buildSebLaunchUrl(`${window.location.origin}${data.configPath}`),
+          previewUrl: data.previewUrl || `${window.location.origin}/?seb=1&code=${encodeURIComponent(activeCode)}`,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    inSebKiosk,
+    workspace.isDemo,
+    displayPreview?.delivery_mode,
+    displayPreview?.title,
+    activeCode,
+    studentCode,
+    profileId,
+    studentEmail,
+    studentName,
+  ]);
   const isVerifiedOwner = teacherMode && (!displayPreview?.owner_uid || displayPreview?.owner_uid === profileId);
 
   const scheduledOrJoinedAttempts = attempts.filter(
@@ -1973,17 +2204,30 @@ function StudentHome({
                   <ArrowLeft size={14} /> Back to Home
                 </Button>
                 {displayPreview.delivery_mode === 'seb' && !workspace.isDemo && !isRunningInSeb() ? (
-                  <Button
-                    type="button"
-                    disabled={busy || sebLaunching || displayPreview.is_scheduled_locked}
-                    onClick={launchInSeb}
-                  >
-                    {displayPreview.is_scheduled_locked
-                      ? 'Locked until start'
-                      : sebLaunching
-                        ? 'Preparing SEB…'
-                        : 'Start in SEB'}
-                  </Button>
+                  sebTicketInfo && sebTicketInfo.testCode === activeCode && !displayPreview.is_scheduled_locked ? (
+                    <a
+                      className="button primary"
+                      href={sebTicketInfo.launchUrl}
+                      onClick={() => {
+                        setSebBlockedInfo({ code: activeCode, sebConfigUrl: sebTicketInfo.configPath });
+                        workspace.joinAttempt(activeCode).catch(() => {});
+                      }}
+                    >
+                      <ShieldCheck size={15} /> Start in SEB
+                    </a>
+                  ) : (
+                    <Button
+                      type="button"
+                      disabled={busy || sebLaunching || displayPreview.is_scheduled_locked}
+                      onClick={launchInSeb}
+                    >
+                      {displayPreview.is_scheduled_locked
+                        ? 'Locked until start'
+                        : sebLaunching
+                          ? 'Preparing SEB…'
+                          : 'Start in SEB'}
+                    </Button>
+                  )
                 ) : (
                   <Button
                     type="button"
@@ -2004,6 +2248,21 @@ function StudentHome({
                   <HelpCircle size={17} />
                 </button>
               </div>
+
+              {displayPreview.delivery_mode === 'seb' &&
+                !workspace.isDemo &&
+                !isRunningInSeb() &&
+                sebTicketInfo &&
+                sebTicketInfo.testCode === activeCode && (
+                  <p className="muted seb-ticket-ready-note" style={{ margin: '8px 0 0', fontSize: 12 }}>
+                    <ShieldCheck size={12} style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                    Auto-saved on backend · Student <strong>{sebTicketInfo.studentCode}</strong> · Test{' '}
+                    <strong>{sebTicketInfo.testCode}</strong> ·{' '}
+                    <a href={sebTicketInfo.configPath} download={`Papertrail_${sebTicketInfo.testCode}.seb`}>
+                      Download .seb fallback
+                    </a>
+                  </p>
+                )}
 
               {isVerifiedOwner && (
                 <Button
@@ -2164,7 +2423,7 @@ function StudentHome({
         </section>
       )}
 
-      <RecentProgressCard attempts={attempts} />
+      {!inSebKiosk && <SubjectTrendsWidget attempts={attempts} studentId={profileId} />}
     </div>
   );
 }
@@ -2347,6 +2606,7 @@ function ExamAttempt({
   onSubmitted,
   onExit,
   onChangePalette,
+  onRequestTutorHint,
 }: {
   workspace: WorkspaceClient;
   attempt: any;
@@ -2358,6 +2618,7 @@ function ExamAttempt({
   onSubmitted?: () => void;
   onExit: () => void;
   onChangePalette?: (paletteId: string) => void;
+  onRequestTutorHint?: (payload: { prompt: string; contextOverride: string }) => void;
 }) {
   const ownerPreview = Boolean(attempt.ownerPreview);
   const [assessment, setAssessment] = useState<any>(null);
@@ -2371,6 +2632,8 @@ function ExamAttempt({
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [calcOpen, setCalcOpen] = useState(false);
   const [geoOpen, setGeoOpen] = useState(false);
+  const [tutorMode, setTutorMode] = useState(false);
+  const [hintCountByQ, setHintCountByQ] = useState<Record<string, number>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
@@ -3418,6 +3681,18 @@ function ExamAttempt({
           >
             <LineChart size={14} /> GeoGebra
           </Button>
+          {Boolean(onRequestTutorHint) && !isRunningInSeb() && assessment?.delivery_mode !== 'seb' && (
+            <Button
+              type="button"
+              className={'exam-tool-trigger tutor-mode-toggle ' + (tutorMode ? 'active' : '')}
+              variant="secondary"
+              aria-pressed={tutorMode}
+              title="Toggle hint-based AI guidance on practice questions before submitting"
+              onClick={() => setTutorMode((prev) => !prev)}
+            >
+              <Lightbulb size={14} /> Tutor Mode{tutorMode ? ': On' : ''}
+            </Button>
+          )}
           {assessment?.delivery_mode === 'external' && safeLockdownUrl(assessment.lockdown_url || '') && (
             <a
               className="button secondary exam-lockdown-link"
@@ -3448,6 +3723,23 @@ function ExamAttempt({
           <Button className="exam-display-trigger" variant="secondary" onClick={() => setDisplayOpen((open) => !open)}>
             <Settings2 size={14} /> Display
           </Button>
+          {(!isRunningInSeb() && (assessment?.allow_resume !== false || assessment?.delivery_mode === 'browser')) && (
+            <Button
+              type="button"
+              variant="quiet"
+              title="Save your answers and leave — you can resume this attempt later"
+              onClick={async () => {
+                await saveDirtyRef.current?.();
+                writeLocalJson(activeAttemptKey(studentId || attempt.student_id), {
+                  ...attempt,
+                  student_id: studentId || attempt.student_id,
+                });
+                onExit();
+              }}
+            >
+              <Clock3 size={14} /> Save &amp; pause
+            </Button>
+          )}
           <Button
             variant="secondary"
             disabled={submitLockedBySocratic}
@@ -4124,6 +4416,65 @@ function ExamAttempt({
                       {stimulusBlock}
                       {answerWorkspaceBlock}
                     </>
+                  )}
+
+                  {tutorMode &&
+                    onRequestTutorHint &&
+                    !isRunningInSeb() &&
+                    assessment?.delivery_mode !== 'seb' &&
+                    question &&
+                    isGradableQuestion(question) && (
+                    <div className="tutor-hint-bar" role="region" aria-label="Tutor Mode hint guidance">
+                      <div className="tutor-hint-bar-copy">
+                        <Lightbulb size={15} />
+                        <div>
+                          <strong>Tutor Mode active</strong>
+                          <span>
+                            Request a step-by-step hint before submitting — your AI tutor will guide your thinking without giving away the final answer.
+                          </span>
+                        </div>
+                      </div>
+                      <div className="tutor-hint-actions">
+                        {(
+                          [
+                            { id: 'concept', label: 'Conceptual hint' },
+                            { id: 'next_step', label: 'Next step' },
+                            { id: 'check', label: 'Check my draft' },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="button secondary small"
+                            onClick={() => {
+                              const qKey = String(question.id || question.label || current);
+                              const nextLevel = (hintCountByQ[qKey] || 0) + 1;
+                              setHintCountByQ((prev) => ({ ...prev, [qKey]: nextLevel }));
+                              const draft = answerText(answers[question.id]).trim();
+                              const instruction =
+                                item.id === 'concept'
+                                  ? `Give me a concise conceptual hint (Hint #${nextLevel}) to unpack what this question is asking.`
+                                  : item.id === 'next_step'
+                                    ? `Guide me toward just the next logical step (Hint #${nextLevel}) without completing the full solution.`
+                                    : draft
+                                      ? `Review my draft direction and point out one strength and one gap to fix before I submit — do NOT write the final answer for me.`
+                                      : `I haven't started writing yet. Ask me 2 guiding questions to help me structure my first paragraph or step.`;
+                              onRequestTutorHint({
+                                prompt: `[Tutor Mode · Q${question.label || current + 1}] ${instruction}`,
+                                contextOverride: [
+                                  'STRICT TUTOR MODE RULE: Never reveal the complete final answer, solved numerical result, or copy-pasteable essay. Give brief, encouraging, Socratic hint-based guidance calibrated to the student mark allocation.',
+                                  `Assessment: ${assessment?.title || 'Practice paper'} (${assessment?.subject_name || assessment?.subject_label || 'TEA'})`,
+                                  `Question ${question.label || current + 1} (${question.marks ?? 1} marks): ${String(question.prompt || '').slice(0, 1200)}`,
+                                  draft ? `Student current draft: ${draft.slice(0, 1000)}` : 'Student current draft: (blank)',
+                                ].join('\n'),
+                              });
+                            }}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   )}
 
                   <div className="exam-footer">
@@ -5031,9 +5382,16 @@ function PublishedResults({
   const [questionFilter, setQuestionFilter] = useState<'all' | 'review'>('all');
   const [retrying, setRetrying] = useState(false);
   const [planBusy, setPlanBusy] = useState(false);
-  const [studyPlan, setStudyPlan] = useState<any>(null);
+  const [savedPlans, setSavedPlans] = useState<SavedStudyPlan[]>([]);
+  const [activePlanId, setActivePlanId] = useState<string>('');
   const [cardsSaved, setCardsSaved] = useState(false);
   const [cleanStudentPrint, setCleanStudentPrint] = useState(true);
+
+  const studyPlan = useMemo(
+    () => savedPlans.find((p) => p.id === activePlanId) || savedPlans[0] || null,
+    [savedPlans, activePlanId],
+  );
+  const planOwnerId = String(attempt?.student_id || 'local');
 
   useEffect(() => {
     let alive = true;
@@ -5042,6 +5400,10 @@ function PublishedResults({
       .then((data) => {
         if (!alive) return;
         setResults(data);
+        const key = buildAssessmentPlanKey(data?.assessment?.id || attempt?.assessment_id, data?.assessment?.title);
+        const existing = getSavedPlansForAssessment(planOwnerId, key);
+        setSavedPlans(existing);
+        if (existing.length > 0) setActivePlanId(existing[0].id);
         setLoading(false);
       })
       .catch((error) => {
@@ -5054,7 +5416,7 @@ function PublishedResults({
     return () => {
       alive = false;
     };
-  }, [attempt.id, workspace]);
+  }, [attempt.id, attempt?.assessment_id, planOwnerId, workspace]);
 
   if (loading) {
     return (
@@ -5139,10 +5501,27 @@ function PublishedResults({
           answer_key: question.answer_key || '',
         })),
       });
-      setStudyPlan(data.plan || data);
+      const rawPlan = data.plan || data;
+      const assessmentKey = buildAssessmentPlanKey(
+        results?.assessment?.id || attempt?.assessment_id,
+        results?.assessment?.title,
+      );
+      const scoreSnap = practiceReview ? `${autoScore}/${autoMaximum}` : `${total}/${max}`;
+      const { saved, allForAssessment } = saveStudyPlanVersion(planOwnerId, {
+        assessmentKey,
+        assessmentId: results?.assessment?.id || attempt?.assessment_id,
+        assessmentTitle: results?.assessment?.title || 'Assessment',
+        subject: results?.assessment?.subject || 'General',
+        scoreSnapshot: scoreSnap,
+        plan: rawPlan,
+      });
+      setSavedPlans(allForAssessment);
+      setActivePlanId(saved.id);
+      setNoticeTone('success');
+      setNotice(`Saved Study Plan v${saved.version} for this test. Previous versions remain viewable.`);
     } catch (error) {
       setNoticeTone('error');
-      setNotice(messageOf(error) || 'Could not generate a Gemini study plan right now.');
+      setNotice(messageOf(error) || 'Could not generate a study plan right now.');
     } finally {
       setPlanBusy(false);
     }
@@ -5319,8 +5698,12 @@ function PublishedResults({
               <Printer size={15} /> Print / PDF
             </Button>
             <Button type="button" variant="secondary" onClick={buildStudyPlan} disabled={planBusy}>
-              <Sparkles size={15} />
-              {planBusy ? 'Building plan…' : 'Gemini study plan'}
+              <BookMarked size={15} />
+              {planBusy
+                ? 'Building plan…'
+                : savedPlans.length > 0
+                  ? `New study plan (v${savedPlans[0].version + 1})`
+                  : 'Create & save study plan'}
             </Button>
             {reviewQuestions.length > 0 && (
               <Button onClick={retryReviewQuestions} disabled={retrying}>
@@ -5331,37 +5714,116 @@ function PublishedResults({
           </div>
         </div>
       )}
-      {studyPlan && (
-        <section className="section-card study-plan-card">
-          <div className="section-heading">
-            <div>
-              <div className="eyebrow">METACOGNITIVE STUDY PLAN</div>
-              <h2>Focus areas from this paper</h2>
-              <p>{studyPlan.summary}</p>
+      {studyPlan && (() => {
+        const assessmentKey = buildAssessmentPlanKey(
+          results?.assessment?.id || attempt?.assessment_id,
+          results?.assessment?.title,
+        );
+        const totalAreas = (studyPlan.focus_areas || []).length;
+        const doneAreas = (studyPlan.focus_areas || []).filter((_: unknown, i: number) =>
+          (studyPlan.checkedTopics || []).includes(`area-${i}`),
+        ).length;
+        return (
+          <section className="section-card study-plan-card">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">
+                  SAVED STUDY PLAN · V{studyPlan.version}
+                  {studyPlan.pinned ? ' · PINNED' : ''}
+                  {studyPlan.scoreSnapshot ? ` · SCORE ${studyPlan.scoreSnapshot}` : ''}
+                </div>
+                <h2>Focus areas from this paper</h2>
+                <p>{studyPlan.summary}</p>
+                <small className="muted tabular-nums">
+                  Saved {new Date(studyPlan.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                  {totalAreas > 0 ? ` · ${doneAreas} of ${totalAreas} completed` : ''}
+                </small>
+              </div>
+              <div className="study-plan-head-actions">
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    toggleStudyPlanPin(planOwnerId, studyPlan.id);
+                    setSavedPlans(getSavedPlansForAssessment(planOwnerId, assessmentKey));
+                  }}
+                >
+                  {studyPlan.pinned ? 'Unpin' : 'Pin version'}
+                </button>
+                <button
+                  type="button"
+                  className="text-button danger"
+                  onClick={() => {
+                    removeSavedStudyPlan(planOwnerId, studyPlan.id);
+                    const next = getSavedPlansForAssessment(planOwnerId, assessmentKey);
+                    setSavedPlans(next);
+                    setActivePlanId(next[0]?.id || '');
+                  }}
+                >
+                  Delete
+                </button>
+                {studyPlan.flashcards?.length > 0 && (
+                  <Button
+                    type="button"
+                    variant={cardsSaved ? 'secondary' : 'primary'}
+                    disabled={cardsSaved}
+                    onClick={savePlanCards}
+                  >
+                    <BookMarked size={15} />
+                    {cardsSaved ? 'Saved to Study Lab' : 'Save ' + studyPlan.flashcards.length + ' flashcards'}
+                  </Button>
+                )}
+              </div>
             </div>
-            {studyPlan.flashcards?.length > 0 && (
-              <Button
-                type="button"
-                variant={cardsSaved ? 'secondary' : 'primary'}
-                disabled={cardsSaved}
-                onClick={savePlanCards}
-              >
-                <BookMarked size={15} />
-                {cardsSaved ? 'Saved to Study Lab' : 'Save ' + studyPlan.flashcards.length + ' flashcards'}
-              </Button>
+
+            {savedPlans.length > 1 && (
+              <div className="study-plan-versions" role="tablist" aria-label="Saved study plan versions">
+                <span>Saved versions ({savedPlans.length}):</span>
+                {savedPlans.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={p.id === studyPlan.id}
+                    className={'study-plan-ver-btn ' + (p.id === studyPlan.id ? 'active' : '')}
+                    onClick={() => {
+                      setActivePlanId(p.id);
+                      setCardsSaved(false);
+                    }}
+                  >
+                    v{p.version}
+                    {p.pinned ? ' ★' : ''} · {new Date(p.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                  </button>
+                ))}
+              </div>
             )}
-          </div>
-          <div className="study-plan-areas">
-            {(studyPlan.focus_areas || []).map((area: any, idx: number) => (
-              <article key={idx}>
-                <strong>{area.topic}</strong>
-                <p>{area.why}</p>
-                <small>Next step: {area.action}</small>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
+
+            <div className="study-plan-areas">
+              {(studyPlan.focus_areas || []).map((area: any, idx: number) => {
+                const key = `area-${idx}`;
+                const checked = (studyPlan.checkedTopics || []).includes(key);
+                return (
+                  <article key={idx} className={checked ? 'is-done' : ''}>
+                    <label className="study-plan-check-row">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          toggleStudyPlanTopicCheck(planOwnerId, studyPlan.id, key);
+                          setSavedPlans(getSavedPlansForAssessment(planOwnerId, assessmentKey));
+                        }}
+                      />
+                      <strong>{area.topic}</strong>
+                    </label>
+                    <p>{area.why}</p>
+                    <small>Next step: {area.action}</small>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
       {betSummary.totalWagered > 0 && (
         <section className="section-card confidence-bet-scorecard">
           <div className="section-heading">

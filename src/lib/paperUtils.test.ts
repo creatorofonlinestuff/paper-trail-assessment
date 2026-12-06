@@ -293,7 +293,7 @@ test('generateSebConfigXml creates hardened VM-blocked plist with rejoin lock an
   assert.equal(parsedXml.startUrl, 'https://papertrail.example/?code=MATH2026');
   assert.equal(parsedXml.allowVirtualMachine, false);
   assert.equal(parsedXml.allowQuit, false);
-  assert.equal(parsedXml.enableUrlFilter, true);
+  assert.equal(parsedXml.enableUrlFilter, false);
 
   const parsedEncrypted = parseSebConfigXml('pswd\x00\x01encrypted-binary-seb-payload');
   assert.equal(parsedEncrypted.isEncrypted, true);

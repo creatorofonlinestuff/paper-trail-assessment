@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
@@ -14,7 +15,15 @@ export interface AuthRequest extends Request {
 
 export type AuthedRequest = AuthRequest;
 
-const SESSION_KEY = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_KEY =
+  process.env.SESSION_SECRET ||
+  crypto
+    .createHash('sha256')
+    .update(
+      `papertrail-session-key:${process.env.K_SERVICE || 'local'}:${firebaseConfig.projectId || 'default'}:${firebaseConfig.firestoreDatabaseId || 'default'}`,
+      'utf8',
+    )
+    .digest('hex');
 
 export interface PapertrailTokenPayload {
   uid: string;
@@ -22,6 +31,7 @@ export interface PapertrailTokenPayload {
   displayName: string;
   kind: 'credentials' | 'guest';
   guestCode?: string;
+  studentCode?: string;
   exp: number;
 }
 

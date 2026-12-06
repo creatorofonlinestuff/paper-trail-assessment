@@ -17,6 +17,7 @@ import {
   LogOut,
   MessageSquare,
   Mic,
+  MoreHorizontal,
   Printer,
   Square,
   Volume2,
@@ -48,6 +49,7 @@ import {
   TeacherReportStamp,
   useTeacherAvatar,
 } from './TeacherAvatarWidget';
+import { PapertrailLogo } from './PapertrailBrand';
 
 export function Notice({
   children,
@@ -801,12 +803,25 @@ export function Shell({
   children: React.ReactNode;
 }) {
   const teacherAvatar = useTeacherAvatar(undefined, profile.display_name);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  const primaryMobileKeys = new Set(['home', 'enter', 'attempts', 'study']);
+  const primaryMobileLinks =
+    role === 'student'
+      ? links.filter(([key]) => primaryMobileKeys.has(key)).slice(0, 4)
+      : [];
+  const overflowMobileLinks =
+    role === 'student'
+      ? links.filter(([key]) => !primaryMobileLinks.some(([pk]) => pk === key))
+      : [];
+  const isOverflowActive = overflowMobileLinks.some(([key]) => key === active);
+
   return (
-    <div className="app-shell">
+    <div className={'app-shell ' + (role === 'student' ? 'has-mobile-bottom-nav' : '')}>
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-icon">
-            <BookOpen size={20} />
+            <PapertrailLogo size={20} />
           </div>
           <span>papertrail</span>
         </div>
@@ -921,6 +936,107 @@ export function Shell({
         </header>
         <div className="page-content">{children}</div>
       </main>
+
+      {role === 'student' && primaryMobileLinks.length > 0 && (
+        <>
+          {mobileMoreOpen && (
+            <div
+              className="mobile-more-backdrop"
+              role="presentation"
+              onClick={() => setMobileMoreOpen(false)}
+            >
+              <div
+                className="mobile-more-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="More student navigation"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="mobile-more-head">
+                  <strong>More destinations</strong>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Close navigation menu"
+                    onClick={() => setMobileMoreOpen(false)}
+                  >
+                    <X size={17} />
+                  </button>
+                </div>
+                <div className="mobile-more-grid">
+                  {overflowMobileLinks.map(([key, label, Icon]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={'mobile-more-item ' + (active === key ? 'active' : '')}
+                      onClick={() => {
+                        setActive(key);
+                        setMobileMoreOpen(false);
+                      }}
+                    >
+                      <Icon size={18} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                  {dualMode && onSwitchRole && (
+                    <button
+                      type="button"
+                      className="mobile-more-item"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        onSwitchRole();
+                      }}
+                    >
+                      <GraduationCap size={18} />
+                      <span>Teacher view</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="mobile-more-item danger"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      onSignOut();
+                    }}
+                  >
+                    <LogOut size={18} />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <nav className="mobile-bottom-nav" aria-label="Mobile student navigation">
+            {primaryMobileLinks.map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                className={'mobile-bottom-tab ' + (active === key ? 'active' : '')}
+                aria-current={active === key ? 'page' : undefined}
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setActive(key);
+                }}
+              >
+                <Icon size={19} />
+                <span>{label === 'Enter a code' ? 'Code' : label === 'My attempts' ? 'Attempts' : label === 'My space' ? 'Home' : label}</span>
+              </button>
+            ))}
+            {overflowMobileLinks.length > 0 && (
+              <button
+                type="button"
+                className={'mobile-bottom-tab ' + (mobileMoreOpen || isOverflowActive ? 'active' : '')}
+                aria-expanded={mobileMoreOpen}
+                onClick={() => setMobileMoreOpen((v) => !v)}
+              >
+                <MoreHorizontal size={19} />
+                <span>More</span>
+              </button>
+            )}
+          </nav>
+        </>
+      )}
     </div>
   );
 }

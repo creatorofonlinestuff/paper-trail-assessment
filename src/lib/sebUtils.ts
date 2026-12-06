@@ -40,7 +40,7 @@ export function isRunningInSeb(opts?: { userAgent?: string; search?: string; has
   try {
     const params = new URLSearchParams(search);
     const flag = params.get('seb');
-    if (flag === '1' || flag === 'true' || params.has('seb_token')) return true;
+    if (flag === '1' || flag === 'true' || params.has('seb_token') || params.has('seb_ticket')) return true;
   } catch {
     // Ignore malformed query string
   }
@@ -132,13 +132,17 @@ export function generateSebConfigXml(options: SebConfigOptions): string {
 <plist version="1.0">
 <dict>
   <key>URLFilterEnable</key>
-  <true/>
+  <false/>
   <key>URLFilterEnableContentFilter</key>
+  <false/>
+  <key>allowBrowsingBackForward</key>
   <false/>
   <key>allowDeveloperConsole</key>
   <false/>
   <key>allowDictionaryLookup</key>
   <false/>
+  <key>allowDownUploads</key>
+  <true/>
   <key>allowQuit</key>
   ${allowQuitXml}
   <key>allowScreenSharing</key>
@@ -151,10 +155,14 @@ export function generateSebConfigXml(options: SebConfigOptions): string {
   ${allowVm}
   <key>browserViewMode</key>
   <integer>${viewMode}</integer>
+  <key>browserWindowAllowReload</key>
+  <true/>
   <key>enableAppSwitcherCheck</key>
   <true/>
   <key>enableBrowserWindowToolbar</key>
   <false/>
+  <key>enableJavaScript</key>
+  <true/>
   <key>enablePrintScreen</key>
   ${blockCapture}
   <key>enableRightContextMenu</key>

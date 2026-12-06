@@ -742,6 +742,9 @@ export function computeAttemptLifecycleState(
     endsAt?: string | null;
     is_paused?: boolean | null;
     isPaused?: boolean | null;
+    is_untimed?: boolean | null;
+    isUntimed?: boolean | null;
+    duration_minutes?: number | null;
   } | null | undefined,
   nowMs: number = Date.now(),
 ): AttemptLifecycleState {
@@ -749,6 +752,9 @@ export function computeAttemptLifecycleState(
   if (attempt.status === 'submitted') return 'submitted';
   if (attempt.status === 'joined') return 'joined';
   if (Boolean(attempt.is_paused ?? attempt.isPaused)) return 'paused';
+  if (Boolean(attempt.is_untimed ?? attempt.isUntimed) || attempt.duration_minutes === 0) {
+    return 'in_progress';
+  }
   const endsRaw = attempt.ends_at ?? attempt.endsAt ?? '';
   const endsMs = endsRaw ? new Date(endsRaw).getTime() : NaN;
   if (Number.isFinite(endsMs) && endsMs <= nowMs) {
@@ -772,7 +778,7 @@ export function cleanSingleQuestionFeedback(text = ''): string {
     .trim();
 }
 
-/* ---------- AssessPrep-Style Horizontal Grading Matrix & Safe CSV Export ---------- */
+/* ---------- Horizontal Grading Matrix & Safe CSV Export ---------- */
 
 export interface MatrixCell {
   questionId: string;

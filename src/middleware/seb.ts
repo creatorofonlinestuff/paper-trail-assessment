@@ -89,8 +89,13 @@ export function isSebHandshakeValid(
   const incomingRequestHash = String(req.header('X-SafeExamBrowser-RequestHash') || '').trim();
   const incomingConfigHash = String(req.header('X-SafeExamBrowser-ConfigKeyHash') || '').trim();
   const userAgent = String(req.header('User-Agent') || '');
+  const referer = String(req.header('Referer') || '');
+  const hasSebReferer = /[?&]seb=1(?:&|$)/i.test(referer);
   const looksLikeSebClient = Boolean(
-    incomingRequestHash || incomingConfigHash || /\bSEB\b|SafeExamBrowser/i.test(userAgent),
+    incomingRequestHash ||
+      incomingConfigHash ||
+      /\bSEB\b|SafeExamBrowser/i.test(userAgent) ||
+      hasSebReferer,
   );
 
   if (!hasAnyKey) {

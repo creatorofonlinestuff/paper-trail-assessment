@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Clock3,
   Copy,
+  FileDown,
   FilePlus2,
   GraduationCap,
   LayoutDashboard,
@@ -36,6 +37,16 @@ import {
   isGradableQuestion,
 } from '../lib/paperUtils';
 import { messageOf } from '../lib/storageUtils';
+import { downloadAssessmentOverviewMatrixPdf } from '../lib/matrixPdfExport';
+import {
+  DEFAULT_EXACT_TEMPLATE_ROWS,
+  ExamGeneratorMode,
+  ExactTemplateRow,
+  IB_FAST_PAPER_GLOBAL_CONTEXTS,
+  buildNuancedExamDirective,
+  computeExactTemplateTotals,
+} from '../lib/examBlueprint';
+import { useTeacherAvatar } from './TeacherAvatarWidget';
 import {
   DynamicCriterionTarget,
   DynamicQuestionType,
@@ -597,6 +608,7 @@ function AssessmentList({
   onSubmissions: (id: string) => void;
   onRefresh: () => void;
 }) {
+  const teacherAvatar = useTeacherAvatar();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -604,6 +616,8 @@ function AssessmentList({
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState('');
   const [exportItems, setExportItems] = useState<Array<{ paper: any; questions: any[] }>>([]);
+  const [matrixPdfBusy, setMatrixPdfBusy] = useState(false);
+  const [matrixPdfNotice, setMatrixPdfNotice] = useState('');
 
   const visible = assessments.filter((item) => {
     const text = [item.title, item.topic, item.subject_name, item.grade].join(' ').toLowerCase();
@@ -649,15 +663,66 @@ function AssessmentList({
     }
   };
 
+  const handleExportOverviewMatrixPdf = async () => {
+    const targets =
+      selectedIds.length > 0
+        ? visible.filter((item) => selectedIds.includes(item.id))
+        : visible;
+    if (!targets.length || matrixPdfBusy) return;
+    setMatrixPdfBusy(true);
+    try {
+      const filename = await downloadAssessmentOverviewMatrixPdf(targets, {
+        heading: 'Assessment Overview Matrix',
+        filterNote:
+          selectedIds.length > 0
+            ? `${targets.length} selected assessments`
+            : statusFilter !== 'all'
+              ? `Filtered by status: ${statusFilter} (${targets.length} papers)`
+              : `All visible assessments (${targets.length} papers)`,
+        teacherAvatar,
+      });
+      setMatrixPdfNotice(`Downloaded ${filename}`);
+      window.setTimeout(() => setMatrixPdfNotice(''), 3200);
+    } catch {
+      setMatrixPdfNotice('Could not generate matrix PDF right now.');
+      window.setTimeout(() => setMatrixPdfNotice(''), 3200);
+    } finally {
+      setMatrixPdfBusy(false);
+    }
+  };
+
   return (
     <div className="page-stack">
       <div className="page-heading">
         <div>
           <div className="eyebrow">PAPER LIBRARY</div>
           <h1>Assessments</h1>
-          <p>Find a paper by title or subject, or select multiple papers to generate a combined PDF.</p>
+          <p>
+            Find a paper by title or subject, export a printable overview matrix PDF, or bundle selected papers.
+            {matrixPdfNotice && (
+              <span role="status" style={{ marginLeft: 10, color: 'var(--action)', fontWeight: 600 }}>
+                · {matrixPdfNotice}
+              </span>
+            )}
+          </p>
         </div>
-        <div className="ai-key-actions" style={{ marginTop: 0 }}>
+        <div className="ai-key-actions" style={{ marginTop: 0, flexWrap: 'wrap' }}>
+          {visible.length > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={matrixPdfBusy}
+              onClick={() => void handleExportOverviewMatrixPdf()}
+              title="Generate a printable matrix-styled PDF overview of your assessments"
+            >
+              <FileDown size={15} />{' '}
+              {matrixPdfBusy
+                ? 'Building PDF…'
+                : selectedIds.length > 0
+                  ? `Export to PDF (${selectedIds.length})`
+                  : 'Export to PDF'}
+            </Button>
+          )}
           {visible.length > 0 && (
             <Button type="button" variant="secondary" onClick={selectAllVisible}>
               {visible.every((item) => selectedIds.includes(item.id)) ? 'Deselect visible' : 'Select all visible'}
@@ -665,7 +730,7 @@ function AssessmentList({
           )}
           {selectedIds.length > 0 && (
             <Button type="button" variant="secondary" onClick={openBulkExport}>
-              <Printer size={16} /> Bulk export PDF ({selectedIds.length})
+              <Printer size={16} /> Bulk export pack ({selectedIds.length})
             </Button>
           )}
           {onCopyPaper && (
@@ -675,7 +740,7 @@ function AssessmentList({
           )}
           {onQuickCreate && (
             <Button type="button" variant="secondary" onClick={onQuickCreate}>
-              <Sparkles size={16} /> 1-Click Fast Paper
+              <FilePlus2 size={16} /> 1-Click Fast Paper
             </Button>
           )}
           <Button onClick={onCreate}>
@@ -961,7 +1026,7 @@ function SubmissionsPanel({
     <div className="page-stack">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">ASSESSPREP GRADING MATRIX</div>
+          <div className="eyebrow">QUESTION-BY-QUESTION GRADING MATRIX</div>
           <h1>Submissions</h1>
           <p>
             Edit marks directly in any cell — changes auto-save automatically. Results stay private until you publish.
@@ -1689,6 +1754,12 @@ function QuickPaperModal({
   const [sections, setSections] = useState<DynamicSectionDraft[]>(() =>
     createInitialDynamicSections(2, 3),
   );
+  const [generatorMode, setGeneratorMode] = useState<ExamGeneratorMode>('preset');
+  const [globalContext, setGlobalContext] = useState<string>('Fairness and development');
+  const [syllabusNotes, setSyllabusNotes] = useState<string>('');
+  const [exactRows, setExactRows] = useState<ExactTemplateRow[]>(() =>
+    DEFAULT_EXACT_TEMPLATE_ROWS.map((r) => ({ ...r, criteriaMarks: { ...r.criteriaMarks } })),
+  );
   const [resources, setResources] = useState<any[]>([]);
   const [folders, setFolders] = useState<any[]>([]);
   const [selectedResourceIds, setSelectedResourceIds] = useState<string[]>([]);
@@ -1807,9 +1878,56 @@ function QuickPaperModal({
         ? resources.filter((r) => selectedResourceIds.includes(r.id))
         : filteredResources.slice(0, 6);
 
+      const exactTotals = computeExactTemplateTotals(exactRows);
+      const nuancedDirective = buildNuancedExamDirective({
+        mode: generatorMode,
+        globalContext,
+        syllabusNotes,
+        exactRows: generatorMode === 'exact_template' ? exactRows : undefined,
+      });
+
+      const resolvedSectionsSpec =
+        generatorMode === 'exact_template'
+          ? [
+              {
+                title: 'Custom Template Blueprint',
+                description: `Follow exact per-question criterion marks (A=${exactTotals.criteria.A}, B=${exactTotals.criteria.B}, C=${exactTotals.criteria.C}, D=${exactTotals.criteria.D}).`,
+                questions: exactRows.map((row) => {
+                  const critSum =
+                    Number(row.criteriaMarks.A || 0) +
+                    Number(row.criteriaMarks.B || 0) +
+                    Number(row.criteriaMarks.C || 0) +
+                    Number(row.criteriaMarks.D || 0);
+                  const critBreakdown = (['A', 'B', 'C', 'D'] as const)
+                    .filter((k) => Number(row.criteriaMarks[k] || 0) > 0)
+                    .map((k) => `Criterion ${k}: ${row.criteriaMarks[k]}m`)
+                    .join(', ');
+                  return {
+                    label: row.label,
+                    question_type: row.questionType === 'data_analysis' ? 'long' : row.questionType,
+                    marks: critSum > 0 ? critSum : Math.max(1, Number(row.marks || 1)),
+                    focus: [row.commandTerm, critBreakdown, row.focusNote].filter(Boolean).join(' · '),
+                  };
+                }),
+              },
+            ]
+          : sections.map((sec) => ({
+              title: sec.title,
+              description: sec.instructions,
+              questions: sec.questions.map((q) => ({
+                label: q.label,
+                question_type: q.question_type,
+                marks: q.marks,
+                focus: q.promptHint,
+              })),
+            }));
+
       const aiRes = await invokeLearningAI(workspace.rawSb, {
         task: 'paper',
         topic: effectiveTopic,
+        global_context: globalContext || '',
+        generator_mode: generatorMode,
+        material: nuancedDirective,
         subject: cleanSubj,
         subject_id: subjectId || undefined,
         sub_subject_id: selectedSubSubjectId || undefined,
@@ -1828,31 +1946,37 @@ function QuickPaperModal({
         use_online_data: useOnlineData,
         use_criteria: useCriteria && criteriaTargets.length > 0,
         criteria_targets:
-          useCriteria && criteriaTargets.length > 0
-            ? criteriaTargets.map((c) => ({
-                name: c.name,
-                max_marks: c.maxMarks,
-                focus: c.focus,
-              }))
-            : [],
+          generatorMode === 'exact_template'
+            ? (['A', 'B', 'C', 'D'] as const)
+                .filter((k) => exactTotals.criteria[k] > 0)
+                .map((k) => ({
+                  name: `Criterion ${k}`,
+                  max_marks: exactTotals.criteria[k],
+                  focus: `Exact template allocation (${exactTotals.criteria[k]} marks total)`,
+                }))
+            : useCriteria && criteriaTargets.length > 0
+              ? criteriaTargets.map((c) => ({
+                  name: c.name,
+                  max_marks: c.maxMarks,
+                  focus: c.focus,
+                }))
+              : [],
         criteria:
-          useCriteria && criteriaTargets.length > 0
-            ? criteriaTargets.map((c) => ({
-                name: c.name,
-                max_level: c.maxMarks,
-              }))
-            : [],
-        count: structureTotals.totalQuestions,
-        sections_spec: sections.map((sec) => ({
-          title: sec.title,
-          description: sec.instructions,
-          questions: sec.questions.map((q) => ({
-            label: q.label,
-            question_type: q.question_type,
-            marks: q.marks,
-            focus: q.promptHint,
-          })),
-        })),
+          generatorMode === 'exact_template'
+            ? (['A', 'B', 'C', 'D'] as const)
+                .filter((k) => exactTotals.criteria[k] > 0)
+                .map((k) => ({
+                  name: `Criterion ${k}`,
+                  max_level: exactTotals.criteria[k],
+                }))
+            : useCriteria && criteriaTargets.length > 0
+              ? criteriaTargets.map((c) => ({
+                  name: c.name,
+                  max_level: c.maxMarks,
+                }))
+              : [],
+        count: generatorMode === 'exact_template' ? exactTotals.questionCount : structureTotals.totalQuestions,
+        sections_spec: resolvedSectionsSpec,
         include_sections: true,
       });
 
@@ -1923,20 +2047,54 @@ function QuickPaperModal({
           </button>
         </div>
 
+        <div className="gen-mode-tabs" role="tablist" aria-label="Exam generator mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={generatorMode === 'preset'}
+            className={generatorMode === 'preset' ? 'active' : ''}
+            onClick={() => setGeneratorMode('preset')}
+          >
+            <strong>1. Preset View</strong>
+            <small>Quick curated blueprint</small>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={generatorMode === 'exact_template'}
+            className={generatorMode === 'exact_template' ? 'active' : ''}
+            onClick={() => setGeneratorMode('exact_template')}
+          >
+            <strong>2. Exact Custom Template</strong>
+            <small>Exact marks per criterion per Q</small>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={generatorMode === 'syllabus_synthesis'}
+            className={generatorMode === 'syllabus_synthesis' ? 'active' : ''}
+            onClick={() => setGeneratorMode('syllabus_synthesis')}
+          >
+            <strong>3. Syllabus Deep Synthesis</strong>
+            <small>Lengthy syllabus · original stimuli</small>
+          </button>
+        </div>
+
         <div className="quick-presets-strip">
           <small>Instant Presets (1-Click)</small>
           <div className="quick-presets-row">
             {[
               {
-                label: 'Kindergarten / PYP Inquiry',
-                topic: 'Seasons, Weather & Living Things',
-                subjectName: 'Sciences',
+                label: 'Fairness & Development (IB)',
+                topic: 'Resource Access, Climate Equity & Sustainable Development Trade-offs',
+                subjectName: 'Individuals & Societies',
                 board: 'IB' as CurriculumBoard,
-                programme: 'IB PYP',
-                stakes: 'Practice',
-                difficulty: 'balanced',
+                programme: 'MYP 4–5',
+                stakes: 'SA',
+                difficulty: 'rigorous',
                 sectionCount: 2,
                 count: 6,
+                gc: 'Fairness and development',
               },
               {
                 label: 'IB Geography Water Governance',
@@ -1948,6 +2106,7 @@ function QuickPaperModal({
                 difficulty: 'rigorous',
                 sectionCount: 2,
                 count: 6,
+                gc: 'Globalization and sustainability',
               },
               {
                 label: 'Cambridge IGCSE Bio Paper 4',
@@ -1959,6 +2118,7 @@ function QuickPaperModal({
                 difficulty: 'rigorous',
                 sectionCount: 2,
                 count: 8,
+                gc: 'Scientific and technical innovation',
               },
               {
                 label: 'CBSE Class 10 Math Competency',
@@ -1970,13 +2130,17 @@ function QuickPaperModal({
                 difficulty: 'rigorous',
                 sectionCount: 3,
                 count: 9,
+                gc: '',
               },
             ].map((preset, idx) => (
               <button
                 key={idx}
                 type="button"
                 className="quick-preset-chip"
-                onClick={() => applyPreset(preset)}
+                onClick={() => {
+                  applyPreset(preset);
+                  if (preset.gc !== undefined) setGlobalContext(preset.gc);
+                }}
               >
                 {preset.label}
               </button>
@@ -1987,6 +2151,184 @@ function QuickPaperModal({
         {errorNotice && <Notice tone="error">{errorNotice}</Notice>}
 
         <form onSubmit={generateAndCreate} className="stack-form">
+          <Field
+            label="IB Global Context (thread across stimuli & evaluation)"
+            hint="Includes Fairness and development and all 6 official MYP/DP contexts."
+          >
+            <select
+              aria-label="Global context"
+              value={globalContext}
+              disabled={busy}
+              onChange={(e) => setGlobalContext(e.target.value)}
+            >
+              <option value="">None (subject-only focus)</option>
+              {IB_FAST_PAPER_GLOBAL_CONTEXTS.map((gc) => (
+                <option key={gc} value={gc}>
+                  {gc}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field
+            label={
+              generatorMode === 'syllabus_synthesis'
+                ? 'Full Topic / Unit Syllabus (up to 15,000 characters — required for deep synthesis)'
+                : 'Extended Topic Syllabus, Subtopics & Originality Notes (optional, up to 15,000 chars)'
+            }
+            hint={`${syllabusNotes.length.toLocaleString()} / 15,000 chars · Paste full syllabus strands, learning objectives, case-study constraints, or formulas so questions are nuanced and never generic.`}
+          >
+            <textarea
+              rows={generatorMode === 'syllabus_synthesis' ? 6 : 3}
+              maxLength={15000}
+              disabled={busy}
+              value={syllabusNotes}
+              onChange={(e) => setSyllabusNotes(e.target.value)}
+              placeholder="Paste detailed syllabus bullets, command terms to target, regional case studies, formulas, or reading excerpts…"
+            />
+          </Field>
+
+          {generatorMode === 'exact_template' && (() => {
+            const totals = computeExactTemplateTotals(exactRows);
+            return (
+              <div className="exact-template-card">
+                <div className="exact-template-head">
+                  <div>
+                    <strong>Exact Marks per Criterion per Question</strong>
+                    <small className="tabular-nums">
+                      {totals.questionCount} Qs · Total {totals.totalMarks} marks · Crit A: {totals.criteria.A} · B: {totals.criteria.B} · C: {totals.criteria.C} · D: {totals.criteria.D}
+                    </small>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      setExactRows((prev) => [
+                        ...prev,
+                        {
+                          id: `row-${Date.now().toString(36)}`,
+                          label: String(prev.length + 1),
+                          questionType: 'short',
+                          commandTerm: 'Explain',
+                          marks: 4,
+                          criteriaMarks: { A: 4, B: 0, C: 0, D: 0 },
+                          focusNote: '',
+                        },
+                      ])
+                    }
+                  >
+                    <Plus size={13} /> Add row
+                  </Button>
+                </div>
+                <div className="exact-template-table-wrap">
+                  <table className="exact-template-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 54 }}>Q#</th>
+                        <th style={{ width: 112 }}>Type</th>
+                        <th style={{ width: 130 }}>Command term</th>
+                        <th style={{ width: 46 }}>A</th>
+                        <th style={{ width: 46 }}>B</th>
+                        <th style={{ width: 46 }}>C</th>
+                        <th style={{ width: 46 }}>D</th>
+                        <th style={{ width: 52 }}>Sum</th>
+                        <th>Focus / Stimulus note</th>
+                        <th style={{ width: 32 }} />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {exactRows.map((row, rIdx) => {
+                        const sum =
+                          Number(row.criteriaMarks.A || 0) +
+                          Number(row.criteriaMarks.B || 0) +
+                          Number(row.criteriaMarks.C || 0) +
+                          Number(row.criteriaMarks.D || 0);
+                        const updateRow = (patch: Partial<ExactTemplateRow>) =>
+                          setExactRows((prev) =>
+                            prev.map((item, i) => (i === rIdx ? { ...item, ...patch } : item)),
+                          );
+                        return (
+                          <tr key={row.id}>
+                            <td>
+                              <input
+                                value={row.label}
+                                onChange={(e) => updateRow({ label: e.target.value })}
+                                aria-label={`Row ${rIdx + 1} label`}
+                              />
+                            </td>
+                            <td>
+                              <select
+                                value={row.questionType}
+                                onChange={(e) =>
+                                  updateRow({
+                                    questionType: e.target.value as ExactTemplateRow['questionType'],
+                                  })
+                                }
+                              >
+                                <option value="short">Short</option>
+                                <option value="long">Extended</option>
+                                <option value="data_analysis">Data / Source</option>
+                                <option value="multiple_choice">MCQ</option>
+                              </select>
+                            </td>
+                            <td>
+                              <input
+                                value={row.commandTerm}
+                                onChange={(e) => updateRow({ commandTerm: e.target.value })}
+                                placeholder="Analyse / Evaluate"
+                              />
+                            </td>
+                            {(['A', 'B', 'C', 'D'] as const).map((k) => (
+                              <td key={k}>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={24}
+                                  value={row.criteriaMarks[k]}
+                                  onChange={(e) =>
+                                    updateRow({
+                                      criteriaMarks: {
+                                        ...row.criteriaMarks,
+                                        [k]: Math.max(0, Math.min(24, Number(e.target.value) || 0)),
+                                      },
+                                    })
+                                  }
+                                  aria-label={`Row ${rIdx + 1} Criterion ${k} marks`}
+                                />
+                              </td>
+                            ))}
+                            <td className="tabular-nums exact-sum-cell">{sum || row.marks}</td>
+                            <td>
+                              <input
+                                value={row.focusNote}
+                                onChange={(e) => updateRow({ focusNote: e.target.value })}
+                                placeholder="Specific subtopic or context…"
+                              />
+                            </td>
+                            <td>
+                              {exactRows.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="icon-button"
+                                  aria-label={`Remove row ${row.label}`}
+                                  onClick={() =>
+                                    setExactRows((prev) => prev.filter((_, i) => i !== rIdx))
+                                  }
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
             <Field label="Subject">
               <select

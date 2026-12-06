@@ -190,3 +190,208 @@ test('Teacher avatar normalization and paper export Word HTML include educator s
   assert.ok(html.includes('MYP Physics Term 1'));
   assert.ok(html.includes('Define velocity.'));
 });
+
+import { computeAttemptLifecycleState } from './paperUtils';
+import {
+  buildAssessmentPlanKey,
+  getSavedPlansForAssessment,
+  removeSavedStudyPlan,
+  saveStudyPlanVersion,
+  toggleStudyPlanPin,
+  toggleStudyPlanTopicCheck,
+} from './studyPlans';
+import {
+  DEFAULT_EXACT_TEMPLATE_ROWS,
+  IB_FAST_PAPER_GLOBAL_CONTEXTS,
+  buildNuancedExamDirective,
+  computeExactTemplateTotals,
+} from './examBlueprint';
+import { buildAssessmentOverviewMatrixPdfBytes } from './matrixPdfExport';
+
+test('SEB config XML keeps URLFilterEnable false and enables JS + reload so assessments load cleanly', () => {
+  const xml = generateSebConfigXml({
+    title: 'Chemistry SL Mock',
+    startUrl: 'https://papertrail.example/?code=CHEM22&seb=1',
+    quitUrl: 'https://papertrail.example/api/seb/quit',
+    quitPasswordHash: hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+  });
+  assert.match(xml, /<key>URLFilterEnable<\/key>\s*<false\/>/);
+  assert.match(xml, /<key>enableJavaScript<\/key>\s*<true\/>/);
+  assert.match(xml, /<key>browserWindowAllowReload<\/key>\s*<true\/>/);
+});
+
+test('Untimed attempts stay in_progress even when ends_at is in the past', () => {
+  const past = new Date(Date.now() - 3600_000).toISOString();
+  const stateUntimedFlag = computeAttemptLifecycleState({
+    status: 'in_progress',
+    ends_at: past,
+    is_untimed: true,
+    duration_minutes: 60,
+  });
+  assert.equal(stateUntimedFlag, 'in_progress');
+
+  const stateZeroDuration = computeAttemptLifecycleState({
+    status: 'in_progress',
+    ends_at: past,
+    duration_minutes: 0,
+  });
+  assert.equal(stateZeroDuration, 'in_progress');
+});
+
+test('studyPlans saves incremented versions per test, persists checkboxes & pins, and supports removal', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+  };
+  const uid = 'stu-unit-test';
+  const key = buildAssessmentPlanKey('assess-42', 'Biology Unit 4');
+  const { saved: v1 } = saveStudyPlanVersion(
+    uid,
+    {
+      assessmentKey: key,
+      assessmentId: 'assess-42',
+      assessmentTitle: 'Biology Unit 4',
+      subject: 'Biology',
+      plan: {
+        summary: 'Review enzyme kinetics',
+        focus_areas: [{ topic: 'Enzyme inhibition', why: 'Missed 2 marks', action: 'Practice Lineweaver-Burk' }],
+        flashcards: [{ front: 'Competitive inhibitor', back: 'Binds active site' }],
+      },
+    },
+    mockStorage,
+  );
+  const { saved: v2 } = saveStudyPlanVersion(
+    uid,
+    {
+      assessmentKey: key,
+      assessmentId: 'assess-42',
+      assessmentTitle: 'Biology Unit 4',
+      subject: 'Biology',
+      plan: {
+        summary: 'Deep dive into cellular respiration',
+        focus_areas: [{ topic: 'Oxidative phosphorylation', why: 'Missed ETC', action: 'Sketch ETC' }],
+      },
+    },
+    mockStorage,
+  );
+  assert.equal(v1.version, 1);
+  assert.equal(v2.version, 2);
+  assert.equal(getSavedPlansForAssessment(uid, key, mockStorage).length, 2);
+
+  toggleStudyPlanTopicCheck(uid, v2.id, '0:Oxidative phosphorylation', mockStorage);
+  toggleStudyPlanPin(uid, v1.id, mockStorage);
+  const updated = getSavedPlansForAssessment(uid, key, mockStorage);
+  assert.equal(updated.find((p) => p.id === v1.id)?.pinned, true);
+  assert.equal(updated.find((p) => p.id === v2.id)?.checkedTopics.includes('0:Oxidative phosphorylation'), true);
+
+  removeSavedStudyPlan(uid, v1.id, mockStorage);
+  assert.equal(getSavedPlansForAssessment(uid, key, mockStorage).length, 1);
+});
+
+test('examBlueprint computes exact criterion totals and includes Fairness and development directive', () => {
+  assert.equal(IB_FAST_PAPER_GLOBAL_CONTEXTS[0], 'Fairness and development');
+  const totals = computeExactTemplateTotals(DEFAULT_EXACT_TEMPLATE_ROWS);
+  assert.equal(totals.questionCount, 4);
+  assert.equal(totals.totalMarks, 25);
+  assert.deepEqual(totals.criteria, { A: 7, B: 6, C: 6, D: 6 });
+
+  const directive = buildNuancedExamDirective({
+    mode: 'exact_template',
+    globalContext: 'Fairness and development',
+    syllabusNotes: 'Equitable vaccine distribution models and statistical bias.',
+    exactRows: DEFAULT_EXACT_TEMPLATE_ROWS,
+  });
+  assert.ok(directive.includes('Fairness and development'));
+  assert.ok(directive.includes('EXACT CUSTOM TEMPLATE MODE'));
+  assert.ok(directive.includes('vaccine distribution'));
+});
+
+test('matrixPdfExport generates valid PDF bytes for assessment overview matrix', async () => {
+  const { bytes, filename } = await buildAssessmentOverviewMatrixPdfBytes(
+    [
+      {
+        id: 'p-1',
+        title: 'MYP Mathematics Criterion A–D',
+        code: 'MATH09',
+        subject_name: 'Mathematics',
+        status: 'open',
+        duration_minutes: 60,
+        question_count: 8,
+        total_marks: 32,
+        delivery_mode: 'seb',
+      },
+    ],
+    {
+      teacherAvatar: defaultTeacherAvatar('Dr. Maya Lin'),
+      heading: 'Northbridge Academy Overview',
+    },
+  );
+  assert.ok(filename.endsWith('.pdf'));
+  assert.ok(bytes instanceof Uint8Array);
+  assert.ok(bytes.length > 500);
+  const header = Buffer.from(bytes.slice(0, 4)).toString('ascii');
+  assert.equal(header, '%PDF');
+});
+
+import { SAMPLE_TEA_TREND_ATTEMPTS, buildSubjectTrendsModel } from './subjectTrends';
+
+test('SEB detection treats ?seb_ticket= handoff links as locked SEB mode', () => {
+  assert.equal(isRunningInSeb({ userAgent: 'Mozilla/5.0 Chrome/120', search: '?seb_ticket=AB12CD34EF56' }), true);
+});
+
+test('buildSubjectTrendsModel groups TEA subject marks chronologically and calculates improvement deltas', () => {
+  const empty = buildSubjectTrendsModel([]);
+  assert.equal(empty.isEmpty, true);
+  assert.equal(empty.totalGraded, 0);
+
+  const model = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS);
+  assert.equal(model.isEmpty, false);
+  assert.equal(model.totalGraded, SAMPLE_TEA_TREND_ATTEMPTS.length);
+  assert.equal(model.subjects.length, 3);
+  const math = model.subjects.find((s) => s.subject === 'Mathematics')!;
+  assert.equal(math.firstPct, 58);
+  assert.equal(math.latestPct, 85);
+  assert.equal(math.deltaPct, 27);
+  assert.equal(math.direction, 'improving');
+  assert.ok(model.overallDeltaPct > 0);
+  assert.equal(model.bestSubject?.subject, 'Individuals & Societies');
+});
+
+import {
+  getDateRangeCutoffMs,
+  readSubjectColorMap,
+  writeSubjectColorMap,
+} from './subjectTrends';
+
+test('buildSubjectTrendsModel filters by date range (30d, 3m, semester, all) and applies custom color mapping', () => {
+  const anchor = Date.UTC(2026, 11, 6, 12, 0, 0); // Dec 6, 2026
+  const all = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, { dateRange: 'all', nowMs: anchor });
+  const sem = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, { dateRange: 'semester', nowMs: anchor });
+  const last30 = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, { dateRange: '30d', nowMs: anchor });
+
+  assert.ok(all.totalGraded > sem.totalGraded); // May diagnostic excluded from Fall semester
+  assert.ok(sem.totalGraded > last30.totalGraded);
+  assert.equal(getDateRangeCutoffMs('all', anchor), null);
+
+  const custom = buildSubjectTrendsModel(SAMPLE_TEA_TREND_ATTEMPTS, {
+    dateRange: 'all',
+    nowMs: anchor,
+    colorMap: { Mathematics: '#4338CA', Sciences: '#BE185D' },
+  });
+  assert.equal(custom.subjects.find((s) => s.subject === 'Mathematics')?.color, '#4338CA');
+  assert.equal(custom.subjects.find((s) => s.subject === 'Sciences')?.color, '#BE185D');
+
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+  };
+  writeSubjectColorMap('stu-color-1', { Mathematics: '#4338ca', Bad: 'not-a-hex' }, mockStorage);
+  const loaded = readSubjectColorMap('stu-color-1', mockStorage);
+  assert.deepEqual(loaded, { Mathematics: '#4338CA' });
+});

@@ -4,6 +4,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
@@ -1537,7 +1538,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/seb/inspect', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/seb/inspect', async (req, res) => {
     try {
       const base64 = String(req.body?.fileBase64 || '').trim();
       const password = String(req.body?.password || '');
@@ -1545,8 +1546,8 @@ async function startServer() {
         res.status(400).json({ error: 'Upload a .seb file first.' });
         return;
       }
-      if (base64.length > 4_000_000) {
-        res.status(400).json({ error: 'The .seb file exceeds the 3MB limit.' });
+      if (base64.length > 5_500_000) {
+        res.status(400).json({ error: 'The .seb file exceeds the 4MB limit.' });
         return;
       }
       const rawBuf = Buffer.from(base64, 'base64');
@@ -1557,30 +1558,522 @@ async function startServer() {
     }
   });
 
-  app.get('/api/seb/config/:code', async (req, res) => {
+  const sebSyncedRegistry = new Map<
+    string,
+    {
+      code: string;
+      title: string;
+      subject?: string;
+      deliveryMode: string;
+      quitPasswordHash: string;
+      isUntimed?: boolean;
+      allowResume?: boolean;
+      lockdownUrl?: string;
+      syncedAt: string;
+    }
+  >();
+
+  interface SebLaunchTicketRecord {
+    ticketId: string;
+    testCode: string;
+    studentCode: string;
+    uid: string;
+    email: string;
+    displayName: string;
+    title: string;
+    quitPasswordHash: string;
+    autoStart: boolean;
+    signedToken: string;
+    createdAt: number;
+    expiresAt: number;
+  }
+
+  const SEB_TICKETS_FILE = '/tmp/papertrail-seb-tickets.json';
+  const sebLaunchTickets = new Map<string, SebLaunchTicketRecord>();
+
+  // Hydrate persisted tickets from /tmp on startup (same container restart resilience)
+  try {
+    if (fs.existsSync(SEB_TICKETS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SEB_TICKETS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) {
+        const now = Date.now();
+        for (const rec of parsed) {
+          if (rec?.ticketId && Number(rec.expiresAt) > now) {
+            sebLaunchTickets.set(String(rec.ticketId).toUpperCase(), rec);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore cache read error
+  }
+
+  const persistSebTicketsToDisk = () => {
+    try {
+      fs.writeFileSync(SEB_TICKETS_FILE, JSON.stringify(Array.from(sebLaunchTickets.values()).slice(-200)), 'utf8');
+    } catch {
+      // Ignore read-only filesystem errors
+    }
+  };
+
+  const pruneExpiredSebTickets = () => {
+    const now = Date.now();
+    let changed = false;
+    for (const [key, rec] of sebLaunchTickets.entries()) {
+      if (rec.expiresAt <= now) {
+        sebLaunchTickets.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) persistSebTicketsToDisk();
+  };
+
+  const resolveSebTicketRecord = async (rawId: string): Promise<SebLaunchTicketRecord | null> => {
+    pruneExpiredSebTickets();
+    const cleaned = String(rawId || '').trim().replace(/\.seb$/i, '');
+    if (!cleaned) return null;
+
+    // 1. Short ID lookup in memory
+    const memHit = sebLaunchTickets.get(cleaned.toUpperCase());
+    if (memHit) return memHit;
+
+    // 2. Stateless HMAC-signed token (pt_...) — works across EVERY Cloud Run container & restart!
+    const maybeToken = cleaned.startsWith('pt_') ? cleaned : '';
+    if (maybeToken) {
+      const verified = verifyPapertrailToken(maybeToken);
+      if (verified && verified.guestCode) {
+        const testCode = String(verified.guestCode).toUpperCase();
+        const dbCfg = await lookupAssessmentSebConfig(testCode).catch(() => null);
+        const preview = await lookupAssessmentByCode(testCode).catch(() => null);
+        const memCfg = sebSyncedRegistry.get(testCode) || null;
+        const derivedStu =
+          (verified.studentCode ? String(verified.studentCode).trim().toUpperCase() : '') ||
+          (verified.email && verified.email.endsWith('@seb.local')
+            ? verified.email.split('@')[0].toUpperCase()
+            : '') ||
+          `STU-${String(verified.uid || 'CAND').replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+        return {
+          ticketId: cleaned,
+          testCode,
+          studentCode: derivedStu,
+          uid: verified.uid,
+          email: verified.email,
+          displayName: verified.displayName,
+          title: dbCfg?.title || preview?.title || memCfg?.title || `Papertrail ${testCode}`,
+          quitPasswordHash:
+            dbCfg?.quitPasswordHash ||
+            memCfg?.quitPasswordHash ||
+            hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+          autoStart: true,
+          signedToken: maybeToken,
+          createdAt: Date.now(),
+          expiresAt: verified.exp,
+        };
+      }
+    }
+    return null;
+  };
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    const envOrigin = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    return host
+      ? `${proto}://${host}`
+      : envOrigin && envOrigin !== 'MY_APP_URL'
+        ? envOrigin
+        : 'http://localhost:3000';
+  };
+
+  /**
+   * Universal single .seb file that works on ANY computer for ALL Papertrail tests.
+   * Opens directly into the locked Papertrail Exam Terminal (Student Code + Test Code).
+   */
+  app.get('/api/seb/universal.seb', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    const customQuit = String(req.query?.quit || '').trim();
+    const quitHash = hashSebQuitPassword(customQuit || DEFAULT_SEB_QUIT_PASSWORD);
+    const xml = generateSebConfigXml({
+      title: 'Papertrail Exam Terminal (Universal)',
+      startUrl: `${origin}/?seb=1`,
+      quitPasswordHash: quitHash,
+      quitUrl: `${origin}/api/seb/quit`,
+      showTaskBar: true,
+      allowTrackedQuit: true,
+      rejoinLock: true,
+      browserViewMode: 1,
+    });
+    res.setHeader('Content-Type', 'application/seb');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', 'attachment; filename="Papertrail_Universal_Terminal.seb"');
+    res.send(xml);
+  });
+
+  /**
+   * Per-test backend launch ticket: saves studentCode + testCode + verified identity
+   * on the backend when a student clicks "Open in SEB" (or opens a SEB preview),
+   * AND returns a stateless HMAC-signed .seb path so it works across ANY Cloud Run container!
+   */
+  app.post('/api/seb/launch-ticket', async (req, res) => {
+    try {
+      pruneExpiredSebTickets();
+      const rawCode = String(req.body?.code || req.body?.testCode || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!rawCode || rawCode.length < 2) {
+        res.status(400).json({ error: 'Provide a valid Test Code before launching SEB.' });
+        return;
+      }
+      const rawStudentCode = String(req.body?.studentCode || '').trim().toUpperCase().replace(/\s+/g, '');
+      const rawUid = String(req.body?.uid || '').trim();
+      const rawEmail = String(req.body?.email || '').trim();
+      const rawDisplayName = String(req.body?.displayName || '').trim();
+      const rawTitle = String(req.body?.title || '').trim();
+
+      let uid = rawUid;
+      let email = rawEmail;
+      let displayName = rawDisplayName;
+      let studentCode = rawStudentCode;
+      const authHeader = String(req.headers.authorization || '');
+      if (authHeader.startsWith('Bearer ')) {
+        const verified = verifyPapertrailToken(authHeader.slice(7).trim());
+        if (verified) {
+          uid = verified.uid || uid;
+          email = verified.email || email;
+          displayName = verified.displayName || displayName;
+        }
+      }
+
+      if (!studentCode) {
+        const suffix = (uid || email || displayName || randomBytes(3).toString('hex'))
+          .replace(/[^a-zA-Z0-9]/g, '')
+          .slice(-6)
+          .toUpperCase();
+        studentCode = `STU-${suffix || 'CAND'}`;
+      }
+
+      // Auto-save / resolve candidate student record on backend
+      const resolved = await findOrCreateStudentByCode(studentCode, displayName || `Student ${studentCode}`).catch(
+        () => null,
+      );
+      if (!uid) {
+        uid = resolved?.uid || `seb-${studentCode.toLowerCase()}`;
+      }
+      email = email || resolved?.email || `${studentCode.toLowerCase()}@seb.local`;
+      displayName = displayName || resolved?.displayName || `Student ${studentCode}`;
+      studentCode = (rawStudentCode || resolved?.studentCode || studentCode).toUpperCase();
+
+      const dbCfg = await lookupAssessmentSebConfig(rawCode).catch(() => null);
+      const preview = await lookupAssessmentByCode(rawCode).catch(() => null);
+      const memCfg = sebSyncedRegistry.get(rawCode) || null;
+      const title = dbCfg?.title || preview?.title || memCfg?.title || rawTitle || `Papertrail ${rawCode}`;
+      const quitPasswordHash =
+        dbCfg?.quitPasswordHash ||
+        memCfg?.quitPasswordHash ||
+        hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
+
+      if (!memCfg) {
+        sebSyncedRegistry.set(rawCode, {
+          code: rawCode,
+          title,
+          deliveryMode: 'seb',
+          quitPasswordHash,
+          syncedAt: new Date().toISOString(),
+        });
+      }
+
+      const signedToken = signPapertrailToken(
+        {
+          uid,
+          email: email || `${studentCode.toLowerCase()}@seb.local`,
+          displayName: displayName || `Student ${studentCode}`,
+          kind: 'guest',
+          guestCode: rawCode,
+          studentCode,
+        },
+        1.0,
+      );
+
+      const ticketId = randomBytes(9).toString('base64url').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12).toUpperCase();
+      const now = Date.now();
+      const record: SebLaunchTicketRecord = {
+        ticketId,
+        testCode: rawCode,
+        studentCode,
+        uid,
+        email,
+        displayName,
+        title,
+        quitPasswordHash,
+        autoStart: req.body?.autoStart !== false,
+        signedToken,
+        createdAt: now,
+        expiresAt: now + 60 * 60 * 1000, // 60 minutes
+      };
+      sebLaunchTickets.set(ticketId, record);
+      persistSebTicketsToDisk();
+
+      const origin = resolveRequestOrigin(req);
+      // Stateless signed .seb path has ZERO query params AND survives Cloud Run multi-instance/restarts!
+      const statelessConfigPath = `/api/seb/launch/${encodeURIComponent(signedToken)}.seb`;
+      const shortConfigPath = `/api/seb/launch/${encodeURIComponent(ticketId)}.seb`;
+      const configUrl = `${origin}${statelessConfigPath}`;
+      const launchUrl = configUrl.replace(/^https:\/\//i, 'sebs://').replace(/^http:\/\//i, 'seb://');
+      const fallbackConfigPath = `/api/seb/config/${encodeURIComponent(rawCode)}?ticket=${encodeURIComponent(ticketId)}&seb_token=${encodeURIComponent(signedToken)}`;
+      const previewUrl = `${origin}/?seb=1&code=${encodeURIComponent(rawCode)}&seb_ticket=${encodeURIComponent(signedToken)}&student_code=${encodeURIComponent(studentCode)}&autostart=1`;
+
+      res.json({
+        ok: true,
+        ticketId,
+        code: rawCode,
+        testCode: rawCode,
+        studentCode,
+        displayName,
+        title,
+        configPath: statelessConfigPath,
+        shortConfigPath,
+        configUrl,
+        fallbackConfigPath,
+        launchUrl,
+        previewUrl,
+        universalSebUrl: `${origin}/api/seb/universal.seb`,
+        expiresInSeconds: 3600,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not prepare SEB backend launch ticket.' });
+    }
+  });
+
+  app.get('/api/seb/launch/:ticketFile', async (req, res) => {
+    try {
+      const rawParam = String(req.params.ticketFile || '').trim();
+      const rec = await resolveSebTicketRecord(rawParam);
+      const origin = resolveRequestOrigin(req);
+
+      if (!rec) {
+        // Fallback: if someone passed a plain test code like TEA2026.seb, still serve a valid XML plist!
+        const maybeCode = rawParam.replace(/\.seb$/i, '').toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        if (maybeCode.length >= 3 && maybeCode.length <= 16) {
+          const xml = generateSebConfigXml({
+            title: `Papertrail ${maybeCode}`,
+            startUrl: `${origin}/?seb=1&code=${encodeURIComponent(maybeCode)}`,
+            quitPasswordHash: hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+            quitUrl: `${origin}/api/seb/quit`,
+            showTaskBar: true,
+            allowTrackedQuit: true,
+            rejoinLock: true,
+            browserViewMode: 1,
+          });
+          res.setHeader('Content-Type', 'application/seb');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${maybeCode}.seb"`);
+          res.send(xml);
+          return;
+        }
+        res.status(404).setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.send('SEB launch ticket expired or not found. Return to the student portal and click Open in SEB again.');
+        return;
+      }
+
+      const startUrl = `${origin}/?seb=1&code=${encodeURIComponent(rec.testCode)}&seb_ticket=${encodeURIComponent(
+        rec.signedToken,
+      )}&student_code=${encodeURIComponent(rec.studentCode)}&seb_token=${encodeURIComponent(rec.signedToken)}${
+        rec.autoStart ? '&autostart=1' : ''
+      }`;
+
+      const xml = generateSebConfigXml({
+        title: rec.title || `Papertrail ${rec.testCode}`,
+        startUrl,
+        quitPasswordHash: rec.quitPasswordHash || hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+        quitUrl: `${origin}/api/seb/quit`,
+        showTaskBar: true,
+        allowTrackedQuit: true,
+        rejoinLock: true,
+        browserViewMode: 1,
+      });
+
+      res.setHeader('Content-Type', 'application/seb');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${rec.testCode}_${rec.studentCode}.seb"`);
+      res.send(xml);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not build per-test SEB launch config.' });
+    }
+  });
+
+  app.get('/api/seb/redeem-ticket/:ticketId', async (req, res) => {
+    try {
+      const rawId = String(req.params.ticketId || '').trim();
+      const rec = await resolveSebTicketRecord(rawId);
+      if (!rec) {
+        res.status(404).json({ error: 'SEB launch ticket expired. Enter your Student Code and Test Code to continue.' });
+        return;
+      }
+      const preview = await lookupAssessmentByCode(rec.testCode).catch(() => null);
+      const teacherExists = await hasTeacherAccount().catch(() => false);
+      res.json({
+        ok: true,
+        token: rec.signedToken,
+        code: rec.testCode,
+        studentCode: rec.studentCode,
+        autoStart: rec.autoStart,
+        preview: preview || { code: rec.testCode, title: rec.title, delivery_mode: 'seb' },
+        profile: {
+          id: rec.uid,
+          email: rec.email,
+          display_name: rec.displayName,
+          student_code: rec.studentCode,
+          role: 'student',
+          active_view: 'student',
+        },
+        teacherExists,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not redeem SEB launch ticket.' });
+    }
+  });
+
+  app.post('/api/seb/sync-config', async (req, res) => {
+    try {
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      if (!code || code.length < 3) {
+        res.status(400).json({ error: 'Provide a valid assessment Test Code (at least 3 characters).' });
+        return;
+      }
+      const title = String(req.body?.title || `Papertrail ${code}`).trim();
+      const subject = String(req.body?.subject || '').trim();
+      const deliveryMode = String(req.body?.deliveryMode || 'seb').trim().toLowerCase();
+      const rawQuitPassword = String(req.body?.quitPassword || '').trim();
+      const incomingHash = String(req.body?.quitPasswordHash || '').trim().toLowerCase();
+      const quitPasswordHash = rawQuitPassword
+        ? hashSebQuitPassword(rawQuitPassword)
+        : /^[a-f0-9]{64}$/.test(incomingHash)
+          ? incomingHash
+          : hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
+
+      const rawLockdown = String(req.body?.lockdownUrl || '').trim();
+      const safeHttpLockdown = /^https?:\/\//i.test(rawLockdown) ? rawLockdown : '';
+      const syncedAt = new Date().toISOString();
+
+      sebSyncedRegistry.set(code, {
+        code,
+        title,
+        subject,
+        deliveryMode,
+        quitPasswordHash,
+        isUntimed: Boolean(req.body?.isUntimed),
+        allowResume: Boolean(req.body?.allowResume),
+        lockdownUrl: safeHttpLockdown,
+        syncedAt,
+      });
+
+      const origin = resolveRequestOrigin(req);
+      const configUrl = `${origin}/api/seb/config/${encodeURIComponent(code)}`;
+      const launchUrl = configUrl.replace(/^https:\/\//i, 'sebs://').replace(/^http:\/\//i, 'seb://');
+      const previewUrl = `${origin}/?code=${encodeURIComponent(code)}&seb=1`;
+
+      res.json({
+        synced: true,
+        code,
+        title,
+        syncedAt,
+        configUrl,
+        launchUrl,
+        previewUrl,
+        quitUrl: `${origin}/api/seb/quit`,
+        hasCustomQuitPassword: quitPasswordHash !== hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not auto-sync SEB configuration.' });
+    }
+  });
+
+  app.get('/api/seb/status/:code', async (req, res) => {
     try {
       const cleanCode = String(req.params.code || '').trim().toUpperCase();
-      const cfg = await lookupAssessmentSebConfig(cleanCode);
-      if (!cfg) {
-        res.status(404).json({ error: 'Assessment code not found.' });
+      const dbCfg = await lookupAssessmentSebConfig(cleanCode).catch(() => null);
+      const memCfg = sebSyncedRegistry.get(cleanCode) || null;
+      const origin = resolveRequestOrigin(req);
+      const configUrl = `${origin}/api/seb/config/${encodeURIComponent(cleanCode)}`;
+      const launchUrl = configUrl.replace(/^https:\/\//i, 'sebs://').replace(/^http:\/\//i, 'seb://');
+      const active = dbCfg || memCfg;
+      res.json({
+        synced: Boolean(active),
+        code: cleanCode,
+        title: active?.title || '',
+        deliveryMode: dbCfg?.deliveryMode || memCfg?.deliveryMode || 'standard',
+        configUrl,
+        launchUrl,
+        previewUrl: `${origin}/?code=${encodeURIComponent(cleanCode)}&seb=1`,
+        quitUrl: `${origin}/api/seb/quit`,
+        syncedAt: memCfg?.syncedAt || null,
+        hasCustomQuitPassword: Boolean(
+          (dbCfg?.quitPasswordHash || memCfg?.quitPasswordHash) &&
+            (dbCfg?.quitPasswordHash || memCfg?.quitPasswordHash) !==
+              hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+        ),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not check SEB sync status.' });
+    }
+  });
+
+  app.get('/api/seb/config/:code', async (req, res) => {
+    try {
+      const cleanCode = String(req.params.code || '').trim().replace(/\.seb$/i, '').toUpperCase().replace(/\s+/g, '');
+      const rawTicket = String(req.query?.ticket || req.query?.seb_ticket || '').trim().toUpperCase();
+      const ticketRec = rawTicket ? sebLaunchTickets.get(rawTicket) || null : null;
+      const dbCfg = await lookupAssessmentSebConfig(cleanCode).catch(() => null);
+      const previewCfg = dbCfg ? null : await lookupAssessmentByCode(cleanCode).catch(() => null);
+      const memCfg = sebSyncedRegistry.get(cleanCode) || null;
+      const cfg = dbCfg || memCfg || (previewCfg ? { title: previewCfg.title, lockdownUrl: '' } : null) || (ticketRec ? { title: ticketRec.title, lockdownUrl: '' } : null);
+      if (!cfg && (!cleanCode || cleanCode.length < 3)) {
+        res.status(400).json({ error: 'Invalid assessment code.' });
         return;
       }
       const rawSebToken = String(req.query?.seb_token || '').trim();
-      const verifiedSebToken = rawSebToken && verifyPapertrailToken(rawSebToken) ? rawSebToken : '';
-      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-      const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
-      const envOrigin = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-      const origin = host ? `${proto}://${host}` : envOrigin && envOrigin !== 'MY_APP_URL' ? envOrigin : 'https://localhost:3000';
-      const defaultStart = `${origin}/?code=${encodeURIComponent(cleanCode)}&seb=1${
-        verifiedSebToken ? `&seb_token=${encodeURIComponent(verifiedSebToken)}` : ''
-      }`;
-      const startUrl = cfg.lockdownUrl || defaultStart;
+      const verifiedSebToken =
+        (rawSebToken && verifyPapertrailToken(rawSebToken) ? rawSebToken : '') ||
+        ticketRec?.signedToken ||
+        '';
+      const origin = resolveRequestOrigin(req);
+      const startParams = new URLSearchParams();
+      startParams.set('code', cleanCode);
+      startParams.set('seb', '1');
+      if (ticketRec) {
+        startParams.set('seb_ticket', ticketRec.ticketId);
+        startParams.set('student_code', ticketRec.studentCode);
+        if (ticketRec.autoStart) startParams.set('autostart', '1');
+      }
+      if (verifiedSebToken) startParams.set('seb_token', verifiedSebToken);
+      const defaultStart = `${origin}/?${startParams.toString()}`;
+      const rawCustom = String((cfg as any)?.lockdownUrl || '').trim();
+      // Never embed a recursive seb:// or sebs:// link as startURL inside a .seb plist
+      let startUrl = defaultStart;
+      if (/^https?:\/\//i.test(rawCustom) && !/\/api\/seb\/(config|launch)\//i.test(rawCustom)) {
+        try {
+          const parsed = new URL(rawCustom);
+          parsed.searchParams.set('seb', '1');
+          parsed.searchParams.set('code', cleanCode);
+          if (ticketRec) {
+            parsed.searchParams.set('seb_ticket', ticketRec.ticketId);
+            parsed.searchParams.set('student_code', ticketRec.studentCode);
+            if (ticketRec.autoStart) parsed.searchParams.set('autostart', '1');
+          }
+          if (verifiedSebToken) parsed.searchParams.set('seb_token', verifiedSebToken);
+          startUrl = parsed.toString();
+        } catch {
+          startUrl = defaultStart;
+        }
+      }
 
-      const effectiveQuitHash = cfg.quitPasswordHash || hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
+      const effectiveQuitHash =
+        dbCfg?.quitPasswordHash ||
+        memCfg?.quitPasswordHash ||
+        ticketRec?.quitPasswordHash ||
+        hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
       const quitUrl = `${origin}/api/seb/quit`;
 
       const xml = generateSebConfigXml({
-        title: cfg.title || `Papertrail ${cleanCode}`,
+        title: cfg?.title || `Papertrail ${cleanCode}`,
         startUrl,
         quitPasswordHash: effectiveQuitHash,
         quitUrl,
@@ -1591,6 +2084,7 @@ async function startServer() {
       });
 
       res.setHeader('Content-Type', 'application/seb');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${cleanCode}.seb"`);
       res.send(xml);
     } catch (error: any) {
@@ -1609,9 +2103,11 @@ async function startServer() {
       const incomingHash = hashSebQuitPassword(rawPassword);
       const defaultHash = hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD);
       if (code) {
-        const cfg = await lookupAssessmentSebConfig(code).catch(() => null);
-        if (cfg?.quitPasswordHash) {
-          if (incomingHash === cfg.quitPasswordHash.toLowerCase()) {
+        const dbCfg = await lookupAssessmentSebConfig(code).catch(() => null);
+        const memCfg = sebSyncedRegistry.get(code) || null;
+        const expectedHash = dbCfg?.quitPasswordHash || memCfg?.quitPasswordHash || '';
+        if (expectedHash) {
+          if (incomingHash === expectedHash.toLowerCase()) {
             res.json({ ok: true });
             return;
           }
@@ -1645,16 +2141,37 @@ async function startServer() {
 
   app.post('/api/seb/code-checkin', async (req, res) => {
     try {
-      const studentCode = String(req.body?.studentCode || '').trim().toUpperCase();
-      const testCode = String(req.body?.testCode || '').trim().toUpperCase();
+      let studentCode = String(req.body?.studentCode || '').trim().toUpperCase().replace(/\s+/g, '');
+      let testCode = String(req.body?.testCode || '').trim().toUpperCase().replace(/\s+/g, '');
       const displayName = String(req.body?.displayName || '').trim();
+
+      // Support combined STU4821-TEA742 codes automatically on the backend
+      if (!studentCode && testCode.includes('-')) {
+        const parts = testCode.split('-').filter(Boolean);
+        if (parts.length >= 2) {
+          studentCode = parts[0];
+          testCode = parts.slice(1).join('-');
+        }
+      }
+
       if (!studentCode || !testCode) {
         res.status(400).json({ error: 'Both Student Code and Test Code are required.' });
         return;
       }
-      const preview = await lookupAssessmentByCode(testCode);
+      const preview =
+        (await lookupAssessmentByCode(testCode).catch(() => null)) ||
+        (testCode.includes('-')
+          ? await lookupAssessmentByCode(testCode.replace(/-/g, '')).catch(() => null)
+          : null);
       if (!preview) {
-        res.status(404).json({ error: `No active assessment found for Test Code "${testCode}".` });
+        const syncedOnly = sebSyncedRegistry.get(testCode);
+        if (syncedOnly) {
+          res.status(409).json({
+            error: `Test Code "${testCode}" is synced as a draft — ask your teacher to Save & Open the assessment first.`,
+          });
+          return;
+        }
+        res.status(404).json({ error: `No open assessment found for Test Code "${testCode}". Check spelling or ask your teacher to publish it.` });
         return;
       }
       const user = await findOrCreateStudentByCode(studentCode, displayName || `Student ${studentCode}`);

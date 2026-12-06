@@ -13,7 +13,7 @@ import { sendChatMessage, WebSourceLink } from '../lib/geminiClient';
 import { messageOf } from '../lib/storageUtils';
 import { Button, Notice } from './UI';
 
-type ChatMode =
+export type ChatMode =
   | 'paper_maker'
   | 'chief_examiner_langlit'
   | 'toughest_paper_author'
@@ -22,6 +22,13 @@ type ChatMode =
   | 'standout_arguments'
   | 'search_stats'
   | 'general';
+
+export interface QueuedChatbotPrompt {
+  nonce: number;
+  prompt: string;
+  mode?: ChatMode;
+  contextOverride?: string;
+}
 
 const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; starters: string[] }> = [
   {
@@ -108,6 +115,8 @@ export function AIChatbot({
   workspace,
   role,
   workspaceContext,
+  queuedPrompt,
+  onConsumeQueuedPrompt,
   onInsertDraftQuestions,
 }: {
   open: boolean;
@@ -115,6 +124,8 @@ export function AIChatbot({
   workspace: WorkspaceClient;
   role: 'teacher' | 'student';
   workspaceContext?: string;
+  queuedPrompt?: QueuedChatbotPrompt | null;
+  onConsumeQueuedPrompt?: () => void;
   onInsertDraftQuestions?: (questions: any[]) => void;
 }) {
   const [mode, setMode] = useState<ChatMode>(role === 'teacher' ? 'paper_maker' : 'standout_arguments');
@@ -126,6 +137,7 @@ export function AIChatbot({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [notice, setNotice] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
+  const lastQueuedNonceRef = useRef<number>(0);
 
   useEffect(() => {
     if (!open) return;
@@ -152,30 +164,32 @@ export function AIChatbot({
     }
   }, [messages, open]);
 
-  const send = async (textToSend = input) => {
+  const send = async (textToSend = input, overrideMode?: ChatMode, overrideContext?: string) => {
     const clean = textToSend.trim();
     if (!clean || busy) return;
+    const activeMode = overrideMode || mode;
     setBusy(true);
     setNotice('');
-    const userTurn: DisplayMessage = { role: 'user', mode, content: clean };
+    const userTurn: DisplayMessage = { role: 'user', mode: activeMode, content: clean };
     const nextHistory = [...messages, userTurn];
     setMessages(nextHistory);
     setInput('');
 
     const enableSearch =
-      useSearch ||
-      mode === 'search_stats' ||
-      mode === 'standout_arguments' ||
-      mode === 'toughest_paper_author';
+      activeMode !== 'study_tips' &&
+      (useSearch ||
+        activeMode === 'search_stats' ||
+        activeMode === 'standout_arguments' ||
+        activeMode === 'toughest_paper_author');
     const effectiveModel = enableSearch ? 'gemini-4-hydrogen' : model;
 
     try {
       const res = await sendChatMessage({
         message: clean,
-        mode,
+        mode: activeMode,
         model: effectiveModel,
         role,
-        context: workspaceContext,
+        context: overrideContext ? `${workspaceContext || ''}\n${overrideContext}`.trim() : workspaceContext,
         useSearch: enableSearch,
         history: messages.slice(-16).map((m) => ({ role: m.role, content: m.content })),
       });
@@ -199,6 +213,16 @@ export function AIChatbot({
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!open || !queuedPrompt || busy || loadingHistory) return;
+    if (lastQueuedNonceRef.current === queuedPrompt.nonce) return;
+    lastQueuedNonceRef.current = queuedPrompt.nonce;
+    const nextMode: ChatMode = queuedPrompt.mode || 'study_tips';
+    setMode(nextMode);
+    void send(queuedPrompt.prompt, nextMode, queuedPrompt.contextOverride);
+    onConsumeQueuedPrompt?.();
+  }, [open, queuedPrompt, busy, loadingHistory]);
 
   const clearAll = async () => {
     await workspace.clearChatMessages().catch(() => {});

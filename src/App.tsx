@@ -27,12 +27,13 @@ import {
   parseUrlAssessmentCode,
 } from './lib/paperUtils';
 import { clearExamStorage, readPreferredView, writePreferredView } from './utils/resetSession';
-import { AIChatbot } from './components/AIChatbot';
+import { AIChatbot, QueuedChatbotPrompt } from './components/AIChatbot';
 import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TeacherPortal } from './components/TeacherPortal';
 import { StudentPortal } from './components/StudentPortal';
 import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
+import { PapertrailLogo, WorkspaceLoadingScreen } from './components/PapertrailBrand';
 import { Button } from './components/UI';
 
 export default function App() {
@@ -63,6 +64,12 @@ export default function App() {
   );
   const sebMode = useMemo(() => isRunningInSeb(), []);
   const [sebQuitOpen, setSebQuitOpen] = useState(false);
+  const [sebAutoStart, setSebAutoStart] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1' || params.has('seb_ticket');
+  });
+  const [chatbotQueuedPrompt, setChatbotQueuedPrompt] = useState<QueuedChatbotPrompt | null>(null);
 
   useEffect(() => {
     const syncPrefs = (ev?: Event) => {
@@ -95,16 +102,50 @@ export default function App() {
 
   useEffect(() => {
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const sebTicket = params?.get('seb_ticket') || '';
     const sebToken = params?.get('seb_token') || '';
+    const cleanUrlParams = () => {
+      try {
+        const cleaned = new URL(window.location.href);
+        cleaned.searchParams.delete('seb_ticket');
+        cleaned.searchParams.delete('seb_token');
+        cleaned.searchParams.delete('autostart');
+        window.history.replaceState({}, '', cleaned.toString());
+      } catch {}
+    };
+
+    if (sebTicket) {
+      fetch(`/api/seb/redeem-ticket/${encodeURIComponent(sebTicket)}`)
+        .then(async (resp) => {
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data?.token) {
+            throw new Error(data?.error || 'Could not redeem SEB launch ticket.');
+          }
+          setInMemoryAuthSession({
+            mode: 'guest',
+            token: data.token,
+            userId: data.profile.id,
+            profile: data.profile,
+            teacherExists: Boolean(data.teacherExists),
+            guestCode: data.code,
+            guestPreview: data.preview,
+          });
+          if (data.autoStart) setSebAutoStart(true);
+          cleanUrlParams();
+        })
+        .catch(() => {
+          if (sebToken) {
+            consumeSebHandoff(sebToken, urlJoinCode)
+              .then(cleanUrlParams)
+              .catch(() => {});
+          }
+        });
+      return;
+    }
+
     if (sebToken) {
       consumeSebHandoff(sebToken, urlJoinCode)
-        .then(() => {
-          try {
-            const cleaned = new URL(window.location.href);
-            cleaned.searchParams.delete('seb_token');
-            window.history.replaceState({}, '', cleaned.toString());
-          } catch {}
-        })
+        .then(cleanUrlParams)
         .catch(() => {});
     }
   }, [urlJoinCode]);
@@ -291,10 +332,14 @@ export default function App() {
 
   if (loading || !firebaseReady || !sbReady) {
     return (
-      <div className="loading">
-        <span className="spinner" />
-        Opening your workspace…
-      </div>
+      <WorkspaceLoadingScreen
+        message={sebMode ? 'Initializing Safe Exam Browser terminal' : 'Preparing your workspace'}
+        detail={
+          sebMode
+            ? 'Verifying locked assessment environment and disabling study tools…'
+            : 'Syncing assessments, typography preferences, and academic records…'
+        }
+      />
     );
   }
 
@@ -355,7 +400,7 @@ export default function App() {
       <main className="profile-recovery-screen">
         <div className="brand">
           <div className="brand-icon">
-            <BookOpen size={20} />
+            <PapertrailLogo size={20} />
           </div>
           <span>papertrail</span>
         </div>
@@ -480,18 +525,33 @@ export default function App() {
               demoMode={activeSession.mode === 'demo'}
               teacherMode={canUseDualWorkspace}
               sebKioskMode={sebMode}
+              autoStartSeb={sebMode && sebAutoStart}
+              onRequestSebQuit={sebMode ? () => setSebQuitOpen(true) : undefined}
               initialAssessment={
-                canUseDualWorkspace
-                  ? practiceAssessment
-                  : memorySession?.guestCode
-                    ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
-                    : urlJoinCode
-                      ? { code: urlJoinCode }
+                memorySession?.guestCode
+                  ? { ...(memorySession.guestPreview || {}), code: memorySession.guestCode }
+                  : urlJoinCode
+                    ? { code: urlJoinCode }
+                    : canUseDualWorkspace
+                      ? practiceAssessment
                       : null
               }
               onReturnTeacher={switchToTeacherView}
               onSignOut={handleSignOut}
               onOpenChatbot={sebMode ? undefined : () => setChatbotOpen(true)}
+              onRequestTutorHint={
+                sebMode
+                  ? undefined
+                  : (hint) => {
+                      setChatbotQueuedPrompt({
+                        nonce: Date.now(),
+                        prompt: hint.prompt,
+                        mode: 'study_tips',
+                        contextOverride: hint.contextOverride,
+                      });
+                      setChatbotOpen(true);
+                    }
+              }
               palette={palette}
               onChangePalette={handleChangePalette}
               onQuotaExceeded={() => setQuotaBanner(true)}
@@ -507,6 +567,8 @@ export default function App() {
           workspace={workspace}
           role={effectiveRole}
           workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
+          queuedPrompt={chatbotQueuedPrompt}
+          onConsumeQueuedPrompt={() => setChatbotQueuedPrompt(null)}
           onInsertDraftQuestions={
             canUseDualWorkspace
               ? (draftQuestions) => {

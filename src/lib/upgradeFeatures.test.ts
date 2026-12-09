@@ -495,3 +495,98 @@ test('normalizePalette defaults to espresso-gold and maps legacy light/obsidian 
   assert.equal(USER_PALETTES[0].id, 'espresso-gold');
 });
 
+import { computeSebViewportState } from '../hooks/useSebViewport';
+
+test('computeSebViewportState maps compact, medium, and wide SEB viewports with responsive bounds', () => {
+  const compact = computeSebViewportState(640, 600);
+  assert.equal(compact.tier, 'compact');
+  assert.equal(compact.isShortHeight, true);
+  assert.equal(compact.paddingX, 12);
+  assert.ok(compact.containerMinWidth <= 320);
+
+  const medium = computeSebViewportState(900, 640);
+  assert.equal(medium.tier, 'medium');
+  assert.equal(medium.isShortHeight, true);
+  assert.equal(medium.paddingX, 20);
+  assert.equal(medium.containerMaxWidth, 880);
+
+  const wide = computeSebViewportState(1440, 900);
+  assert.equal(wide.tier, 'wide');
+  assert.equal(wide.isShortHeight, false);
+  assert.equal(wide.paddingX, 28);
+  assert.equal(wide.containerMaxWidth, 980);
+});
+
+test('isSebHandshakeValid accepts verified dynamic SEB launch tickets and populates full diagnostic fields on mismatch', () => {
+  const makeReq = (headers: Record<string, string>) =>
+    ({
+      protocol: 'http',
+      originalUrl: '/api/cloud/attempts/start',
+      url: '/api/cloud/attempts/start',
+      headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])),
+      get: (name: string) =>
+        name.toLowerCase() === 'host'
+          ? 'papertrail-tea-practice-811449942796.asia-southeast1.run.app'
+          : headers[name] || '',
+      header: (name: string) => {
+        const hit = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+        return hit ? headers[hit] : '';
+      },
+    }) as any;
+
+  const staticBek = 'a'.repeat(64);
+  const dynamicClientHash = '98cbe3929e2ce2'.padEnd(64, '0');
+
+  // Dynamic per-student launch ticket inside real SEB should be accepted even with StrictHash on
+  const dynRes = isSebHandshakeValid(
+    makeReq({
+      'User-Agent': 'Mozilla/5.0 SEB/3.7',
+      'X-SafeExamBrowser-ConfigKeyHash': dynamicClientHash,
+    }),
+    {
+      code: 'F822AFVJ',
+      browserExamKey: staticBek,
+      requireHash: true,
+      isDynamicSebTicket: true,
+    },
+  );
+  assert.equal(dynRes.valid, true);
+  assert.equal(dynRes.mode, 'seb_dynamic_ticket');
+
+  // Non-strict mode in real SEB with stale hash must never reject
+  const nonStrictRes = isSebHandshakeValid(
+    makeReq({
+      'User-Agent': 'Mozilla/5.0 SEB/3.7',
+      'X-SafeExamBrowser-RequestHash': dynamicClientHash,
+    }),
+    {
+      code: 'F822AFVJ',
+      browserExamKey: staticBek,
+      requireHash: false,
+    },
+  );
+  assert.equal(nonStrictRes.valid, true);
+
+  // Strict non-ticket mismatch exposes full clientHash, expectedHash, and configUrl
+  const mismatchRes = isSebHandshakeValid(
+    makeReq({
+      'User-Agent': 'Mozilla/5.0 SEB/3.7',
+      'X-SafeExamBrowser-RequestHash': dynamicClientHash,
+    }),
+    {
+      code: 'F822AFVJ',
+      browserExamKey: staticBek,
+      requireHash: true,
+      isDynamicSebTicket: false,
+    },
+  );
+  assert.equal(mismatchRes.valid, false);
+  assert.equal(mismatchRes.debug?.clientHash, dynamicClientHash);
+  assert.ok((mismatchRes.debug?.expectedHash || '').length === 64);
+  assert.equal(
+    mismatchRes.debug?.configUrl,
+    'https://papertrail-tea-practice-811449942796.asia-southeast1.run.app/api/seb/config/F822AFVJ',
+  );
+});
+
+

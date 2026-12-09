@@ -10,7 +10,13 @@ import {
 } from 'lucide-react';
 import { ChatMessageRecord, WorkspaceClient } from '../lib/cloudClient';
 import { sendChatMessage, WebSourceLink } from '../lib/geminiClient';
+import {
+  STUDENT_HELP_STYLES,
+  type SessionModelChoice,
+  type StudentHelpStyle,
+} from '../lib/modelCatalog';
 import { messageOf } from '../lib/storageUtils';
+import { SessionModelPicker } from './SessionModelPicker';
 import { Button, Notice } from './UI';
 
 export type ChatMode =
@@ -107,6 +113,8 @@ const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; star
 interface DisplayMessage extends ChatMessageRecord {
   draftedQuestions?: any[] | null;
   sources?: WebSourceLink[];
+  modelLabel?: string;
+  fallbackNotice?: string;
 }
 
 export function AIChatbot({
@@ -129,7 +137,12 @@ export function AIChatbot({
   onInsertDraftQuestions?: (questions: any[]) => void;
 }) {
   const [mode, setMode] = useState<ChatMode>(role === 'teacher' ? 'paper_maker' : 'standout_arguments');
-  const [model, setModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'>('gemini-4-hydrogen');
+  const [modelChoice, setModelChoice] = useState<SessionModelChoice>({
+    kind: 'preset',
+    preset: 'recommended',
+  });
+  const [helpStyle, setHelpStyle] = useState<StudentHelpStyle>('balanced');
+  const [showStudentModelPicker, setShowStudentModelPicker] = useState(false);
   const [useSearch, setUseSearch] = useState(true);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
@@ -181,13 +194,15 @@ export function AIChatbot({
         activeMode === 'search_stats' ||
         activeMode === 'standout_arguments' ||
         activeMode === 'toughest_paper_author');
-    const effectiveModel = enableSearch ? 'gemini-4-hydrogen' : model;
 
     try {
       const res = await sendChatMessage({
         message: clean,
         mode: activeMode,
-        model: effectiveModel,
+        model: modelChoice.kind === 'specific' ? modelChoice.modelId : undefined,
+        provider: modelChoice.kind === 'specific' ? modelChoice.provider : 'auto',
+        preset: modelChoice.kind === 'preset' ? modelChoice.preset : undefined,
+        helpStyle: role === 'student' ? helpStyle : undefined,
         role,
         context: overrideContext ? `${workspaceContext || ''}\n${overrideContext}`.trim() : workspaceContext,
         useSearch: enableSearch,
@@ -197,6 +212,8 @@ export function AIChatbot({
         role: 'assistant',
         mode,
         content: res.reply,
+        modelLabel: res.displayName || res.model,
+        fallbackNotice: res.fallbackNotice,
         draftedQuestions: res.draftedQuestions || extractDraftsFromText(res.reply),
         sources: Array.isArray(res.sources) ? res.sources : [],
       };
@@ -286,17 +303,53 @@ export function AIChatbot({
               </button>
             ))}
           </div>
-          <div className="chatbot-model-bar">
-            <label htmlFor="chatbot-model-select">Model</label>
-            <select
+          {role === 'student' ? (
+            <div className="chatbot-calm-controls">
+              <div className="chatbot-model-bar">
+                <label htmlFor="chatbot-help-style">Help style</label>
+                <select
+                  id="chatbot-help-style"
+                  value={helpStyle}
+                  onChange={(e) => setHelpStyle(e.target.value as StudentHelpStyle)}
+                >
+                  {STUDENT_HELP_STYLES.map((style) => (
+                    <option key={style.id} value={style.id}>
+                      {style.label} — {style.hint}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="chatbot-subtle-link"
+                  onClick={() => setShowStudentModelPicker((prev) => !prev)}
+                >
+                  {showStudentModelPicker ? 'Hide model' : 'Choose model'}
+                </button>
+              </div>
+              {showStudentModelPicker && (
+                <SessionModelPicker
+                  id="chatbot-model-select"
+                  label="Model"
+                  scopeHint="This chat"
+                  taskId="chat"
+                  role="student"
+                  value={modelChoice}
+                  onChange={setModelChoice}
+                  compact
+                />
+              )}
+            </div>
+          ) : (
+            <SessionModelPicker
               id="chatbot-model-select"
-              value={model}
-              onChange={(e) => setModel(e.target.value as 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite')}
-            >
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen · Advanced reasoning &amp; Search</option>
-              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite · Fast tips</option>
-            </select>
-          </div>
+              label="Model"
+              scopeHint="This session"
+              taskId="chat"
+              role="teacher"
+              value={modelChoice}
+              onChange={setModelChoice}
+            />
+          )}
           <label className="chatbot-search-toggle">
             <input
               type="checkbox"
@@ -337,7 +390,15 @@ export function AIChatbot({
           ) : (
             messages.map((msg, idx) => (
               <article key={msg.id || idx} className={`chatbot-msg ${msg.role}`}>
-                <div className="chatbot-msg-meta">{msg.role === 'user' ? 'You' : 'Papertrail AI'}</div>
+                <div className="chatbot-msg-meta">
+                  <span>{msg.role === 'user' ? 'You' : 'Papertrail AI'}</span>
+                  {msg.role === 'assistant' && msg.modelLabel && role === 'teacher' && (
+                    <small className="chatbot-msg-model">{msg.modelLabel}</small>
+                  )}
+                </div>
+                {msg.role === 'assistant' && msg.fallbackNotice && (
+                  <div className="chatbot-fallback-note">{msg.fallbackNotice}</div>
+                )}
                 <div className="chatbot-msg-body">{stripJsonBlock(msg.content)}</div>
                 {msg.role === 'assistant' && msg.sources && msg.sources.length > 0 && (
                   <div className="web-sources-list">
@@ -367,13 +428,54 @@ export function AIChatbot({
                     )}
                   </div>
                 )}
+                {msg.role === 'assistant' && idx === messages.length - 1 && !busy && (
+                  <div className="chatbot-followup-chips" aria-label="Quick follow-up actions">
+                    <button
+                      type="button"
+                      onClick={() => send('Explain that again more simply with one concrete example.')}
+                    >
+                      Explain simply
+                    </button>
+                    {role === 'teacher' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            send('Turn this into a structured exam question with marks and answer key.')
+                          }
+                        >
+                          Make exam question
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => send('Add a concise marking rubric breakdown for this.')}
+                        >
+                          Add mark scheme
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => send('Give me one short practice question on this with a hint.')}
+                      >
+                        Practice question
+                      </button>
+                    )}
+                  </div>
+                )}
               </article>
             ))
           )}
           {busy && (
-            <div className="chatbot-msg assistant">
+            <div className="chatbot-msg assistant pt-animate-in">
               <div className="chatbot-msg-meta">Papertrail AI</div>
-              <div className="chatbot-msg-body">Researching &amp; thinking…</div>
+              <div className="chatbot-msg-body">
+                <span className="pt-typing-dots" aria-label="Thinking">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </div>
             </div>
           )}
         </div>

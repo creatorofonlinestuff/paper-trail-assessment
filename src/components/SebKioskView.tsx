@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { parseMixedAccessCode } from '../lib/paperUtils';
 import { buildSebQuitHref, clearSebSessionFlag, sha256HexBrowser } from '../lib/sebUtils';
+import { useSebViewport } from '../hooks/useSebViewport';
 import { Button, Field, Notice } from './UI';
 
 export interface SebQuitDialogProps {
@@ -235,6 +236,7 @@ export function SebCodeGate({
   onLaunchWithCodes: (payload: { studentCode: string; testCode: string; displayName?: string }) => Promise<void>;
   onRequestQuit: () => void;
 }) {
+  const sebViewport = useSebViewport();
   const [studentCode, setStudentCode] = useState('');
   const [testCode, setTestCode] = useState(initialTestCode.toUpperCase());
   const [combinedCode, setCombinedCode] = useState('');
@@ -289,8 +291,19 @@ export function SebCodeGate({
     <div className="seb-kiosk-screen">
       <SebKioskBar assessmentCode={testCode || initialTestCode} onRequestQuit={onRequestQuit} />
 
-      <main className="seb-gate-main">
-        <section className="seb-gate-card" aria-label="Safe Exam Browser test check-in">
+      <main
+        className="seb-gate-main seb-terminal-grid-wrap"
+        data-seb-tier={sebViewport.tier}
+        style={
+          {
+            '--seb-pad-x': `${sebViewport.paddingX}px`,
+            '--seb-pad-y': `${sebViewport.paddingY}px`,
+            '--seb-min-w': `${sebViewport.containerMinWidth}px`,
+            '--seb-max-w': `${sebViewport.containerMaxWidth}px`,
+          } as React.CSSProperties
+        }
+      >
+        <section className="seb-gate-card pt-animate-in" aria-label="Safe Exam Browser test check-in">
           <div className="seb-gate-head">
             <div className="seb-gate-emblem" aria-hidden="true">
               <ShieldCheck size={22} />

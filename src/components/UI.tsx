@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SyncStatusIndicator } from './SyncStatusIndicator';
 import {
   BookOpen,
   CheckCircle2,
@@ -13,17 +14,21 @@ import {
   FileText,
   GraduationCap,
   HardDrive,
+  Keyboard,
   Lock,
   LogOut,
   MessageSquare,
   Mic,
   MoreHorizontal,
+  Palette,
   Printer,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { applyCustomPaletteToDom } from '../lib/customPaletteEngine';
 import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
 import {
@@ -61,9 +66,30 @@ export function Notice({
   onClose?: () => void;
 }) {
   if (!children) return null;
+  const isSuccess = tone === 'success';
   return (
-    <div className={'notice ' + tone} role={tone === 'error' ? 'alert' : 'status'}>
-      <span>{children}</span>
+    <div
+      className={'notice ' + tone + (isSuccess ? ' pt-notice-enter' : '')}
+      role={tone === 'error' ? 'alert' : 'status'}
+    >
+      <span className="notice-content">
+        {isSuccess && (
+          <span className="pt-success-check-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+              <circle cx="10" cy="10" r="8.5" stroke="currentColor" strokeWidth="1.75" />
+              <path
+                className="pt-check-path"
+                d="M6.2 10.4l2.5 2.5 5.1-5.4"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
+        )}
+        <span>{children}</span>
+      </span>
       {onClose && (
         <button type="button" className="icon-button" onClick={onClose} aria-label="Dismiss">
           <X size={16} />
@@ -804,6 +830,22 @@ export function Shell({
 }) {
   const teacherAvatar = useTeacherAvatar(undefined, profile.display_name);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [paletteStudioOpen, setPaletteStudioOpen] = useState(false);
+  const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const openStudio = () => setPaletteStudioOpen(true);
+    window.addEventListener('papertrail:open-palette-studio', openStudio);
+    return () => window.removeEventListener('papertrail:open-palette-studio', openStudio);
+  }, []);
+
+  const LazyPaletteStudio = React.useMemo(
+    () =>
+      React.lazy(() =>
+        import('./CustomPaletteStudio').then((m) => ({ default: m.CustomPaletteStudio })),
+      ),
+    [],
+  );
 
   const primaryMobileKeys = new Set(['home', 'enter', 'attempts', 'study']);
   const primaryMobileLinks =
@@ -820,8 +862,8 @@ export function Shell({
     <div className={'app-shell ' + (role === 'student' ? 'has-mobile-bottom-nav' : '')}>
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-icon">
-            <PapertrailLogo size={20} />
+          <div className="brand-icon" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
+            <PapertrailLogo size={30} variant="emblem" />
           </div>
           <span>papertrail</span>
         </div>
@@ -894,20 +936,36 @@ export function Shell({
           </div>
           <div className="topbar-center">
             {onChangePalette && (
-              <label className="topbar-palette-picker">
-                <span className="sr-only">Theme palette</span>
-                <select
-                  aria-label="Theme palette"
-                  value={palette || 'espresso-gold'}
-                  onChange={(e) => onChangePalette(e.target.value)}
+              <div className="topbar-palette-group">
+                <label className="topbar-palette-picker">
+                  <span className="sr-only">Theme palette</span>
+                  <select
+                    aria-label="Theme palette"
+                    value={palette || 'espresso-gold'}
+                    onChange={(e) => {
+                      applyCustomPaletteToDom(null);
+                      setActiveCustomPaletteId(null);
+                      onChangePalette(e.target.value);
+                    }}
+                  >
+                    {USER_PALETTES.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="topbar-palette-studio-btn"
+                  onClick={() => setPaletteStudioOpen(true)}
+                  title="Open AI Palette Studio — custom hex builder & taste-based recommendations"
                 >
-                  {USER_PALETTES.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <Palette size={14} />
+                  <span>AI Palette</span>
+                  <Sparkles size={12} />
+                </button>
+              </div>
             )}
           </div>
           <div className="topbar-right">
@@ -923,10 +981,18 @@ export function Shell({
                 {role === 'teacher' ? 'Teaching Desk' : 'Study Coach'}
               </Button>
             )}
-            <span className={'sync-label ' + (demoMode ? 'demo-sync' : '')}>
-              {demoMode ? <HardDrive size={13} /> : <Cloud size={13} />}
-              {demoMode ? 'Local demo' : 'Cloud sync'}
-            </span>
+            <button
+              type="button"
+              className="topbar-shortcut-btn"
+              onClick={() => window.dispatchEvent(new CustomEvent('papertrail:open-shortcuts'))}
+              title="Keyboard shortcuts (?)"
+              aria-label="Open keyboard shortcuts"
+              data-testid="topbar-shortcuts-btn"
+            >
+              <Keyboard size={14} aria-hidden="true" />
+              <kbd>?</kbd>
+            </button>
+            <SyncStatusIndicator demoMode={demoMode} />
             {role === 'teacher' ? (
               <TeacherAvatarGlyph avatar={teacherAvatar} size={30} />
             ) : (
@@ -1036,6 +1102,53 @@ export function Shell({
             )}
           </nav>
         </>
+      )}
+      {paletteStudioOpen && (
+        <div
+          className="pt-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI Color Palette Studio"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPaletteStudioOpen(false);
+          }}
+        >
+          <div className="pt-modal-sheet pt-palette-drawer">
+            <div className="pt-modal-header">
+              <div>
+                <div className="eyebrow">PERSONALIZED VIBE &amp; CONTRAST</div>
+                <h2>AI Color Palette Studio</h2>
+                <p className="muted-copy">
+                  Drop a hex code, pick a mood, or ask AI for WCAG AA verified palettes trained only on your palette picks.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close palette studio"
+                onClick={() => setPaletteStudioOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="pt-modal-body">
+              <React.Suspense fallback={<p className="muted-copy">Loading Palette Studio…</p>}>
+                <LazyPaletteStudio
+                  userId={profile.display_name || 'workspace'}
+                  activeCustomId={activeCustomPaletteId}
+                  onSelectCustomPalette={(pal) => {
+                    applyCustomPaletteToDom(pal);
+                    setActiveCustomPaletteId(pal.id);
+                  }}
+                  onClearCustomPalette={() => {
+                    applyCustomPaletteToDom(null);
+                    setActiveCustomPaletteId(null);
+                  }}
+                />
+              </React.Suspense>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

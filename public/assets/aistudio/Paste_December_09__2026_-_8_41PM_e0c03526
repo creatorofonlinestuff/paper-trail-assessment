@@ -1,0 +1,794 @@
+# Building Papertrail's Adaptive Engine: A Working Specification
+
+**Short answer.** Google AI Studio keeps struggling with the adaptive layer because the request is usually framed as "make the app smart," and a language model can't deliver that. A language model is good at producing text. Adaptiveness comes from a small stateful system that updates beliefs after every answer and picks the next task with a defined rule.
+
+The research and the open literature agree on a hybrid design. Use classic, inspectable algorithms (rating systems, knowledge tracing, scheduling, bandits) for decisions. Use the LLM for language: question drafts, feedback, hints and explanations, always checked or constrained. A hybrid pipeline that combined LLM output with symbolic validators produced higher teacher-rated hint utility and fewer high-confidence errors than an LLM-only approach in one STEM tutoring study. A review of LLM tutoring work notes that LLMs used directly as learner-performance predictors trail specialised knowledge-tracing models. An IEEE case study on K–12 tutoring makes the same point under its title: why LLMs alone fall short for responsible learner modelling. [nec](https://www.nec.edu/wp-content/uploads/2026/12/2.-Personalizing-STEM-Learning-at-Scale.pdf)
+
+This document gives you the full design so you can hand AI Studio precise, testable pieces instead of a vague wish. It covers the diagnosis, the architecture, each algorithm with formulas, data structures, pseudocode, parameters, tests and prompts. It also ties the adaptiveness back to the product principles from the earlier turns: no emotional self-report, no labelling, honest grades, rigor with learning, and "not overly advanced but authentic."
+
+A note on evidence: the algorithm literature below is strong and mostly peer-reviewed. Several implementation specifics (parameter values, thresholds) are starting points to tune, not proven constants. I mark those clearly. Some sources I cite are preprints or vendor blogs, and I say so where it matters.
+
+***
+
+## 1. Why AI Studio keeps failing at adaptiveness
+
+### 1.1 The five usual failure modes
+
+When people ask a code-generating model to "build an adaptive learning platform," these are the typical outcomes.
+
+**1. The "adaptive" part is a prompt.** The app sends the student's history to Gemini and asks, "What should the student do next?" The result is fluent but unstable. It changes between runs, can't be tested, ignores constraints, can't be audited and has no memory beyond what you paste in. It feels smart for one demo and fails in week two.
+
+**2. There is no learner state.** Without a persistent model of what each student knows per skill, "adaptation" resets every session. Adaptive systems are defined by a state that updates after each response. Without it, you have a quiz generator.
+
+**3. There is no item model.** If questions don't have difficulty estimates, skill tags and exposure counts, the system can't pick "slightly harder than their current level." The adaptive loop needs ratings on both sides: learners and items. Math Garden's approach, for example, keeps a rating for both items and children, and updates both on the fly. [ieeexplore.ieee](https://ieeexplore.ieee.org/document/11554315)
+
+**4. Difficulty is mistaken for adaptiveness.** Many apps just make questions harder after a correct answer and easier after a wrong one. That is a staircase, not a model. It oscillates, over-reacts to one slip or lucky guess, and can't tell a careless error from a misconception.
+
+**5. Everything is generated at runtime with no validation.** If the LLM writes the question, the answer key and the explanation at runtime, errors enter the loop. An item with a wrong key corrupts the difficulty estimate and punishes the student unfairly. That is a serious trust problem in a product whose pitch is honesty.
+
+### 1.2 The core design stance
+
+Separate the system into three layers with different technologies and different rules:
+
+| Layer | Job | Technology | Is it allowed to be creative? |
+|---|---|---|---|
+| **Decision layer** | Estimate what the student knows; decide what to give next and when | Deterministic algorithms with explicit parameters | No. Must be testable and repeatable |
+| **Content layer** | Create and store questions, hints, explanations | LLM generation plus validators, human approval for the bank | Yes, inside constraints |
+| **Experience layer** | Present, frame and explain | UI plus LLM-written copy within templates | Some, within tone and policy rules |
+
+The adaptive engine is the decision layer. If you tell AI Studio to write it as a plain, pure module with typed inputs and outputs, and add unit tests, you'll get something that behaves the same way every time. Gemini then fills in content where creativity helps.
+
+Evidence supports the hybrid. One system keeps a persistent learner-state memory that updates per-topic mastery with a soft-evidence variant of Bayesian Knowledge Tracing, using the LLM as a continuous observation function. It then generates questions targeting the weakest topic and recurring misconceptions. Another low-stakes adaptive design combined an expert-validated knowledge-component map, operational knowledge tracing, teacher-authored recommendations, a constrained LLM tutor and explainable analytics. A third paper describes a hybrid BKT plus transformer-embedding student model, a constrained sequencing engine with a contextual bandit, and a feedback pipeline fusing LLM output with symbolic validators. These are research systems and some are preprints or conference demos, but the pattern is consistent: structured model first, LLM inside guardrails. [nec](https://www.nec.edu/wp-content/uploads/2026/12/2.-Personalizing-STEM-Learning-at-Scale.pdf)
+
+### 1.3 What "smart adaptiveness" should mean for Papertrail
+
+Taking your earlier requirements, Papertrail's adaptiveness has to do eight things.
+
+1. **Know what each student can do, per skill, with an honest uncertainty.**
+2. **Choose the next task so it is challenging but achievable.** A common target in adaptive practice is a success probability around 0.75, which Math Garden uses to make tasks challenging yet not too difficult. [link.springer](https://link.springer.com/content/pdf/10.1007/s44217-026-02172-8.pdf)
+3. **Remember and revisit.** Skills fade, so reviews must be scheduled.
+4. **Respond to friction without asking about feelings.** Use behaviour, such as guessing fast, repeated hints and abandonment.
+5. **Keep rigor.** Mastery has a fixed bar. Adaptation changes the path, not the standard.
+6. **Serve different students differently.** The strong bored student, the discouraged student and the pressured student each get different pacing and framing without a visible label.
+7. **Keep teachers in control.** Every automated decision is explainable and overridable.
+8. **Stay simple enough to feel authentic.** A student should feel "this gives me the right next thing," not "this is a machine studying me."
+
+***
+
+## 2. Architecture: the adaptive engine in one picture
+
+### 2.1 Components
+
+Think of the system as a loop.
+
+```
+Student action → Event log → Evidence interpreter → Learner state update
+      ↑                                                      ↓
+ Experience layer ← Session planner ← Task selector ← Policy (stance + constraints)
+      ↑                                      ↑
+ Content bank (validated items, hints)   Teacher settings & overrides
+```
+
+**Components:**
+
+1. **Skill graph.** A list of skills (knowledge components) with prerequisite links and a mapping from items and rubric criteria to skills. This is the backbone. An expert-validated knowledge-component map is explicitly part of the successful adaptive design described in. [aclanthology](https://aclanthology.org/2026.emnlp-demos.6.pdf)
+2. **Item bank.** Each item has skill tags, a tier (Core, Solid, Stretch), a difficulty rating, a response-time baseline, exposure stats, misconception tags for distractors and a review status.
+3. **Learner state.** Per student per skill: ability rating with uncertainty, mastery probability, memory stability and last-practised time, plus a few behavioural aggregates.
+4. **Evidence interpreter.** Converts raw actions (answer, time, hints, edits) into a clean observation: correctness (possibly partial), speed relative to baseline, hint use and guess likelihood.
+5. **Update modules.** Rating update, mastery update, forgetting model.
+6. **Policy.** Chooses a target success probability and constraints based on the student's recent pattern and teacher settings.
+7. **Task selector and session planner.** Picks items using the state and policy, mixing new learning, spaced review and optional stretch.
+8. **Framing selector.** Chooses among pre-approved presentation variants, optionally through a bandit.
+9. **LLM services.** Item drafting, feedback drafting, hint generation, misconception tagging and plain-language explanations, all behind validators.
+10. **Teacher layer.** Overrides, review queue, "why did the system do this?" explanations, and calibration signals.
+11. **Audit log.** Every decision records inputs, state before and after, and the rule that fired.
+
+### 2.2 What is deterministic and what is generative
+
+| Function | Deterministic algorithm | LLM involvement |
+|---|---|---|
+| Update ability after an answer | Yes | None |
+| Update mastery probability | Yes | Optional: LLM supplies a *soft observation* for open responses, with limits |
+| Pick next item | Yes | None |
+| Schedule review | Yes | None |
+| Detect friction | Yes (rules over events) | None |
+| Write a question | No | Yes, then validate |
+| Verify an answer key | Symbolic or second-model check | Supporting |
+| Write feedback on student work | No | Yes, grounded in rubric and quoted text, then checked |
+| Explain a concept simply | No | Yes, within reading-level limits |
+| Score a rubric criterion | Hybrid | LLM drafts, teacher confirms |
+| Decide the final grade | Teacher | Never LLM alone |
+
+This split is the answer to "AI Studio is struggling." The model is asked to do only what it's good at.
+
+### 2.3 Where each earlier product principle lives in the engine
+
+| Product principle (earlier turns) | Where it shows up |
+|---|---|
+| No anxiety ratings; offer actions instead | Friction index from behaviour; help offers as actions |
+| Grades honest but not the headline | Grade is computed from criteria; framing selector controls reveal order |
+| Revision is first-class | Attempt history feeds the state; revised criterion success counts as evidence |
+| Practice is safe | Practice events update state but not the gradebook |
+| Strong student boredom | Pre-check skip-ahead; policy raises challenge; stretch tier |
+| Weak student safety | Policy raises success probability target; smaller steps; scaffolds |
+| Pressured performer | "Met the standard" stop rule; no streaks; workload awareness |
+| No labels | Student state is per-skill and per-session; no "type" field is ever stored |
+
+***
+
+## 3. The algorithms, one by one
+
+### 3.1 Skill graph and item bank
+
+**Skill graph.** Each skill is a node: `id`, `name`, `description`, `prerequisites[]`, `gradeBand`. Keep it small at first, perhaps 20–60 skills for a single subject and year. A large graph is not better; an accurate small one is. Without correct skill tags, even the best estimator produces nonsense, which is why DKT is sometimes pitched for platforms with weak skill tagging while IDEAL data requirements are high (tens of thousands of sequences). [dl.acm](https://dl.acm.org/doi/10.1016/j.compedu.2011.02.003)
+
+**Item.** 
+```
+Item {
+  id, stem, answerSpec,           // answer spec includes how to check it
+  skills: [skillId],              // primarily one, rarely two
+  tier: "core" | "solid" | "stretch",
+  difficulty: number,             // logit scale, starts from teacher/LLM estimate
+  difficultyUncertainty: number,
+  timeBaselineSec: number,
+  distractors: [{text, misconceptionId}],
+  hints: [hintLevel1, hintLevel2, worked],
+  status: "draft" | "approved" | "retired",
+  exposures: number
+}
+```
+
+**Cold start for items.** New items don't have data. Start with an estimated difficulty from the teacher, from the LLM's draft rating, or from a tier default, and give it high uncertainty so it moves quickly. This follows the Elo-style approach where item difficulty is learned on the fly. Dynamic update rates are discussed in research, with an adaptive K value implemented in Math Garden that uses both accuracy and response time. [link.springer](https://link.springer.com/content/pdf/10.1007/s44217-026-02172-8.pdf)
+
+### 3.2 Ability estimation: Elo-style rating per skill
+
+**Why Elo (or a close relative).** It is simple, incremental, needs no batch retraining, and works with sparse data. Math Garden's published model updates both person ability and item difficulty after every answered item, allowing on-the-fly item calibration. It is based on the Elo rating system developed for chess. A decade-long review of the system describes it as continuously estimating item difficulty and student ability. It is also a good fit for a classroom product that starts with little data. [ieeexplore.ieee](https://ieeexplore.ieee.org/document/11554315)
+
+**The model.** For student ability θ and item difficulty δ (both on a logit scale), the expected probability of a correct answer is
+\[ p = \frac{1}{1 + e^{-(\theta - \delta)}} \]
+After the answer, with observed score S (1 for correct, 0 for incorrect, or in between for partial credit), the update is
+\[ \theta \leftarrow \theta + K_\theta (S - p), \qquad \delta \leftarrow \delta - K_\delta (S - p) \]
+This matches the structure of the update described in the multidimensional Urnings paper, where ability θ and difficulty δ are updated after each response. [dspace.library.uu](https://dspace.library.uu.nl/server/api/core/bitstreams/834c4c0e-4c59-4a40-a59c-84a816302170/content)
+
+**Known issues and fixes.**
+
+- *Uncertainty.* Plain Elo has no notion of how sure it is. The Urnings system allows the uncertainty of ratings to be evaluated and accounts for adaptive item selection, which can distort the ratings if not corrected for. For a simpler build, add a per-rating **uncertainty term** and make K depend on it: large when new, shrinking as evidence accumulates. A dynamic-K approach is studied in. [pure.uva](https://pure.uva.nl/ws/files/2261536/139032_05.pdf)
+- *Adaptive selection bias.* Because the system chooses items near the student's level, the data are not random. Keep an eye on this; use item-calibration with a floor on K for items so they don't freeze.
+- *Speed.* Math Garden uses an explicit scoring rule that combines accuracy and response time. For Papertrail, use speed only as a mild signal and never as a penalty that punishes careful thinkers. A sensible stance: speed can add small positive evidence for fluency on drill-style skills, and is ignored for reasoning tasks. [link.springer](https://link.springer.com/content/pdf/10.1007/s44217-026-02172-8.pdf)
+
+**Practical parameters (starting values, to tune by simulation):**
+
+| Parameter | Start | Notes |
+|---|---|---|
+| θ initial | 0 (or from pre-check) | Logit scale |
+| θ uncertainty initial | 1.5 | Shrinks with evidence |
+| K for student | 0.4 → 0.1 | Declines with number of responses on this skill |
+| K for item | 0.3 → 0.05 | Declines with exposures; floor to keep adapting |
+| Partial credit | S ∈ [0,1] | From rubric-weighted criteria |
+| Hint penalty | S × (1 − 0.25·hintLevel) | Capped; hints are not punishment, just less evidence of independent skill |
+
+**Why a different rating per skill.** The earlier design says the dashboard is built on skills. A single global ability number would blur strengths. Keep ratings per skill and let them share an optional prior from a global "overall" rating for faster starts. A multidimensional approach exists in the literature, but a per-skill table is easier to build, explain and test. [dspace.library.uu](https://dspace.library.uu.nl/server/api/core/bitstreams/834c4c0e-4c59-4a40-a59c-84a816302170/content)
+
+### 3.3 Target difficulty: how hard should the next task be?
+
+The classic aim is to give items where the expected probability of success is moderate-high. Math Garden samples items with a mean success probability of 0.75. Treat 0.75 as the default, then let policy shift it. [link.springer](https://link.springer.com/content/pdf/10.1007/s44217-026-02172-8.pdf)
+
+Given the target p*, the ideal item difficulty is
+\[ \delta^* = \theta - \ln\!\left(\frac{p^*}{1-p^*}\right) \]
+For p* = 0.75, δ* = θ − 1.10. So the item is about 1.1 logits below the student's rating, which sounds easy but yields a 75% chance of success, which in practice feels like productive struggle. For p* = 0.65, δ* = θ − 0.62. For p* = 0.85, δ* = θ − 1.73.
+
+**Policy: adjust p* by recent pattern, not labels.**
+
+| Pattern in the last few attempts | Policy shift | Rationale |
+|---|---|---|
+| Multiple fast, correct answers on core items | p* down toward 0.65 and offer stretch | Student is under-challenged; boredom risk  |
+| A run of misses with hint use | p* up toward 0.85; shorter steps; scaffold | Protect competence; avoid shame spiral  |
+| Very fast, wrong answers (rapid guessing) | Do not update ability strongly; offer a different format or check-in action | Guessing carries little information |
+| Long pauses then abandonment | Offer a smaller task or a different explanation | Friction response |
+| Steady 70–80% success | Hold p* at 0.75 | Goal zone |
+
+**Important constraint.** The student never sees "your target was changed." The change is invisible, but the teacher can see it in the "why" explanation. Also keep adaptive shifts small and slow-moving, with limits, so the system doesn't whiplash.
+
+### 3.4 Mastery: Bayesian Knowledge Tracing for "do they know it?"
+
+Ability ratings tell you how hard an item a student can handle. Mastery tells you if they *have the skill*, a binary-ish concept used to gate progress and display levels. Bayesian Knowledge Tracing models mastery as a hidden state updated after each response. It is interpretable, usable with expert-set priors in a cold start, and has low-to-moderate operational burden. That makes it a good fit for Papertrail, whereas deep knowledge tracing needs far more data, is hard to interpret and has a high operational burden. [dl.acm](https://dl.acm.org/doi/10.1016/j.compedu.2011.02.003)
+
+**BKT parameters per skill:**
+- P(L0): prior probability the student already knows the skill.
+- P(T): probability of learning the skill after an opportunity.
+- P(G): probability of a correct answer when not knowing (guess).
+- P(S): probability of an incorrect answer when knowing (slip).
+
+**Update.** After observing a response:
+
+If correct:
+\[ P(L \mid \text{correct}) = \frac{P(L)(1-P(S))}{P(L)(1-P(S)) + (1-P(L))P(G)} \]
+If incorrect:
+\[ P(L \mid \text{incorrect}) = \frac{P(L)P(S)}{P(L)P(S) + (1-P(L))(1-P(G))} \]
+Then apply learning:
+\[ P(L_{t+1}) = P(L \mid \text{obs}) + (1 - P(L \mid \text{obs}))\,P(T) \]
+
+**Starting parameters (tune by skill type):** P(L0)=0.2 (or from pre-check), P(T)=0.15, P(G)=0.2 (lower for open response, higher for multiple choice, about 1/options), P(S)=0.1. These are conventional starting points, not measured values for your students.
+
+**Soft evidence for open responses.** For essays and open responses, you don't have a clean correct or incorrect. The CoLearn system uses a soft-evidence variant of BKT where an LLM acts as a continuous observation function. You can do the same: the LLM (or the rubric scoring) outputs a score in  for the criterion with a confidence, and you scale the update by confidence. Low confidence means a smaller update. Teacher-confirmed scores get full weight. This is the right place for the LLM in the decision layer, and it is bounded and logged.[0][1][5]
+
+**Combine rating and mastery.** Use the rating θ for *selecting* difficulty and BKT mastery P(L) for *deciding status*. Both feed from the same observations. A skill might have θ rising while P(L) is still 0.6, meaning the student is handling harder items but hasn't shown consistent mastery yet.
+
+**Mastery levels shown to students.** Map internal states to the names from the earlier dashboard design:
+
+| Student-facing level | Internal rule (starting point) |
+|---|---|
+| Getting started | P(L) < 0.4 |
+| Building | 0.4 ≤ P(L) < 0.8 |
+| Confident | P(L) ≥ 0.8, at least 3 recent successes, and one success after a gap of at least a day |
+| Can teach it | Confident, plus success on a transfer or explain-it task |
+
+The **gap success** requirement is key for rigor. It prevents "mastery" from being a same-session illusion, which is a common failure in adaptive tools.
+
+### 3.5 Remembering: a forgetting and review scheduler
+
+Without review, adaptive systems create temporary performance. Add a scheduler.
+
+**The simple version.** For each skill, store a *stability* S (how long memory lasts, in days) and *last practised* time. Retrievability at time t:
+\[ R(t) = e^{-t/S} \]
+When R falls below a threshold (say 0.8 for important skills), the skill is "due." After a successful review, increase S by a factor (for example ×2 to ×2.5, more if recall was hard-won, less if easy); after failure, reduce S sharply (for example ×0.4) and reschedule soon.
+
+This is a deliberate simplification. More refined schedulers exist. One comparison site claims FSRS predicts more accurately when you'll forget a card, so it can schedule fewer reviews for the same retention, while SM-2 sets intervals with a rule of thumb. That source is a vendor-style page, so treat the claim cautiously, but the general idea that a model-based scheduler beats fixed rules is reasonable. For a classroom product that "isn't overly advanced," start with the simple exponential model, record the data, and move to a more refined scheduler only if reviews show a measurable benefit. [psycnet.apa](https://psycnet.apa.org/doi/10.3389/fpsyg.2019.00620)
+
+**Review items are not all equal.** Spaced review must use items the student hasn't seen recently, ideally varied surface forms. Otherwise you measure memory of the answer, not the skill. That is another reason the item bank needs depth.
+
+**Interleaving.** Mix skills in a session instead of blocking one skill. Keep it gentle for fragile students: begin with the current skill and interleave one review item, not five.
+
+### 3.6 Selection: choosing the next item
+
+**Candidate generation.**
+1. Determine the *focus skills*: skills the teacher has assigned for this period, plus skills due for review.
+2. Filter by prerequisites: if a prerequisite has low mastery, the next item may target the prerequisite instead. Keep an eye on this rule; don't send a student backward too aggressively. Cap prerequisite detours at one per session.
+3. Filter items: approved, not seen recently, matching tier allowed by policy.
+
+**Scoring.** For each candidate item i for skill k, compute a utility:
+\[ U_i = w_1 \cdot \text{fit}_i + w_2 \cdot \text{need}_k + w_3 \cdot \text{info}_i + w_4 \cdot \text{variety}_i - w_5 \cdot \text{exposure}_i \]
+
+- **fit**: how close the item's difficulty is to δ*. A simple form is exp(−(δ_i − δ*)² / 2σ²).
+- **need**: higher for skills with low mastery, due for review, or assigned by the teacher.
+- **info**: higher for items where the predicted success probability is near 0.5 and uncertainty is large, which helps calibrate new items and uncertain students. Use sparingly with fragile students.
+- **variety**: penalty for repeating the same skill or format too many times in a row.
+- **exposure**: penalty for over-used items, so items don't leak or get memorised.
+
+Then choose the highest utility item, or sample from the top few with a softmax to avoid determinism that can be gamed. Keep weights in a config file. A starting set: w1=1.0, w2=0.8, w3=0.2, w4=0.3, w5=0.3. These are assumptions, so tune with simulation.
+
+**Hard rules that override utility.** These are the guardrails:
+
+- Never give an item above the teacher's allowed tier cap.
+- Never give more than two consecutive misses without changing something: reduce difficulty, offer a hint, switch format, or suggest stopping.
+- Never present a stretch item as required.
+- Do not present items from a skill the student has not met prerequisites for, unless the teacher assigned it.
+- Respect quiet hours and workload settings.
+
+### 3.7 The session planner: shaping a 10-minute experience
+
+An adaptive algorithm that picks items one at a time can still create a bad session. Add a planner that shapes the arc.
+
+**Default session shape (about 8–12 minutes):**
+
+1. **Warm-up (1 item).** An item with p ≈ 0.9 on a recently learned skill. A quick, honest success.
+2. **Core block (3–5 items).** Items at the policy's target p*, on the focus skill.
+3. **Review item (1).** A spaced review of an older skill that is due.
+4. **Optional stretch (1).** Offered, not required, if the student is doing well.
+5. **Wrap-up.** A brief, specific summary: "You got X right this session, and Y is next time."
+
+**Stopping rules:**
+- Stop when the focus skill reaches the mastery threshold for the session.
+- Stop when the student's behaviour suggests friction (two misses plus hint use, or a rapid-guessing run) and offer a clear, easy exit: "Good place to pause. Pick this up later?"
+- Stop at the time cap.
+- Always show a "done for now" option. The pressured student needs a legitimate stop.
+
+The end-of-session experience matters because people remember the end of experiences. The common claim is that the end of an experience colours its memory; I haven't retrieved a source for that in this round, so treat it as a design heuristic. It argues for ending with something the student can do, and a warm-up success at the start is a related, low-cost way to reduce threat.
+
+### 3.8 Friction signals: adapting without asking about feelings
+
+This is the part that responds to your earlier note that rating anxiety doesn't help and the product needs subtlety. We never ask how the student feels. We observe behaviour and offer actions.
+
+**Behavioural signals (all computed from events):**
+
+| Signal | Definition | Interpretation (never shown as a label) |
+|---|---|---|
+| Rapid guessing | Response time below a fraction (say 20%) of the item baseline, with an incorrect answer | Low-effort or avoidance; little information in the answer |
+| Hint dependence | Hint requested on most recent items | Task too hard or the student prefers support |
+| Repeated rephrase | Asking the chatbot for simpler or alternate explanations several times | Explanation isn't landing |
+| Long idle | Inactivity beyond a threshold within a task | Stuck or distracted |
+| Abandonment | Leaving a task unfinished | Task too large or too aversive |
+| Rewrite loops | Many edits of the same answer without submitting | Perfectionism or uncertainty |
+| Skipping stretch | Repeatedly ignoring optional challenge | Under-challenged, or not interested |
+| Fast, correct streaks | High accuracy at low time | Under-challenged |
+
+**Friction index.** A rolling, per-session score combining these signals with small weights. Treat it as a number the policy uses, not a state stored in the student's profile. A reasonable version decays quickly and resets each session, which limits the risk of building a lasting profile of the student.
+
+**Responses are actions offered, not interventions imposed:**
+
+| Pattern | What the system does |
+|---|---|
+| Rapid guessing | Discount the evidence; offer "Want a worked example first?" |
+| Hint dependence + misses | Lower p*, break the task into steps, offer a simpler explanation |
+| Rewrite loops | Show a "This meets the standard. You can submit" prompt if criteria are met; offer draft mode |
+| Long idle | Offer "Want a smaller step?" |
+| Abandonment | Save progress, offer a shorter version next time, notify the teacher only as a soft "may benefit from a check-in" if it recurs |
+| Fast, correct streaks | Offer a stretch or skip-ahead |
+| Repeated rephrase | Switch explanation style (example-first, visual, step-by-step) |
+
+**Safeguards.** We don't infer or store mental-health conditions. The friction index is about *task fit*, not about the person. Students can see, in plain language, what signals are used, and can turn off adaptive offers. These safeguards reflect the earlier privacy position and the finding that students need to feel emotionally safe and connected .
+
+### 3.9 Bandits: choosing among presentation options
+
+Not everything has an obvious best answer. Which explanation style works best? Does feedback-first or grade-first lead to more revision? A **multi-armed bandit** balances trying options with using the best-known one. Thompson sampling selects an option at random according to the probability that it is optimal. An empirical study on educational recommendation applies linear Thompson sampling to personalise exercise sequences and adapt to evolving learner profiles. The ASSISTments platform uses bandit algorithms to recommend the most effective support to each student requesting help. A study used Thompson sampling to run an adaptive experiment on homework email reminders, compared with a uniform random experiment. [azri](https://azri.app/fsrs-vs-sm2/)
+
+**Where to use it in Papertrail:**
+- Choosing among explanation styles for a given concept and student pattern.
+- Choosing hint wording or order.
+- Choosing nudge timing, such as when to offer a stretch task.
+
+**Where not to use it:**
+- Anything that changes grades, standards or access. Bandits optimise a reward, and the reward should never be gamed grade outcomes.
+- Anything high-stakes or involving sensitive topics.
+
+**Data sparsity warning.** Standard Thompson sampling often underperforms in real educational settings where there are many content variations and few students, producing sparse data. Practical consequences: keep the number of arms small (three or four), use contextual information sparingly, pool across students until you have enough data, and set a minimum exploration rate. Don't expect big gains in the first term. Start with it off, collect data, and switch it on for low-risk choices later. For a small pilot, a simple rules-based choice with logging is more honest. [arxiv](https://arxiv.org/html/2208.05092v1)
+
+**Reward definition.** Use a reward that matches your values: the next-attempt success on the same skill after a delay, or revision uptake, not time-on-platform. Engagement-based rewards would drift toward addictive design, which contradicts the earlier principles.
+
+### 3.10 Rubric-based grading and how it adapts
+
+Grading has a separate adaptive layer: learning from the teacher.
+
+**Calibration loop.**
+1. The LLM drafts a score and rationale per criterion, with evidence quotes from the student's work.
+2. A symbolic validator checks that quoted evidence actually appears in the submission, that scores are within the rubric's range, and that the output is valid JSON.
+3. The teacher accepts, edits or rejects.
+4. The system records agreement per criterion and per task type.
+5. If agreement is high for a criterion, the review queue prioritises other work. If agreement is low, flag the criterion's rubric language as ambiguous and route more items to the teacher.
+
+**Confidence routing.** Combine model confidence, rubric ambiguity and teacher-agreement history into a review priority. Never auto-finalise. This keeps with the position from earlier: AI prepares a draft; the teacher decides.
+
+**Consistency checks.** Sample submissions for re-grading by a second approved model and flag large disagreements, consistent with the earlier model-routing design. Note that the evidence on LLM grading reliability is mixed and context-dependent; I haven't retrieved a source on it in this round, so keep the human in the loop.
+
+### 3.11 Teacher-facing adaptiveness: Class Pulse logic
+
+The Class Pulse shows a small number of items. The logic is rules over the same state.
+
+| Pulse item | Rule (starting point) |
+|---|---|
+| "May benefit from a check-in" | Two or more sessions with friction index above threshold, or no activity for N days after feedback |
+| "Ready for more" | Mastery reached quickly on several skills, stretch repeatedly skipped |
+| "Common misconception" | The same distractor chosen by more than X% of the class on an item |
+| "Task may be too hard/easy" | Class success on a task far from the target range |
+| "Needs rubric attention" | Low teacher-AI agreement on a criterion |
+
+Each item includes **why**, in a sentence, and a suggested action. Nothing is a label. Teachers can dismiss items, and dismissals reduce that rule's weight for that teacher.
+
+### 3.12 Cold start and the first week
+
+A new student has no data. A new class has no item calibration. Plan for both.
+
+- **Student cold start.** Use a short **pre-check** of five to eight items per skill area, chosen adaptively (start mid-difficulty, move up or down). Set initial θ and P(L) from it, with high uncertainty so the first few responses move the estimate a lot. This pre-check doubles as the "show what you know" skip-ahead option for strong students.
+- **Item cold start.** Teacher or LLM difficulty estimates with high uncertainty. Run a "calibration mode" where new items are given to students for whom the answer is informative, but only as part of normal practice, never a visible test.
+- **Class cold start.** Ship with a small, high-quality, human-approved item bank for the pilot subject. Don't rely on LLM-generated items without review for anything that affects estimates.
+- **Honesty about uncertainty.** In the first weeks, the teacher view should say "still learning about this student" instead of showing confident numbers. Overconfident early estimates produce bad adaptations and bad trust.
+
+***
+
+## 4. Concrete specification you can hand to the builder
+
+### 4.1 Data model
+
+```ts
+type SkillId = string; type ItemId = string; type StudentId = string;
+
+interface Skill {
+  id: SkillId; name: string; prerequisites: SkillId[];
+  // BKT defaults for this skill
+  bkt: { pL0: number; pT: number; pG: number; pS: number };
+}
+
+interface SkillState {          // per student per skill
+  theta: number;                // ability rating (logits)
+  thetaSE: number;              // uncertainty
+  pL: number;                   // mastery probability
+  stabilityDays: number;        // memory stability
+  lastPracticedAt: number | null;
+  attempts: number;
+  recent: Array<{ correct: number; t: number; hint: number; itemId: ItemId }>; // last ~10
+  gapSuccessAt: number | null;  // last success after >= 1 day gap
+  transferSuccess: boolean;
+}
+
+interface Item {
+  id: ItemId; skills: SkillId[]; tier: "core"|"solid"|"stretch";
+  delta: number; deltaSE: number; exposures: number;
+  timeBaselineSec: number; status: "draft"|"approved"|"retired";
+  lastServedAt: number | null;
+}
+
+interface Event {               // append-only log
+  studentId: StudentId; itemId: ItemId; skillId: SkillId; ts: number;
+  score: number;                // 0..1
+  timeSec: number; hintLevel: number; // 0..3
+  attemptType: "practice"|"graded"|"revision"|"precheck";
+  confidence: number;           // 1 for auto-checked, <1 for soft evidence
+}
+
+interface Policy {              // computed per session, not stored as a student attribute
+  targetP: number; allowStretch: boolean; maxPrereqDetours: number;
+  sessionMinutes: number; stepSize: "normal"|"small";
+}
+```
+
+Store events as an append-only log and derive state from it. This makes the whole engine **replayable**: you can change parameters and recompute states, which matters when you're tuning. It also makes audits straightforward.
+
+### 4.2 Core functions
+
+Ask AI Studio to implement these as pure functions with no network calls and no UI imports.
+
+```ts
+// 1. Evidence interpretation
+function interpretEvent(e: Event, item: Item): { s: number; weight: number; isRapidGuess: boolean } {
+  const rapid = e.timeSec < 0.2 * item.timeBaselineSec && e.score < 0.5;
+  const hintFactor = 1 - 0.25 * Math.min(e.hintLevel, 3);   // cap
+  const s = e.score * (e.score >= 0.5 ? hintFactor : 1);    // hints reduce credit, never add penalty
+  const weight = (rapid ? 0.2 : 1) * e.confidence;
+  return { s, weight, isRapidGuess: rapid };
+}
+
+// 2. Rating update
+function expectedP(theta: number, delta: number) { return 1 / (1 + Math.exp(-(theta - delta))); }
+function kFor(se: number, attempts: number, floor: number, start: number) {
+  return Math.max(floor, start / (1 + attempts / 8));       // decays; tune
+}
+function updateRatings(st: SkillState, item: Item, s: number, w: number) {
+  const p = expectedP(st.theta, item.delta);
+  const kS = kFor(st.thetaSE, st.attempts, 0.08, 0.4) * w;
+  const kI = kFor(item.deltaSE, item.exposures, 0.04, 0.3) * w;
+  st.theta += kS * (s - p);
+  item.delta -= kI * (s - p);
+  st.attempts += 1; item.exposures += 1;
+  st.thetaSE = Math.max(0.3, st.thetaSE * 0.97);
+  item.deltaSE = Math.max(0.2, item.deltaSE * 0.98);
+}
+
+// 3. BKT update with soft evidence
+function updateMastery(pL: number, bkt: Skill["bkt"], s: number, w: number): number {
+  const { pT, pG, pS } = bkt;
+  const likCorrect = pL * (1 - pS) / (pL * (1 - pS) + (1 - pL) * pG);
+  const likWrong   = pL * pS / (pL * pS + (1 - pL) * (1 - pG));
+  const posteriorHard = s >= 0.5 ? likCorrect : likWrong;
+  const posterior = pL + w * (posteriorHard - pL);          // soft evidence: blend by weight
+  return posterior + (1 - posterior) * pT * w;              // learning step scaled by weight
+}
+
+// 4. Forgetting
+function retrievability(st: SkillState, now: number) {
+  if (!st.lastPracticedAt) return 0;
+  const days = (now - st.lastPracticedAt) / 86_400_000;
+  return Math.exp(-days / st.stabilityDays);
+}
+function updateStability(st: SkillState, s: number, now: number) {
+  const r = retrievability(st, now);
+  if (s >= 0.5) st.stabilityDays *= 1.6 + 1.0 * (1 - r);  // harder recall -> bigger gain
+  else st.stabilityDays = Math.max(0.5, st.stabilityDays * 0.4);
+  st.lastPracticedAt = now;
+}
+
+// 5. Mastery level mapping
+function level(st: SkillState): "start"|"building"|"confident"|"teach" {
+  if (st.pL < 0.4) return "start";
+  if (st.pL < 0.8) return "building";
+  const recentWins = st.recent.slice(-4).filter(r => r.correct >= 0.5).length >= 3;
+  if (!(recentWins && st.gapSuccessAt)) return "building";
+  return st.transferSuccess ? "teach" : "confident";
+}
+```
+
+Notes on this code:
+- It's an illustrative starting implementation. The soft-evidence blending in `updateMastery` is a pragmatic approximation, not a published formula. If you want the published idea, see how CoLearn describes a soft-evidence BKT variant with an LLM as the observation function. Test your version against simulated students before trusting it. [pure.uva](https://pure.uva.nl/ws/files/2261534/139031_04.pdf)
+- Check numeric guards: add small epsilons to denominators and clamp pL to [0.001, 0.999].
+- The `1.6 + 1.0 * (1 − r)` stability growth is an invented heuristic. Tune it or replace it with a better scheduler later.
+
+### 4.3 Policy function
+
+```ts
+function computePolicy(recent: SessionSignals, teacher: TeacherSettings): Policy {
+  let p = 0.75;
+  if (recent.fastCorrectStreak >= 4) p -= 0.08;          // challenge up
+  if (recent.hintHeavy || recent.consecutiveMisses >= 2) p += 0.08;  // support up
+  if (recent.rapidGuessCount >= 2) p = Math.min(p, 0.8); // don't punish; change format instead
+  p = clamp(p, 0.6, 0.88);
+  return {
+    targetP: p,
+    allowStretch: teacher.stretchEnabled && recent.fastCorrectStreak >= 3,
+    maxPrereqDetours: 1,
+    sessionMinutes: recent.frictionIndex > 0.6 ? 6 : 10,
+    stepSize: recent.frictionIndex > 0.6 ? "small" : "normal"
+  };
+}
+```
+
+Make every number in this function a configuration value stored in one place so you can tune without rewriting logic.
+
+### 4.4 Selection function
+
+```ts
+function pickNext(state, items, policy, now, ctx): Item {
+  const cands = items.filter(i => i.status === "approved" && allowedTier(i, policy, ctx) && !recentlySeen(i, ctx));
+  const scored = cands.map(i => {
+    const skill = primarySkill(i);
+    const st = state[skill];
+    const deltaStar = st.theta - Math.log(policy.targetP / (1 - policy.targetP));
+    const fit = Math.exp(-((i.delta - deltaStar) ** 2) / (2 * 0.6 ** 2));
+    const need = needScore(skill, st, ctx, now);          // assigned, low mastery, review due
+    const info = 1 - Math.abs(expectedP(st.theta, i.delta) - 0.5) * 2;
+    const variety = ctx.lastSkill === skill ? -0.2 : 0.1;
+    const exposure = Math.min(1, i.exposures / 200);
+    return { i, u: 1.0*fit + 0.8*need + 0.2*info + 0.3*variety - 0.3*exposure };
+  });
+  return softmaxPick(scored, /*temperature*/ 0.15).i;
+}
+```
+
+### 4.5 Session loop
+
+```ts
+function nextStep(session): Step {
+  if (session.itemsServed === 0) return warmup(session);
+  if (shouldStop(session)) return wrapUp(session);
+  if (session.itemsServed === session.reviewSlot && dueReviews(session).length) return review(session);
+  if (policy.allowStretch && session.itemsServed === session.stretchSlot) return offerStretch(session);
+  return core(session);
+}
+function shouldStop(s) {
+  return s.minutes >= s.policy.sessionMinutes
+      || s.focusSkillMastered
+      || s.consecutiveMisses >= 3
+      || s.frictionIndex > 0.8;
+}
+```
+
+On a stop triggered by misses or friction, the wrap-up must end honestly and kindly: acknowledge what worked, say what's next, and make the "pause" feel like a normal choice and not a failure.
+
+### 4.6 The mapping from engine to student-facing text
+
+The engine outputs structured facts. The LLM or templates turn them into plain sentences. For example:
+
+```json
+{
+  "type": "session_summary",
+  "skill": "Using evidence",
+  "correctCount": 4, "attemptCount": 6,
+  "levelBefore": "building", "levelAfter": "building",
+  "trend": "up",
+  "nextSuggestion": "short_review_tomorrow"
+}
+```
+→ "You got four of six right on using evidence, and your recent answers are stronger than last week. A quick review tomorrow will help it stick."
+
+The structured fact comes first, the sentence second. This ordering prevents the text from claiming things the data don't support, which is the "authentic" quality you want. Keep copy templates for the most common situations and use the LLM only to vary wording within strict constraints.
+
+### 4.7 LLM services and their guardrails
+
+Each LLM call is a **function with a schema**: input fields, output JSON schema, validators and fallbacks.
+
+**1. Item generation.**
+- Input: skill, tier, target difficulty band, format, reading level, curriculum notes.
+- Output: stem, answer spec, distractors with misconception tags, three-level hints, worked solution.
+- Validators: answer check by code or a second independent solve; length and reading-level checks; duplicate check; safety check.
+- Human step: teacher approves before the item enters the bank. For the pilot, don't allow unreviewed items to affect estimates.
+
+**2. Feedback drafting for open work.**
+- Input: student text, rubric, criteria levels, student-friendly language settings.
+- Output: per-criterion score, a quoted evidence span, one strength, one next step.
+- Validators: the quoted span must exist verbatim in the submission; one next step only; no grade language if grades are hidden in the first view; reading-level check.
+- Human step: teacher accepts or edits.
+
+**3. Hints.**
+- Pre-generated and approved in the item, in three levels: nudge, partial step, worked. Runtime LLM hints are allowed only in "chat" mode with guardrails. A constrained LLM tutor is part of the successful adaptive design in, and programming-help research uses guardrails to scale support. [docs.perplexity](https://docs.perplexity.ai/docs/agent-api/models)
+
+**4. Misconception tagging.**
+- Input: the student's wrong answer and the item's known distractors.
+- Output: the most likely misconception id from the allowed list, or "unknown."
+- Validators: output must be one of the allowed ids.
+
+**5. Explanations.**
+- Input: concept, student's level, explanation style option.
+- Output: short explanation within a word limit.
+- Validators: reading level, banned phrases, factual check against curriculum notes where available.
+
+**Structured output and function calling.** Use the Gemini API's structured output so each call returns JSON that matches a schema. That lets the code reject malformed outputs and retry. Check the AI Studio build-mode documentation for its current limitations before assuming any back-end capability. I only retrieved the opening of that page, so confirm what your build mode can and can't do with servers, secrets and storage. [arxiv](https://arxiv.org/html/2501.03999v4)
+
+### 4.8 Teacher controls that affect the engine
+
+From the earlier Assessment Philosophy settings, these map to engine parameters:
+
+| Teacher setting | Engine effect |
+|---|---|
+| Practice mode: suggested | Planner adds a practice session before graded tasks |
+| Stretch: available | `allowStretch` can become true |
+| Pre-check skip-ahead: on | Mastery from pre-check can mark core practice as optional |
+| Help offers: on | Friction responses are enabled |
+| Predictions shown: off | The engine may compute them, but nothing is displayed |
+| Class comparison: off | Not computed for student views |
+| Revision: one | Revision events count as evidence once |
+
+Add one new teacher control: **"Challenge level" slider with three notches** (Gentler, Standard, Stretching). It shifts the default p* by about ±0.05 and is easy to understand. This is better than exposing p* or K values.
+
+### 4.9 Explainability: "why did it give me this?"
+
+Every item served can answer a "why" in one sentence, for both students and teachers:
+
+- Student: "This checks something you practised last week."
+- Student: "This one is a bit harder because you've been getting these right."
+- Teacher: "Chosen for Skill X: due for review (retrievability 0.72), difficulty near target 0.75."
+
+Store the rule that fired and the numbers. Explainability is a trust feature and a debugging feature. An explainable analytics layer is part of the design in, and an evidence view that makes personalisation visible and testable is a stated part of CoLearn. [pure.uva](https://pure.uva.nl/ws/files/2261534/139031_04.pdf)
+
+### 4.10 Privacy and fairness in the engine
+
+- **No student "type" field.** State is per skill and per session. The friction index resets each session.
+- **Minimise what goes to LLMs.** Send the work text and rubric, not names or identifiers.
+- **Audit for disparate effects.** Aggregate-level checks: do students of different groups get systematically different difficulty targets or review loads? Do error rates of auto-checked items differ by group? Because the engine adapts, bias can compound.
+- **Item fairness.** Retire items with unusual error patterns that suggest ambiguity or cultural bias, based on teacher review.
+- **Retention.** Define how long event logs are kept and how a student's data is deleted.
+- **Transparency.** Offer a plain-language "How Papertrail picks your tasks" page, and a switch to turn off adaptive offers.
+
+***
+
+## 5. Building it in AI Studio, testing it, and knowing it works
+
+### 5.1 How to prompt AI Studio so it stops improvising
+
+The failure pattern with code-generating tools is vague scope plus open-ended creativity. Counter it with narrow, specified modules and tests.
+
+**Principles:**
+1. **Build the engine first, with no UI.** A pure TypeScript module, tested, before any screens.
+2. **Give it the interfaces and formulas.** Paste the data model and function signatures from Section 4.
+3. **Ask for tests alongside the code.** "Write unit tests for each function, including edge cases."
+4. **Forbid runtime LLM decisions.** State explicitly: "The next-item choice must be made by the deterministic `pickNext` function. Do not call the Gemini API to decide what the student sees next."
+5. **Keep the LLM calls behind a typed gateway** with JSON schemas and validators.
+6. **One module per prompt.** Don't ask for everything at once.
+7. **Keep configuration in one file.** All thresholds and weights in `config.ts`.
+8. **Ask for a simulation harness** before connecting the UI, so you can see behaviour without real students.
+
+**Suggested prompt sequence:**
+
+*Prompt 1 – Foundation.* "Create a TypeScript module `engine/` with no UI dependencies. Implement the types in the following specification [paste Section 4.1]. Add a `config.ts` with every numeric parameter. Do not call any external APIs."
+
+*Prompt 2 – Rating and mastery.* "Implement `interpretEvent`, `updateRatings`, `updateMastery`, `retrievability`, `updateStability` and `level` exactly as specified [paste formulas]. Add unit tests: a correct answer must raise θ and pL; an incorrect answer must lower them; rapid guesses must change estimates less than normal answers; K must shrink with attempts; probabilities must stay inside [0.001, 0.999]."
+
+*Prompt 3 – Policy, selection, planner.* "Implement `computePolicy`, `pickNext`, `nextStep`, `shouldStop`. Add tests: never serve an unapproved item; never exceed the tier cap; after two consecutive misses the next target probability must increase; the session must stop at the time cap."
+
+*Prompt 4 – Simulator.* "Write a simulation harness with synthetic students: (a) fast learner, (b) slow learner, (c) guesser, (d) slipper (knows but errs often), (e) forgetful. Run each for 200 sessions against a 300-item bank and output: mean success rate (should be near the target), time to mastery per skill, estimate error versus the hidden true ability, and number of stop events."
+
+*Prompt 5 – LLM gateway.* "Create `llm/` functions for item drafting, feedback drafting and misconception tagging. Each must use structured JSON output with a schema, validate the result, retry once, and fall back to a safe default. Never let any function change a student's state."
+
+*Prompt 6 – Storage and replay.* "Persist events append-only. Write a function that rebuilds all student states by replaying events, so parameter changes can be re-applied."
+
+*Prompt 7 – UI.* Only now: "Build the My Trail dashboard and the practice session screen using the engine's outputs. Display the level names, the 'why' sentence and the 'done for now' button."
+
+*Prompt 8 – Teacher views.* Review queue, Class Pulse, settings.
+
+If AI Studio produces something that doesn't match, paste the failing test and ask it to fix the code, not to redesign. Keep your tests as the source of truth.
+
+### 5.2 Testing: how to know the adaptiveness is real
+
+**Unit tests.** For monotonicity, bounds and edge cases, as above.
+
+**Simulation tests.** The simulator is your most important tool because it reveals behaviour with no student risk. Check:
+
+| Check | What you want to see |
+|---|---|
+| Rating convergence | θ estimates approach hidden true ability within a reasonable number of attempts |
+| Success rate | Average success near the target p* |
+| No whiplash | Difficulty doesn't oscillate wildly after single errors |
+| Guesser robustness | Guessing students don't inflate ability |
+| Forgetful student | Review scheduling keeps retention above the threshold |
+| Item calibration | Item δ estimates approach hidden true difficulties |
+| Exposure | No item over-served |
+| Stop rules | Sessions end well, with no endless loops |
+| Mastery gating | "Confident" requires a gap success |
+
+**Offline replay.** When real data arrives, replay it through the engine and compare predictions to outcomes: for each response, did the predicted success probability match actual frequencies? Measure calibration (for example, Brier score and a reliability plot). Elo-based systems are validated at scale in Math Garden's published work, but your population and items differ, so verify locally. [link.springer](https://link.springer.com/content/pdf/10.1007/s44217-026-02172-8.pdf)
+
+**Teacher validation.** Show teachers the system's "this student is at level X on skill Y" and ask whether they agree. Disagreement is data about the skill map, the items or the parameters.
+
+**Student-facing checks.** In a small pilot, watch whether sessions feel fair: ask a short, optional question about the work, such as "Was this task about right, too easy or too hard?" That is a question about the task, not about feelings. Use it as another signal.
+
+**A/B and bandit experiments.** Only after the basics work, test presentation variants such as feedback-first versus grade-first. Keep the exploration rate modest and the reward defined by learning behaviour. Be aware of the sparse-data problem. [arxiv](https://arxiv.org/html/2208.05092v1)
+
+### 5.3 Metrics for the adaptive layer
+
+| Metric | Meaning |
+|---|---|
+| Prediction calibration (Brier or log loss) | Does the model's p match reality? |
+| Share of attempts in the 0.6–0.9 success band | Is difficulty well targeted? |
+| Time and attempts to mastery per skill | Efficiency |
+| Retention after a gap | Is learning durable? |
+| Friction events per session | Is difficulty producing distress signals? |
+| Stop-by-friction rate | How often sessions end early |
+| Stretch uptake among fast-correct students | Is challenge reaching those who need it? |
+| Teacher override rate on system suggestions | Trust and accuracy |
+| Teacher-AI agreement on rubric criteria | Grading quality |
+| Achievement outcomes vs. comparison group | Whether adaptiveness helps learning at all |
+
+The final one matters most. Evidence on adaptive and LLM-based tutoring is encouraging but uneven. A review of LLM tutoring systems finds evaluation concentrated on response-level and model-based proxies, with direct evidence of learning gains still limited, though it also describes randomised studies reporting gains. A tutor-recommendation system combining knowledge tracing and retrieval reported a 10% improvement in user satisfaction and a 5% increase in quiz scores over general LLMs alone. Those are encouraging but modest, from specific contexts, and it would be a mistake to promise large gains. Measure your own. [docs.perplexity](https://docs.perplexity.ai/docs/agent-api/models)
+
+### 5.4 How each student type experiences the engine
+
+This closes the loop with your earlier question about the four kinds of students. The engine has no student types, but the policy produces different experiences from behaviour and teacher settings.
+
+**The strong student who hates school.** The pre-check shows mastery quickly, so core practice becomes optional. Fast-correct streaks lower p* and unlock stretch items. The "Can teach it" level, reachable only through transfer or explain-it tasks, gives them a real target. Because the engine doesn't waste their time on skills they've shown, the main source of boredom  is reduced. Their session is short and sharp, and the "why" line is honest: "Skipping this because you showed it last week."
+
+**The weak student who hates school.** Their sessions start with a warm-up success, steps are small, p* rises toward 0.85 after misses, and hints are cheap. Rapid guesses are discounted, so a few frustrated clicks don't wreck their record. Stop rules end the session before the third miss turns into a bad memory. Revision and gap-success rules ensure that progress is real, so when "Building" turns into "Confident," it means something. This addresses the repeated-failure and powerlessness issues identified in  while respecting the evidence that retakes improve competence perceptions . No forecasts are shown, consistent with the finding that predictions lowered motivation for lower-motivation learners .
+
+**The pressured performer.** The "met the standard" state and the session stop rules give permission to stop. Rewrite loops trigger a prompt to submit or save. No streaks, no leaderboards, no countdown pressure. Quiet hours are on by default. Their dashboard shows learning and mastery, with grades available. This matters because fear of failure and perfectionism feed burnout, while grades themselves can be protective , so we do not hide them, we reduce the fear around them.
+
+**The middle student.** Defaults. A steady, clear path with a visible next step and reviews that make learning stick.
+
+### 5.5 Risks specific to adaptiveness
+
+**Over-adaptation.** If the system always makes things comfortable, rigor erodes. Keep the mastery bar fixed, require gap success, and track outcomes against standard practice.
+
+**Under-adaptation by design.** A system with too many guardrails can feel unresponsive. Review the "feel" with students and teachers, and use simulation to check that the difficulty actually moves.
+
+**Estimate errors become labels.** A wrong estimate can trap a student at a low level. Mitigate with uncertainty-aware updates, a skip-ahead pre-check, a "this feels too easy" action on tasks, and periodic recalibration.
+
+**Gaming.** Students may learn that wrong answers lead to easier tasks and exploit it. Mitigate by discounting rapid guesses, limiting how fast p* can rise, and focusing on mastery gating that needs gap success.
+
+**LLM errors leaking into estimates.** Keep unapproved items out of estimation, validate answer keys, and give only teacher-confirmed scores full weight in grading evidence. Evidence from hybrid pipelines supports using symbolic validators to cut confident errors. [nec](https://www.nec.edu/wp-content/uploads/2026/12/2.-Personalizing-STEM-Learning-at-Scale.pdf)
+
+**Data sparsity.** Small classes mean noisy item calibration and weak bandits. Use priors, pool items across classes where appropriate, and keep the system's claims modest. [arxiv](https://arxiv.org/html/2208.05092v1)
+
+**Privacy drift.** Behavioural signals can grow into profiling. Keep session-scoped signals, document what is collected, and prune.
+
+**Complexity creep.** The brief says "not overly advanced but enough it feels authentic." The minimal viable adaptive engine is: per-skill rating, BKT mastery, a simple review scheduler, a selection function with a target success probability, and friction-based stop rules. Everything else (bandits, richer schedulers, deep knowledge tracing) is optional and later. Deep knowledge tracing requires tens of thousands of sequences, is low in interpretability and carries high operating burden, so it is the wrong choice for a pilot. [dl.acm](https://dl.acm.org/doi/10.1016/j.compedu.2011.02.003)
+
+### 5.6 Minimal viable version, in order
+
+1. Skill graph for one subject and year; 150–300 approved items with tiers.
+2. Event log, per-skill ratings and BKT mastery.
+3. Selection with target p* = 0.75 and variety and exposure rules.
+4. Session planner with warm-up, core, review and stop rules.
+5. Levels on the dashboard with the gap-success rule.
+6. Friction signals and three responses: smaller step, simpler explanation, "done for now."
+7. Pre-check with skip-ahead.
+8. LLM feedback drafting with validators and teacher approval.
+9. "Why" explanations and teacher override.
+10. Simulation harness and offline calibration report.
+
+Later: stretch tier logic, refined scheduler, bandit for explanation styles, Class Pulse refinements, model consistency checks, parent digest tie-ins.
+
+### 5.7 What to tell AI Studio when it drifts
+
+Typical drift, and the correction:
+
+| Drift | Correction prompt |
+|---|---|
+| It asks Gemini what to do next | "Remove the LLM call. Use `pickNext`. The model may not decide what the student sees." |
+| Difficulty just goes up or down by one step | "Replace with the rating update and target-probability selection from the spec. Add the unit tests." |
+| It invents a 'student type' | "Delete it. State is per skill; the policy is computed per session." |
+| Estimates reset each session | "Persist the event log and rebuild state by replay." |
+| It writes feedback without evidence | "Require a verbatim quoted span from the submission and validate it in code." |
+| It adds streaks and points | "Remove. Product rule: no streaks, leaderboards or points." |
+| It surfaces emotional prompts | "Remove. We never ask students to rate feelings; offer action buttons instead." |
+| UI shows a prediction of the final grade | "Remove. Predictions are off by default." |
+
+### 5.8 Open questions you'll need to decide
+
+- **Which subject and age first?** The skill graph and item bank depend on it, and the evidence base differs across ages.
+- **How are open responses scored in the engine?** Decide whether teacher-confirmed scores alone feed BKT, or whether AI draft scores contribute with low weight.
+- **Where does state live?** The storage choice depends on what AI Studio's build mode supports  and may require an external backend. [arxiv](https://arxiv.org/html/2501.03999v4)
+- **How long are logs kept, and who sees them?** Align with school data rules.
+- **What are the thresholds?** Treat every number in this document as a hypothesis, and settle them by simulation and then by pilot.
+
+***
+
+## The one-paragraph version for your builder
+
+Papertrail's adaptiveness is a small deterministic engine, not a prompt. It keeps a per-skill ability rating and mastery probability for each student, a difficulty rating for each item, and a simple memory model for review. It picks the next item to give a success chance near 0.75 by default, adjusts that target gently from behaviour such as rapid guessing, hint dependence and fast-correct streaks, and stops sessions kindly when friction rises. Mastery needs a success after a gap, and the top level needs transfer, so rigor stays fixed while the path flexes. The LLM drafts items, feedback and hints inside schemas and validators, and teachers confirm anything that touches a grade. Every decision is logged and explainable, and the whole thing is built, simulated and tested before any UI is attached.
+
+If you share what AI Studio has produced so far (the file structure or a few of the functions), I can review it against this spec, point out where it departs from it, and turn the fixes into precise correction prompts.

@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileDown,
   FileJson,
   Hourglass,
   Lock,
@@ -43,6 +44,7 @@ import {
   MatrixRow,
 } from '../lib/paperUtils';
 import { initials, messageOf } from '../lib/storageUtils';
+import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { MathText } from './MathText';
 import { Button, Field, Notice } from './UI';
 
@@ -108,6 +110,7 @@ export function GradingMatrix({
   const [aiSuggestion, setAiSuggestion] = useState<any>(null);
   const [teacherContextNote, setTeacherContextNote] = useState('');
   const [localError, setLocalError] = useState('');
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
   // Embedded Multi-Board & Level Strictness Examiner (works automatically with zero forced save-to-library)
   const [savedPrompts, setSavedPrompts] = useState<SavedGradingPrompt[]>([]);
@@ -1036,6 +1039,9 @@ export function GradingMatrix({
           )}
           {!hideExport && (
             <>
+              <Button type="button" variant="secondary" onClick={() => setPdfModalOpen(true)}>
+                <FileDown size={15} /> Export PDF
+              </Button>
               <Button type="button" variant="secondary" onClick={() => exportCsv()}>
                 <Download size={15} /> Export CSV
               </Button>
@@ -1630,6 +1636,19 @@ export function GradingMatrix({
           )}
         </section>
       )}
+      <AssessmentPdfExportModal
+        open={pdfModalOpen}
+        onClose={() => setPdfModalOpen(false)}
+        assessment={assessment}
+        questions={questions}
+        criteria={criteria}
+        attempts={attempts}
+        defaultPreset="matrix_only"
+        onExported={(filename) => {
+          onNotice(`Exported formatted PDF: ${filename}`, 'success');
+          setPdfModalOpen(false);
+        }}
+      />
     </div>
   );
 }

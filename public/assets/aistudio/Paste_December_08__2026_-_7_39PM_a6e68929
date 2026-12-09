@@ -1,0 +1,1002 @@
+## Papertrail: export, shortcuts, onboarding, and resilient AI
+
+The current product has four connected problems: it does not give a new user a clear first action, its integrations fail without useful diagnosis, its AI depends too heavily on remote providers, and its palette maker does not feel visual or creative. The solution is not simply to add more features; it is to make the product **self-explanatory, resilient offline, and visually expressive**.
+
+Papertrail should feel like a professional assessment studio that works even when the internet does not. A teacher should be able to open the app, understand what to do within seconds, create or import an assessment, generate a blueprint, export it, and continue working offline.
+
+## Export assessment configuration
+
+Add a first-class **Export** action for every assessment configuration. The export should produce both a structured JSON file for machines and a polished PDF summary for humans.
+
+This is essential because an exam blueprint is not just a set of questions. It is a reviewable specification: subject, level, syllabus coverage, assessment objectives, mark allocation, timing, difficulty, question types, resources, rubric, achievement levels, and grading rules.
+
+### Export entry points
+
+Provide export in four places:
+
+- Assessment builder header: `Export`
+- Assessment library row menu: `Export`
+- Grading matrix screen: `Export configuration`
+- AI generation result screen: `Export blueprint`
+- Command palette: `Export assessment configuration`
+
+The default export should include both formats:
+
+```text
+biology-paper2-blueprint-v3.json
+biology-paper2-blueprint-v3.pdf
+```
+
+### JSON export structure
+
+The JSON should be deterministic, versioned, human-readable, and safe to import again. It should contain the complete assessment specification, not merely a list of questions.
+
+```json
+{
+  "schema_version": "1.0.0",
+  "exported_at": "2026-12-08T14:05:00Z",
+  "exported_by": "teacher@school.edu",
+  "assessment": {
+    "id": "bio_paper2_2026_v3",
+    "title": "Biology Paper 2 — Cells and Transport",
+    "subject": "Biology",
+    "level": "IGCSE",
+    "paper_type": "Paper 2",
+    "total_marks": 72,
+    "duration_minutes": 90,
+    "language": "en",
+    "difficulty": "challenging_but_accessible",
+    "status": "draft",
+    "version": 3
+  },
+  "blueprint": {
+    "target_total_marks": 72,
+    "mark_allocation": {
+      "AO1": 24,
+      "AO2": 28,
+      "AO3": 20
+    },
+    "sections": [
+      {
+        "id": "section_a",
+        "title": "Data response and practical skills",
+        "marks": 26,
+        "suggested_time_minutes": 32,
+        "question_ids": ["Q1", "Q2", "Q3", "Q4"]
+      },
+      {
+        "id": "section_b",
+        "title": "Structured application and explanation",
+        "marks": 26,
+        "suggested_time_minutes": 33,
+        "question_ids": ["Q5", "Q6", "Q7"]
+      },
+      {
+        "id": "section_c",
+        "title": "Extended evaluation",
+        "marks": 20,
+        "suggested_time_minutes": 25,
+        "question_ids": ["Q8"]
+      }
+    ]
+  },
+  "questions": [
+    {
+      "id": "Q7",
+      "section_id": "section_b",
+      "prompt": "Explain how water potential differences affect movement of water across a plant cell membrane.",
+      "marks": 6,
+      "question_type": "structured_response",
+      "command_word": "Explain",
+      "difficulty": "medium",
+      "assessment_objectives": ["AO2"],
+      "syllabus_objectives": ["3.3", "3.4"],
+      "criteria": ["C_APPLICATION", "C_SCIENTIFIC_REASONING"],
+      "source_resources": [
+        {
+          "resource_id": "res_482",
+          "title": "Osmosis and water potential notes",
+          "page_reference": "14-16"
+        }
+      ],
+      "answer_key": {
+        "type": "mark_scheme",
+        "points": [
+          "Water moves from higher to lower water potential.",
+          "Cell becomes plasmolysed in hypertonic solution.",
+          "Explanation must link concentration gradient to osmosis."
+        ]
+      }
+    }
+  ],
+  "grading": {
+    "achievement_scale": {
+      "type": "criterion_based",
+      "levels": ["Emerging", "Developing", "Secure", "Advanced"]
+    },
+    "grade_boundaries": {
+      "A*": 64,
+      "A": 57,
+      "B": 48,
+      "C": 39
+    },
+    "criteria": [
+      {
+        "id": "C_APPLICATION",
+        "title": "Application of biological knowledge",
+        "max_marks": 28,
+        "levels": {
+          "Emerging": "0-8",
+          "Developing": "9-17",
+          "Secure": "18-23",
+          "Advanced": "24-28"
+        }
+      }
+    ]
+  },
+  "resources": [
+    {
+      "id": "res_482",
+      "title": "Osmosis and water potential notes",
+      "type": "document",
+      "file_name": "osmosis-notes.pdf",
+      "sha256": "..."
+    }
+  ],
+  "ai_generation": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5",
+    "prompt_template_version": "assessment-blueprint-v6",
+    "generated_at": "2026-12-08T13:58:00Z",
+    "validation_status": "passed",
+    "warnings": []
+  }
+}
+```
+
+### JSON export rules
+
+The JSON exporter should:
+
+- Use a stable schema version.
+- Include all IDs, relationships, and version numbers.
+- Include resource hashes so imported files can be verified.
+- Separate **configuration** from **learner responses**.
+- Exclude private student data unless explicitly selected.
+- Include AI provenance: provider, model, prompt version, timestamp, and validation result.
+- Include validation warnings and unresolved conflicts.
+- Support pretty-printed and minified output.
+- Support selective export: full assessment, blueprint only, questions only, rubric only, or grading matrix only.
+- Support JSON Schema validation before download.
+
+The export should be re-importable. A teacher should be able to send the JSON to another teacher, who can import it and see the same assessment structure, mark allocation, and resource links.
+
+### PDF summary document
+
+The PDF should be a **review document**, not merely a printed question paper. It should let a teacher or coordinator assess the blueprint offline.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  PAPERTRAIL — ASSESSMENT BLUEPRINT SUMMARY                                    │
+│                                                                               │
+│  Biology Paper 2 — Cells and Transport                                        │
+│  IGCSE · 72 marks · 90 minutes · Version 3                                    │
+│  Prepared by: teacher@school.edu · Exported: 8 December 2026                  │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  ASSESSMENT INTENT                                                            │
+│  Assess application of cell-transport concepts through data response,        │
+│  practical interpretation, and extended evaluation.                           │
+│                                                                              │
+│  MARK ALLOCATION                                                              │
+│  AO1 Knowledge and understanding .................. 24 marks                  │
+│  AO2 Application and analysis ..................... 28 marks                  │
+│  AO3 Evaluation and synthesis ..................... 20 marks                  │
+│  Total ............................................ 72 marks                  │
+│                                                                              │
+│  SECTION STRUCTURE                                                            │
+│  A. Data response and practical skills ........... 26 marks / 32 min          │
+│  B. Structured application and explanation ........ 26 marks / 33 min         │
+│  C. Extended evaluation ........................... 20 marks / 25 min         │
+│                                                                              │
+│  SYLLABUS COVERAGE                                                            │
+│  3.1 Diffusion ............................. 8 marks                          │
+│  3.2 Osmosis ................................ 14 marks                         │
+│  3.3 Active transport ....................... 18 marks                         │
+│  3.4 Water potential ......................... 20 marks                        │
+│  3.5 Practical investigation ................. 12 marks                        │
+│                                                                              │
+│  RESOURCE EVIDENCE                                                            │
+│  • IGCSE Biology Syllabus 2026                                                │
+│  • Past papers 2022–2024                                                      │
+│  • Class notes: Osmosis and water potential                                   │
+│  • Video: Membrane transport explained                                        │
+│                                                                              │
+│  GRADING MODEL                                                                │
+│  Raw points and achievement levels are reported separately.                   │
+│  Achievement levels are criterion-based, not a direct conversion of points.   │
+│                                                                              │
+│  AI PROVENANCE                                                                │
+│  Generated with Claude Sonnet 4.5                                             │
+│  Blueprint template: assessment-blueprint-v6                                  │
+│  Validation status: Passed                                                    │
+│                                                                              │
+│  REVIEW NOTES                                                                 │
+│  ____________________________________________________________                 │
+│  ____________________________________________________________                 │
+│                                                                              │
+│  Approved by: ______________________  Date: ____________                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### PDF quality requirements
+
+The PDF should use selectable text, logical headings, sufficient contrast, meaningful alt text for diagrams, and a defined reading order. Accessible PDFs require deliberate structure; PDF/UA-oriented export workflows emphasize tags, logical reading order, and accessibility metadata. 
+
+Provide export presets:
+
+- **Blueprint summary:** One- to three-page review document.
+- **Full teacher pack:** Questions, mark scheme, rubric, resource references.
+- **Student paper:** Questions and answer spaces only.
+- **Grading matrix:** Criteria, levels, point bands, and weights.
+- **Audit pack:** JSON, PDF, resource manifest, validation report, and AI provenance.
+
+## Global keyboard shortcut manager
+
+Add a global shortcut manager so experienced users can move quickly without relying on menus. It should be customizable, discoverable, accessible, and safe.
+
+### Default shortcuts
+
+| Action | Default shortcut | Context |
+|---|---|---|
+| Open command palette | `Ctrl` / `Cmd` + `K` | Global |
+| Open AI chatbot | `Ctrl` / `Cmd` + `J` | Global |
+| Open shortcut help | `?` | Global |
+| Switch view | `Ctrl` / `Cmd` + `\` | Global |
+| New assessment | `Ctrl` / `Cmd` + `N` | Library |
+| Import resources | `Ctrl` / `Cmd` + `I` | Library |
+| Generate one-click paper | `Ctrl` / `Cmd` + `G` | Builder |
+| Export JSON | `Ctrl` / `Cmd` + `Shift` + `E` | Builder |
+| Export PDF | `Ctrl` / `Cmd` + `P` | Builder |
+| Save draft | `Ctrl` / `Cmd` + `S` | Global |
+| Toggle dark mode | `Ctrl` / `Cmd` + `Shift` + `L` | Global |
+| Open Palette Studio | `Ctrl` / `Cmd` + `Shift` + `C` | Global |
+| Search library | `/` | Library |
+| Close dialog | `Esc` | Dialogs |
+
+### Shortcut manager architecture
+
+Use a central shortcut registry rather than scattering event listeners across components.
+
+```json
+{
+  "id": "open_chatbot",
+  "label": "Open AI chatbot",
+  "default_keys": {
+    "mac": "Meta+J",
+    "windows": "Ctrl+J",
+    "linux": "Ctrl+J"
+  },
+  "scope": "global",
+  "category": "AI",
+  "allow_remap": true,
+  "allow_disable": true,
+  "handler": "openChatbot",
+  "conflicts": []
+}
+```
+
+The manager should support:
+
+- Platform-aware defaults.
+- User-defined remapping.
+- Conflict detection.
+- Scope awareness: global, builder, grading, library, exam.
+- Input-field protection.
+- Shortcut recording.
+- Reset to defaults.
+- Import and export of shortcut profiles.
+- Accessibility mode.
+- Command-palette integration.
+
+### Accessibility requirements
+
+Do not implement single-character shortcuts that cannot be disabled or remapped. WCAG requires that character-only shortcuts can either be turned off or remapped to include a non-printable modifier key such as `Ctrl` or `Alt`. [w3](https://www.w3.org/WAI/WCAG21/Understanding/character-key-shortcuts)
+
+The shortcut manager must:
+
+- Allow every shortcut to be disabled.
+- Allow every shortcut to be remapped.
+- Avoid capturing single keys while a text field, contenteditable area, or select menu has focus.
+- Provide visible focus indicators.
+- Support keyboard-only navigation throughout the app.
+- Avoid keyboard traps.
+- Announce dialog opening and focus movement to screen readers.
+- Provide a searchable shortcut help dialog.
+
+All functionality should be available from a keyboard, and the interface should avoid keyboard traps. [w3c.github](https://w3c.github.io/wcag/understanding/keyboard-accessible.html)
+
+### Shortcuts help dialog
+
+Pressing `?` should open a searchable, categorized help dialog.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  KEYBOARD SHORTCUTS                                                 [✕]      │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Search shortcuts…                                                   [ / ]   │
+│                                                                              │
+│  GENERAL                                                                     │
+│  Ctrl / Cmd + K ............ Open command palette                            │
+│  Ctrl / Cmd + J ............ Open AI chatbot                                 │
+│  ? ......................... Open shortcut help                              │
+│  Ctrl / Cmd + S ............ Save draft                                      │
+│  Ctrl / Cmd + \ ............ Switch view                                     │
+│                                                                              │
+│  ASSESSMENT BUILDER                                                          │
+│  Ctrl / Cmd + N ............ New assessment                                  │
+│  Ctrl / Cmd + G ............ Generate one-click paper                        │
+│  Ctrl / Cmd + Shift + E .... Export JSON                                     │
+│  Ctrl / Cmd + P ............ Export PDF                                      │
+│                                                                              │
+│  LIBRARY                                                                     │
+│  Ctrl / Cmd + I ............ Import resources                                │
+│  / ......................... Search library                                  │
+│                                                                              │
+│  APPEARANCE                                                                  │
+│  Ctrl / Cmd + Shift + C .... Open Palette Studio                             │
+│  Ctrl / Cmd + Shift + L .... Toggle dark mode                                │
+│                                                                              │
+│  [ Customize shortcuts ]   [ Reset all ]   [ Export profile ]                │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The dialog should support:
+
+- Search by action name.
+- Search by key.
+- Filter by category.
+- Edit a shortcut inline.
+- Detect conflicts immediately.
+- Show platform-specific keys.
+- Show whether a shortcut is enabled or disabled.
+- Show a short description of what each action does.
+
+## Fix the dead-end onboarding
+
+The biggest usability failure is that a new user opens the app and sees a blank dashboard. They do not know what to test, what to upload, or what the product can do.
+
+The first screen should not be a dashboard. It should be a **guided first journey**.
+
+### First-run experience
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  WELCOME TO PAPERTRAIL                                                        │
+│                                                                               │
+│  Build, understand, and improve assessments from your own materials.          │
+│                                                                               │
+│  What would you like to do first?                                             │
+│                                                                               │
+│  ┌────────────────────────────┐  ┌────────────────────────────┐              │
+│  │ Create a practice test     │  │ Import my resources        │              │
+│  │                            │  │                            │              │
+│  │ Start with a sample subject│  │ Upload a syllabus, PDF,    │              │
+│  │ and generate a short quiz. │  │ folder, or ZIP archive.    │              │
+│  │                            │  │                            │              │
+│  │ [Start sample]             │  │ [Upload files]             │              │
+│  └────────────────────────────┘  └────────────────────────────┘              │
+│                                                                               │
+│  ┌────────────────────────────┐  ┌────────────────────────────┐              │
+│  │ Make a 72-mark mock exam   │  │ Try the Palette Studio     │              │
+│  │                            │  │                            │              │
+│  │ Choose a subject and let   │  │ Create a visual theme from │              │
+│  │ Papertrail build the paper.│  │ a color, image, or mood.   │              │
+│  │                            │  │                            │              │
+│  │ [Create exam]              │  │ [Open studio]              │              │
+│  └────────────────────────────┘  └────────────────────────────┘              │
+│                                                                               │
+│  No account needed to try the sample. Your work stays on this device.         │
+│                                                                               │
+│  [Skip tour]   [Take 60-second tour]   [Connect AI providers]                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Guided sample journey
+
+The sample journey should take under two minutes:
+
+1. Choose “Try a sample Biology assessment.”
+2. Papertrail loads a small demo syllabus and three sample resources.
+3. The system shows a prebuilt blueprint.
+4. The user clicks **Generate 10-mark practice quiz**.
+5. The system creates three questions and a mark scheme.
+6. The user answers one question.
+7. The system shows points, achievement level, and feedback.
+8. The user exports the result as PDF or JSON.
+9. The user sees a clear next action: “Upload your own syllabus to personalize this.”
+
+This removes the dead end. The user experiences value before being asked to configure anything.
+
+### Empty states
+
+Every empty state should contain:
+
+- What this area is for.
+- Why it matters.
+- One primary action.
+- One secondary action.
+- A sample or template.
+- A short explanation of what happens next.
+
+For example:
+
+```text
+No assessments yet
+
+Create your first assessment from a syllabus, past paper,
+or class notes. Papertrail can turn it into a practice quiz,
+mock exam, or full assessment blueprint.
+
+[Upload resources]   [Use sample Biology pack]   [Watch 60-second tour]
+```
+
+### Persistent next-step coach
+
+Add a small, dismissible **Next Step** card:
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│  NEXT BEST STEP                                              │
+│                                                              │
+│  You uploaded a Biology syllabus but no past papers.         │
+│  Add one past paper to improve question authenticity.        │
+│                                                              │
+│  [Add past paper]   [Continue without it]                    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+The coach should never block the interface. It should disappear when dismissed and return only when there is a genuinely useful next action.
+
+## Fix integration failures
+
+“Integration doesn’t work” is not a useful error. Every integration needs a visible health model, actionable diagnostics, and a test mode.
+
+### Integration health dashboard
+
+Create a **Connections** page:
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  CONNECTIONS                                                                  │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  AI PROVIDERS                                                                 │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │ Google Gemini             ● Connected       Last checked: 2 min ago    │ │
+│  │ Anthropic Claude          ● Connected       Last checked: 2 min ago    │ │
+│  │ OpenAI                    ○ Not configured  [Connect]                  │ │
+│  │ Local model               ● Ready           WebGPU supported           │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                                                                              │
+│  GOOGLE SERVICES                                                             │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │ Google Drive              ● Connected                                  │ │
+│  │ YouTube                   ● Connected                                  │ │
+│  │ Google Maps Routes        ● Connected                                  │ │
+│  │ Google Elevation          ● Connected                                  │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                                                                              │
+│  DIAGNOSTICS                                                                  │
+│  [Run full test]   [Test AI generation]   [Test file import]                 │
+│                                                                              │
+│  Last issue: Gemini returned 429 rate limit at 13:42.                         │
+│  Automatic fallback used: Anthropic Claude.                                   │
+│  No user action required.                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Integration test suite
+
+Every integration should have an automated test:
+
+| Integration | Test | Expected result |
+|---|---|---|
+| Gemini | Send a small structured prompt | Valid JSON response |
+| Anthropic | Send a small structured prompt | Valid JSON response |
+| OpenAI | Send a small structured prompt | Valid JSON response |
+| Local model | Load small local model | Generates response offline |
+| Google Drive | List one authorized file | File metadata returned |
+| YouTube | Fetch metadata for a public video | Title and duration returned |
+| Google Routes | Request a short route | Polyline and duration returned |
+| Elevation | Request two coordinates | Elevation values returned |
+| File import | Upload sample PDF | Text extracted |
+| PDF export | Generate sample PDF | Valid PDF created |
+| JSON export | Export sample assessment | Schema-valid JSON |
+
+### Error message design
+
+Never show only:
+
+```text
+AI integration failed.
+```
+
+Show:
+
+```text
+AI generation failed.
+
+Provider: Google Gemini
+Model: Gemini 2.5 Flash
+Error: Rate limit exceeded (429)
+
+What happened:
+The provider temporarily rejected the request because the account
+reached its request limit.
+
+What Papertrail did:
+Automatically retried once, then used Anthropic Claude as fallback.
+
+What you can do:
+- Wait 30 seconds and retry.
+- Use the local model for this task.
+- Check provider quota in Connections.
+
+[Retry with fallback]   [Use local model]   [View technical details]
+```
+
+### Technical details panel
+
+The technical panel should include:
+
+- Request ID.
+- Provider.
+- Model.
+- Timestamp.
+- HTTP status.
+- Error category.
+- Retry count.
+- Fallback provider.
+- Token usage.
+- Latency.
+- Request size.
+- Validation result.
+- Sanitized error message.
+- Documentation link.
+
+Never expose API keys, full prompts containing private student data, or raw third-party stack traces in the user interface.
+
+## Make AI work anytime
+
+The AI should not stop working when a provider is unavailable. Papertrail needs a **three-tier AI architecture**: local-first, cloud-enhanced, and offline-resilient.
+
+### Three-tier AI model
+
+| Tier | Capability | Network requirement | Use cases |
+|---|---|---|---|
+| Tier 1: Local deterministic | Color extraction, validation, templates, search, PDF export | None | Always available |
+| Tier 2: Local AI | Small language model, embeddings, OCR, classification | None after model download | Chat, summaries, basic generation |
+| Tier 3: Cloud AI | Advanced reasoning, vision, long context | Required | Complex blueprints, diagram analysis, high-quality writing |
+
+WebLLM can run language-model inference directly in the browser using WebGPU hardware acceleration, removing the need for server-side processing for supported local workloads. [webllm.mlc](https://webllm.mlc.ai/docs/)
+
+### Offline-first architecture
+
+Use a service worker to cache the application shell, static assets, fonts, UI code, and previously downloaded model files. Service workers can intercept requests and serve cached resources when the network is unavailable. [helpx.adobe](https://helpx.adobe.com/acrobat/using/create-verify-pdf-accessibility.html)
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                         PAPERTRAIL OFFLINE AI FLOW                            │
+│                                                                              │
+│  User request                                                                 │
+│       ↓                                                                       │
+│  Can it be solved deterministically?                                          │
+│       ├── Yes → Local rule engine                                             │
+│       └── No ↓                                                                │
+│  Is a local model downloaded?                                                 │
+│       ├── Yes → Local WebGPU model                                            │
+│       └── No ↓                                                                │
+│  Is a cloud provider available?                                               │
+│       ├── Yes → Provider gateway                                              │
+│       └── No → Queue task for later / offer manual workflow                   │
+│                                                                              │
+│  When network returns                                                         │
+│       ↓                                                                       │
+│  Background sync processes queued tasks                                       │
+│       ↓                                                                       │
+│  User receives improved result and notification                               │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+Background Sync lets a web app defer work until the device has a stable connection; the service worker can then process the queued task when connectivity returns. [developer.mozilla](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API)
+
+### What must work offline
+
+These features must work without any network connection:
+
+- Open the app.
+- View saved assessments.
+- Edit questions and rubrics.
+- Create an assessment from a template.
+- Export JSON.
+- Export PDF.
+- Search the local library.
+- View uploaded resources.
+- Generate a palette from hex values or an image.
+- Run basic grammar and clarity checks.
+- Generate a simple quiz from a local template.
+- Continue an interrupted AI task later.
+- Save work locally.
+
+### What can degrade offline
+
+These features may produce a reduced-quality result or queue for later:
+
+- Complex 72-mark paper generation.
+- Diagram analysis.
+- Video transcription.
+- Web search.
+- YouTube ingestion.
+- Advanced image generation.
+- Multi-provider reasoning.
+- Large-document synthesis.
+
+The UI must clearly distinguish between:
+
+```text
+Generated offline using local model.
+Quality may be lower than cloud AI.
+[Improve with cloud AI when online]
+```
+
+### Local model strategy
+
+Use a small local model for:
+
+- Chat and explanations.
+- Question drafting.
+- Rubric suggestions.
+- Resource summarization.
+- Simple classification.
+- Palette mood interpretation.
+- Grammar and clarity suggestions.
+
+Use cloud models for:
+
+- Complex multi-resource synthesis.
+- High-stakes exam generation.
+- Diagram understanding.
+- Long-context syllabus analysis.
+- High-quality language generation.
+- Vision-heavy tasks.
+
+The local model should be optional to download, clearly sized before download, and stored in the browser or app sandbox. The user should be able to choose:
+
+- **Automatic:** Use local model when offline.
+- **Local-first:** Prefer local model for privacy and speed.
+- **Cloud-first:** Prefer cloud model for quality.
+- **Offline only:** Never send data to external providers.
+
+## Fix the Palette Studio
+
+The current palette maker feels generic because it shows small color swatches rather than showing how color changes the product. It should become a **visual, tactile color studio**.
+
+### Smudged color-block interface
+
+The user should be able to paint, smear, blend, and drag color directly on a canvas. The system should interpret that visual gesture as a palette direction.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  AI PALETTE STUDIO                                                            │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │                                                                        │  │
+│  │        [ Smudge / paint your mood here ]                               │  │
+│  │                                                                        │  │
+│  │   ● Deep ink      ● Warm ivory      ● Muted gold      ● Pine green    │  │
+│  │                                                                        │  │
+│  │   Drag colors onto the canvas or paint freely.                         │  │
+│  │                                                                        │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+│                                                                              │
+│  MOOD                                                                         │
+│  [ Calm ] [ Premium ] [ Academic ] [ Bold ] [ Editorial ] [ Warm ]           │
+│                                                                              │
+│  GENERATED DIRECTIONS                                                         │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                       │
+│  │ ████████████ │  │ ████████████ │  │ ████████████ │                       │
+│  │ Ink & Ivory  │  │ Deep Teal    │  │ Slate Gold   │                       │
+│  │ Accessible   │  │ Accessible   │  │ Needs fix    │                       │
+│  │ [Preview]    │  │ [Preview]    │  │ [Fix]        │                       │
+│  └──────────────┘  └──────────────┘  └──────────────┘                       │
+│                                                                              │
+│  [ Use this palette ]   [ Refine with AI ]   [ Save as draft ]               │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### How the smudge works
+
+When the user paints or smudges:
+
+1. Capture the canvas region.
+2. Extract dominant colors using clustering.
+3. Identify hue, saturation, and lightness distribution.
+4. Detect the user’s intended mood.
+5. Generate several palette candidates.
+6. Apply accessibility correction.
+7. Show the palette in real product previews.
+8. Let the user accept, refine, or discard it.
+
+The canvas should support:
+
+- Freehand painting.
+- Smudging.
+- Color blending.
+- Dragging colors from an image.
+- Locking a color.
+- Erasing.
+- Undo and redo.
+- Importing an image as a reference.
+- Pasting a hex code.
+- Choosing from a subject-based starting point.
+
+### Palette preview
+
+The preview must show real screens, not abstract swatches.
+
+```text
+┌───────────────────────────────┐  ┌─────────────────────────────────────┐
+│ Dashboard                     │  │ Exam builder                        │
+│ ┌───────────────────────────┐ │  │ ┌─────────────────────────────────┐ │ │
+│ │ Biology · Unit 3          │ │  │ │ Total marks: 72                 │ │ │
+│ │ Mastery: 68%              │ │  │ │ Sections generated from criteria│ │ │
+│ │ [Start practice]          │ │  │ │ [Generate one-click paper]      │ │ │
+│ └───────────────────────────┘ │  │ └─────────────────────────────────┘ │ │
+└───────────────────────────────┘  └─────────────────────────────────────┘
+```
+
+The preview should include:
+
+- Dashboard.
+- Assessment builder.
+- Exam-taking screen.
+- Results and grading matrix.
+- PDF export.
+- Light and dark mode.
+- Mobile layout.
+- Color-blind simulation.
+- High-contrast mode.
+
+### Local-first palette engine
+
+The palette generator should not require AI quota for basic functionality. The local engine should handle:
+
+- Hex parsing.
+- Image color extraction.
+- Dominant-color clustering.
+- Harmony generation.
+- Contrast calculation.
+- Accessibility correction.
+- Dark-mode generation.
+- Palette naming templates.
+- CSS variable export.
+
+AI should only refine:
+
+- Mood interpretation.
+- Creative naming.
+- Subject-specific visual direction.
+- Alternative palette concepts.
+- Explanation of why a palette feels disjointed.
+
+This preserves the “cool AI” feeling without making the core feature dependent on credits or connectivity.
+
+## AI integration reliability
+
+The AI gateway must be redesigned as a resilient orchestration layer, not a direct call to one provider.
+
+### Provider abstraction
+
+The application should call internal endpoints, never vendor SDKs directly:
+
+```text
+POST /ai/chat
+POST /ai/assessment/blueprint
+POST /ai/assessment/questions
+POST /ai/grading/evaluate
+POST /ai/resource/extract
+POST /ai/image/analyze
+POST /ai/palette/refine
+POST /ai/embed
+```
+
+Each provider has an adapter:
+
+```text
+Papertrail internal request
+        ↓
+Provider adapter
+        ↓
+Gemini / Anthropic / OpenAI / Local model
+        ↓
+Normalized response
+        ↓
+Schema validation
+        ↓
+Business-rule validation
+        ↓
+User interface
+```
+
+### Dynamic routing
+
+The gateway should choose a provider based on:
+
+- Task type.
+- Required capability.
+- Latency target.
+- Cost ceiling.
+- Privacy level.
+- Provider health.
+- User quota.
+- Previous quality score.
+- Offline availability.
+
+### Fallback chain
+
+```text
+Primary: Anthropic Claude
+   ↓ if unavailable
+Fallback 1: Google Gemini
+   ↓ if unavailable
+Fallback 2: OpenAI
+   ↓ if unavailable
+Fallback 3: Local WebGPU model
+   ↓ if unavailable
+Manual workflow / queued task
+```
+
+The user should always know which path was used:
+
+```text
+Generated using local model.
+Cloud providers were unavailable.
+
+[Improve with cloud AI when online]
+```
+
+### Structured output
+
+Every AI generation should request structured JSON, not free text. Gemini, Anthropic, and OpenAI all support structured-output or tool-based workflows that can constrain model responses. 
+
+The AI should return:
+
+```json
+{
+  "blueprint": {
+    "total_marks": 72,
+    "sections": [],
+    "questions": []
+  },
+  "validation": {
+    "marks_match": true,
+    "objectives_covered": true,
+    "resources_cited": true,
+    "warnings": []
+  }
+}
+```
+
+If validation fails, the system should repair or regenerate only the failing part.
+
+## Developer experience
+
+The product needs a built-in developer and diagnostics mode.
+
+### Diagnostics panel
+
+Add `Ctrl / Cmd + Shift + D` to open diagnostics:
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  SYSTEM DIAGNOSTICS                                                           │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  App version: 1.4.2                                                           │
+│  Environment: Production                                                      │
+│  Network: Offline                                                             │
+│  Local model: Ready                                                           │
+│  WebGPU: Supported                                                            │
+│  Service worker: Active                                                       │
+│  Cached assets: 142                                                           │
+│  Pending sync tasks: 3                                                        │
+│                                                                              │
+│  AI PROVIDERS                                                                 │
+│  Gemini: Unreachable                                                          │
+│  Anthropic: Unreachable                                                       │
+│  OpenAI: Unreachable                                                          │
+│  Local model: Ready                                                           │
+│                                                                              │
+│  LAST AI TASK                                                                 │
+│  Task: Generate 10-mark quiz                                                  │
+│  Provider used: Local model                                                   │
+│  Validation: Passed                                                           │
+│  Latency: 1.8 s                                                               │
+│                                                                              │
+│  [Copy diagnostics]   [Run test suite]   [Clear cache]                        │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Test mode
+
+Add a **Try integration** button for every connection:
+
+- “Send test prompt.”
+- “Upload test PDF.”
+- “Generate test palette.”
+- “Export test PDF.”
+- “Run route test.”
+- “Run offline simulation.”
+
+This lets the user verify that the system works before relying on it.
+
+## Implementation roadmap
+
+### Phase 1: Remove the dead end
+
+- Build the welcome screen.
+- Add sample Biology, English, and Mathematics packs.
+- Add guided first journey.
+- Add persistent Next Step coach.
+- Add meaningful empty states.
+
+### Phase 2: Make export real
+
+- Build JSON schema and exporter.
+- Build PDF blueprint summary.
+- Add export presets.
+- Add resource manifest and AI provenance.
+- Add re-import support.
+
+### Phase 3: Make shortcuts real
+
+- Build central shortcut registry.
+- Add command palette.
+- Add shortcut help dialog.
+- Add remapping and conflict detection.
+- Add accessibility safeguards.
+
+### Phase 4: Make AI resilient
+
+- Build provider adapters.
+- Add multi-provider gateway.
+- Add local WebGPU model.
+- Add offline queue and background sync.
+- Add integration health dashboard.
+- Add actionable error messages.
+
+### Phase 5: Make the palette visual
+
+- Build smudge canvas.
+- Add image color extraction.
+- Add local palette engine.
+- Add real product previews.
+- Add accessibility correction.
+- Add palette versioning and export.
+
+## Success metrics
+
+| Metric | Target |
+|---|---|
+| Time to first successful action | Under 2 minutes |
+| First-session completion | At least 70% |
+| AI task success rate | At least 99% including fallback |
+| Offline task completion | At least 80% of common tasks |
+| Export usage | At least 40% of created assessments |
+| Shortcut adoption | At least 30% of active users |
+| Palette acceptance rate | At least 50% |
+| Support tickets about integration | Reduce by 70% |
+| User-reported “I don’t know what to do” | Reduce by 80% |
+
+The product becomes compelling when a new user can open it, immediately try something meaningful, create a real assessment, export it, customize its visual identity, and continue working even if every cloud AI provider is unavailable.

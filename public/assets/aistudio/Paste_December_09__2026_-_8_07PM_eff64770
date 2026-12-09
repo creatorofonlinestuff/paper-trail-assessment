@@ -1,0 +1,580 @@
+# Papertrail as a Learning and Growth Tool: Empathy Brief, Student Dashboard Ideas and Teacher Workflow PRD
+
+**Summary.** Papertrail should stop being "a place where work gets scored" and become "a place where a student can see what they can do, what to try next, and that someone noticed." The same product has to serve four students who feel very different things about school. Those students are the strong one who hates it, the weak one who hates it, the pressured high performer, and the middle student who is just getting through.
+
+The research I reviewed points to one structural answer. The core of the product is **self-referenced progress, specific feedback, safe practice and visible next steps**. Grades stay as one honest signal inside that core. What changes per student is the framing, the pacing and the defaults, not the facts.
+
+This builds on the earlier turns: the feedback-first return flow, revision, practice mode, the skill map, the Teacher Portal philosophy settings, and your note that rating anxiety isn't helpful and the product needs more subtlety. Your brief also says the tool should be "not overly advanced but enough it feels authentic." Section 4 keeps a strict scope for that reason.
+
+***
+
+## 1. Who we are designing for
+
+### 1.1 What the evidence says about each student
+
+Before the features, here is what each student is probably experiencing. The sources vary in age range and context, and I note where the evidence is thinner.
+
+#### The strong student who hates school
+
+Research on gifted underachievement consistently names boredom as a central factor. A systematic review lists school factors including excessive absence, boredom, lack of acceleration, curriculum mismatched to the student's needs, clashes between instructional style and learning style, and unreasonable teacher expectations. A longitudinal study found that boredom with the regular curriculum in elementary and middle school often contributes to underachievement in high school. Boredom can turn into underachievement, social isolation and general disinterest in academics. [ncbi.nlm.nih](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11402643/)
+
+Boredom isn't the only thread. Some of these students carry perfectionism, fear of failure, a weakened sense of control over outcomes, and ADHD or other learning differences. Perfectionism and fear of making a mistake can limit their willingness to push themselves, risk failure or care about schoolwork. The picture is not "smart kid who needs harder work." It is often "capable kid for whom school has stopped offering a reason to try, and sometimes a reason to avoid trying." [sciencedirect](https://www.sciencedirect.com/science/article/pii/S2405844024129398)
+
+Note the sourcing: the strongest items here are from systematic reviews. Some of the colour comes from practitioner and blog sources, which I use for framing only. [ncbi.nlm.nih](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11402643/)
+
+#### The weak student who hates school
+
+I did not retrieve a dedicated source on struggling students in this round, so this part rests on the earlier research plus general reasoning. The earlier evidence still applies. Grades improved achievement but reduced motivation compared with no feedback . Taking graded assessment from a position of powerlessness makes performance-avoidance goals salient, where the student's main aim is not to look incompetent . For a student with a long history of low scores, every graded task triggers that threat.
+
+The helpful findings are practical. Retakes improved perceived competence, autonomy over grade outcomes and relatedness to instructors . Ungraded tasks let students experiment and take risks . Emotional safety and connection with teachers are core needs . For this student, the product must create small, believable wins and keep the cost of trying low.
+
+A caution on dashboards: a predictive dashboard helped learners who started with high intrinsic motivation but reduced motivation for those who started with lower motivation. That is a direct warning against showing a struggling, disengaged student a forecast of how they will perform. [link.springer](https://link.springer.com/article/10.1007/s11423-021-09998-z)
+
+#### The pressured high performer
+
+For students under strong achievement pressure, the evidence is concerning. One model found that performance-oriented assessment and parental psychological control predicted parental achievement pressure, which predicted perfectionism, academic expectation stress and psychological symptoms. Another study found that parental achievement pressure, self-oriented perfectionism and socially prescribed perfectionism predicted fear of failure. Fear of failure then lowered GPA, and both fear and GPA predicted burnout. Fear increased burnout, while GPA served as a protective factor. A review of factors affecting high achievers' mental health found that maladaptive perfectionism consistently predicted elevated anxiety, depression and emotional exhaustion. Parental pressure for achievement, socially prescribed perfectionism and test anxiety are positively related among high-school students. [onlinelibrary.wiley](https://onlinelibrary.wiley.com/doi/abs/10.1002/pits.23012)
+
+Two design lessons stand out. First, "performance-oriented assessment" is itself an upstream driver of parental pressure, so the way Papertrail presents results to parents matters. Second, good grades can protect against burnout, so the answer is not to take grades away from this student. It is to reduce fear of failure and widen what counts as progress. [onlinelibrary.wiley](https://onlinelibrary.wiley.com/doi/abs/10.1002/pits.23012)
+
+#### The student in the middle
+
+This student is easy to forget. They aren't dramatic, and they are the majority. They need clarity, a sense of progress, and occasional proof that effort registers. The product should work for them by default, with the other three students' needs layered in without labelling anyone.
+
+### 1.2 What these students share
+
+Despite the differences, there are shared needs, and they match the psychological needs in self-determination theory: autonomy, competence and relatedness . Autonomy-supportive teaching is associated with more intrinsic motivation, perceived competence, self-esteem and better grades .
+
+| Student | Likely dominant threat | What they need most | What backfires |
+|---|---|---|---|
+| Strong, hates school | Boredom, lack of meaning, perfectionism | Real challenge, choice, relevance | More of the same, extra worksheets as "enrichment" |
+| Weak, hates school | Repeated failure, shame, powerlessness | Believable small wins, safe practice | Predictions, rankings, red marks |
+| Pressured performer | Fear of failure, expectations from others | Permission to be imperfect, wider definition of success | Streaks, leaderboards, parent-facing percentages |
+| Middle | Invisibility, drift | Clarity, recognition, a next step | Generic praise, noise |
+
+### 1.3 Empathy principles to build into the product
+
+These are the working "tone and judgement" rules for everyone who designs, writes copy for, or builds Papertrail.
+
+1. **Never make a student feel watched.** Observation exists to offer help, not to build a file on them. Don't label students in anything they can see.
+2. **Never ask a student to rate their feelings.** Offer actions ("make it simpler," "show an example") rather than emotional diagnosis, consistent with your note that anxiety ratings don't help.
+3. **Respect the student's intelligence.** No fake cheer, no exclamation-mark confetti for trivial acts. Specific, true observations are the respect.
+4. **Treat the choice not to engage as information.** If a student opens nothing for a week, the answer is a lighter path or a human check-in, not louder notifications.
+5. **Let students be partly unmeasured.** Some space, such as private practice, drafts and a personal notebook, should not feed any teacher dashboard.
+6. **Be honest about stakes.** If something counts, say so. If something doesn't, say so. Mixed signals make students distrust everything.
+7. **Teach students how to use grades.** Grades are not hidden; they are explained.
+
+***
+
+## 2. Product vision: from assessment platform to learning companion
+
+### 2.1 The reframe
+
+Assessment platforms answer, "How did the student do?" A learning and growth tool answers four questions in order:
+
+1. What can I do now that I couldn't before?
+2. What is worth my effort next?
+3. How do I get there?
+4. Does anyone see it?
+
+Assessment remains, because grades help in the real world and improve achievement , but it moves from the centre to being one source of evidence. Think of Papertrail as a **learning log with a conscience**: it keeps the trail of work, feedback and growth (the name fits), and it is designed to make the trail readable and kind.
+
+### 2.2 "Not overly advanced, but enough to feel authentic"
+
+This is a real constraint. A tool that tries to do everything feels fake and overwhelms users. A tool that does a few things with care feels authentic. Define authenticity concretely:
+
+- **Real work, real feedback.** Feedback quotes or points at the student's actual work. Generic comments destroy authenticity.
+- **Real people.** The teacher's voice appears. AI drafts, humans send.
+- **Real consequences, explained.** Grades are real and the product says what they do.
+- **Plain language.** No jargon, no gamified vocabulary that a teenager would find cringe.
+- **Small surface area.** Few screens, few settings, few notifications.
+
+The "enough" is five capabilities done well: **the work trail, feedback, revision and practice, a skill view, and a teacher workflow that saves time.** Everything else is a later phase.
+
+### 2.3 Balancing rigor with learning
+
+Rigor and learning are often framed as opposites: either high standards or a supportive climate. The evidence doesn't force the choice. Autonomy-supportive teaching is associated with better grades as well as more intrinsic motivation . The way to hold both is to separate **the standard** from **the path**.
+
+- **The standard is fixed and visible.** Criteria are clear, written in student language, and shown before the task. A student can see what "meets the standard" looks like.
+- **The path is flexible.** Students can revise, practise, choose formats and ask for help. Retakes improved competence and autonomy perceptions in one study , and nothing about a retake lowers the standard, because the student must still reach it.
+- **Time is the variable.** Some students need more attempts; the bar stays where it is.
+- **Challenge is personalised upward, too.** Strong students shouldn't be held to the same ceiling. "Meets the standard" isn't the end for them; a stretch tier exists.
+
+A useful model is three layers per task: **Core** (everyone must reach it), **Solid** (applying it in a new context) and **Stretch** (original or advanced work). Rigor lives in the layers and in honest criteria. Learning lives in the revision and feedback loop.
+
+A common failure to avoid is "rigor" that simply means more volume or harsher scoring. A second failure is "learning-focused" tools that quietly lower expectations by inflating praise. Both lose trust.
+
+### 2.4 The grades position, restated
+
+From the earlier investigation: grades are a useful signal and a poor motivator . So the product does three things with grades:
+
+- It **sequences** them after specific feedback .
+- It **contextualises** them against criteria and growth rather than against classmates .
+- It **connects** them to action, such as revision or practice .
+
+The same grade is then framed differently depending on the student's situation, through defaults and not through different truth. That is the subject of the next section.
+
+***
+
+## 3. The student experience
+
+### 3.1 Adaptive framing without labelling
+
+The central design challenge is to serve four kinds of students without sorting them into visible categories. Labels like "struggling" or "gifted" shouldn't appear anywhere a student can see. They stigmatise, and the student will notice.
+
+The approach is **behavioural adaptation with student control**:
+
+- The product observes simple, non-emotional signals: whether feedback is opened before or after the grade, whether revision is used, how long a student works on tasks, how often they ask for help, whether they skip stretch options.
+- It adjusts **defaults** (what is shown first, what is suggested, how much is shown), never the truth of any result.
+- Every adaptation is reversible. A visible "Show me less / more" control on the home screen lets the student adjust density themselves, which preserves autonomy .
+- The teacher sees support signals as "might benefit from a check-in," not as diagnoses.
+
+A caution is that adaptive systems can miscategorise. Keep adaptation shallow. Changing the order of cards and the tone of a suggestion is low-risk. Hiding information from a student on the system's judgement is high-risk.
+
+### 3.2 What changes by student situation
+
+The following table describes default behaviours that lean toward each need. The student never sees a "mode" name. These are tendencies that emerge from behaviour and teacher settings.
+
+| Element | Strong, disengaged | Weak, disengaged | Pressured performer | Middle |
+|---|---|---|---|---|
+| Home screen lead | A choice of challenge or project | One small, achievable next task | "What you've learned this week" | Next task and recent feedback |
+| Feedback framing | Specific, concise, treats them as capable; links to deeper material | Starts with something that worked; one fix at a time | Emphasises process and what was learned; normalises errors | Balanced |
+| Grade display | On request after feedback, with a stretch pointer | After feedback, with "not yet" language and a retry path | After feedback, with criteria breakdown; no distance-to-perfect framing | After feedback |
+| Practice | Open-ended problems, "break this" challenges | Short, low-stakes, scaffolded | "Mistake-friendly" practice where errors are expected | Standard |
+| Stretch options | Prominent | Hidden until asked | Offered as optional, never as an obligation | Offered |
+| Notifications | Few | Few and gentle | Few; no streaks or countdown pressure | Few |
+| Parent view | Interests and challenge | Progress and wins | Effort, learning and wellbeing-friendly messages | Trajectory |
+
+### 3.3 Specific design for the strong student who hates school
+
+The goal is to make school feel like it has something worth their time. The evidence says boredom, lack of acceleration and mismatched curriculum are the school-side drivers, so a platform can address several directly. [ncbi.nlm.nih](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11402643/)
+
+**Compress what they already know.** Offer a short "show me you know this" check at the start of a unit. If the student shows mastery, they skip ahead to stretch work. This is acceleration at the task level and needs no special programme. The teacher decides whether the check can exempt practice work.
+
+**Give them real choice.** Choice supports autonomy . Offer a choice of format (write, build, record, diagram) or a choice of question within the same criteria. Allow a "propose your own" option, which the teacher approves with one tap.
+
+**Make rigor visible as depth, not volume.** The Stretch tier asks for original reasoning, applications to new contexts, or teaching the idea to someone else. Do not add more of the same problems.
+
+**Respect their time.** Let them skip repetitive practice once a skill is demonstrated. A tool that wastes a bored student's time confirms their opinion of school.
+
+**Handle perfectionism and fear quietly.** Some strong students avoid work because they fear it won't be perfect. Offer "draft mode," a place to start messily with no judgement. A private scratchpad that the teacher doesn't see by default reduces the stakes. [sciencedirect](https://www.sciencedirect.com/science/article/pii/S2405844024129398)
+
+**Give them a reason that isn't a grade.** A small "what is this for?" line on tasks that connects to something real: a skill used in a profession, a question in the world, a project. It must be genuine, and teachers write it or approve it. Avoid generic "this will help you in life" filler.
+
+**Don't use gifted labels.** The student doesn't need to hear that they are gifted. They need work that fits.
+
+### 3.4 Specific design for the weak student who hates school
+
+The goal is to rebuild a believable sense of "I can do this a little more than I thought," without lying about where they are. The earlier findings point to safe practice , retakes , criterion-based feedback , and emotional safety and connection .
+
+**Make the first step tiny.** Break tasks into steps that can each be finished in a few minutes. Completion of a small step is concrete evidence of competence.
+
+**Start with what's true and good.** Feedback begins with a specific strength, even a small one, based on actual work. This isn't flattery. It must be accurate, and AI-drafted feedback must be checked for it. If there is truly nothing, start with the effort or the attempt, and be concrete ("You showed your steps on question 3, which makes it easy to see where it went off").
+
+**Offer one fix at a time.** A long list of corrections tells a weak student they are far from the standard. Show the single highest-leverage next fix, and let them ask for more.
+
+**Use "not yet."** For unmet criteria, label them as the next target. This is consistent with the retake and criterion-based approaches .
+
+**Don't show forecasts.** The predictive dashboard evidence says predictions reduced motivation among learners with lower starting motivation. Show where they've been and what to do next, not where the system thinks they will end up. [link.springer](https://link.springer.com/article/10.1007/s11423-021-09998-z)
+
+**Don't show where they stand relative to others.** Students in a dashboard study were reluctant about peer comparison because of concerns about unproductive competition and privacy. Another study found that displaying standing below the norm was associated with more posting, while outperforming the norm was associated with less further posting. Comparison changes behaviour in complicated ways. For a student already ashamed, it is a risk with little upside. [research.monash](https://research.monash.edu/en/publications/same-graph-different-data-a-usability-study-of-a-student-facing-d/)
+
+**One caveat on comparison.** An experiment found that students shown "above average" achievement reported lower performance-avoidance goals than a mastery-control group. This suggests comparison can reassure students who are ahead. It is a reason to allow comparison as an opt-in for students who want it, not a reason to show it to everyone. [dl.acm](https://dl.acm.org/doi/fullHtml/10.1145/3506860.3506916)
+
+**Create a human thread.** Relatedness is a core need , and students need to feel connected to teachers . A weak, disengaged student benefits most from a quick, specific teacher note. The teacher workflow in Section 4 makes this a one-tap action.
+
+**Give them a way to say "I don't get this" without exposure.** A button labelled "I'm lost on this part" that quietly sends a message to the teacher and offers a simpler explanation. It's an action, not an emotion rating.
+
+**Reduce the cost of failure to near zero in practice.** Practice mode should never appear in the gradebook and should use encouraging, plain language. Keep errors visible as information, not as marks.
+
+**Honesty check.** This student isn't helped by pretending. If they are far below the standard, the teacher needs to see that and plan intervention. The student-facing view is gentle, and the teacher-facing view is accurate.
+
+### 3.5 Specific design for the pressured performer
+
+The goal is to reduce fear of failure and widen what counts as progress, without removing the grades that protect them. [pubmed.ncbi.nlm.nih](https://pubmed.ncbi.nlm.nih.gov/40839155/)
+
+**Make mistakes normal and useful.** Show "common mistakes on this topic" and "mistakes that taught me something," a space to log an error and what it revealed. This normalises error.
+
+**Process over outcome in the headline.** The home screen leads with what they learned and practised, not with the highest score. Scores remain accessible.
+
+**Avoid streaks and perfect-score framing.** Streaks and "perfect" badges feed perfectionism. If any recognition exists, it should celebrate things like "revised and improved" or "tried a stretch problem."
+
+**Remove public comparison.** Parental achievement pressure and socially prescribed perfectionism feed test anxiety, and the comparison culture in many schools is a driver. Papertrail should avoid class rankings and averages in student views by default . [kci.go](https://kci.go.kr/kciportal/ci/sereArticleSearch/ciSereArtiView.kci?sereArticleSearchBean.artiId=ART002119857)
+
+**Include a "good enough" signal.** For tasks where the criteria are met, show a clear "You've met the standard" state that reduces the urge to keep polishing. For some perfectionists, no explicit stopping point exists. A visible "done" is a real service.
+
+**Offer a pacing view.** Show workload across the week so the student can plan, and surface a gentle "you have a lot due Thursday, want to spread it out?" This is a practical anxiety reducer that doesn't ask them to rate anything.
+
+**Protect rest.** Don't encourage after-hours work with notifications. Quiet hours by default.
+
+**Handle the parent relationship carefully.** Performance-oriented assessment predicted parental achievement pressure in one model. The parent view, therefore, should lead with learning and effort and show grades in context, with prompts that encourage supportive conversation. For example: "Ask about the argument in their essay," not "Her score dropped 6 points." Parents will want the numbers, so they remain available. The default framing is what shifts. [onlinelibrary.wiley](https://onlinelibrary.wiley.com/doi/abs/10.1002/pits.23012)
+
+**Be careful about wellbeing claims.** Papertrail is not a mental-health tool. If a student shows concerning patterns, the right action is a human check-in and school wellbeing processes, not automated diagnosis. Do not infer or record conditions from behaviour.
+
+### 3.6 Student dashboard ideas
+
+Student dashboards have mixed evidence. A systematic review of dashboards' effects found the impact on motivation and attitudes appeared modest, with few significant exceptions. A review of learner-facing dashboards found affect and motivation have been largely overlooked as target outcomes. So the dashboard shouldn't be oversold. It should be simple, optional to explore, and designed around actions. [dl.acm](https://dl.acm.org/doi/pdf/10.1145/3636555.3636884)
+
+Evidence that informs the design:
+
+- Students valued setting goals and monitoring progress, and were reluctant about peer comparison. [research.monash](https://research.monash.edu/en/publications/same-graph-different-data-a-usability-study-of-a-student-facing-d/)
+- A well-designed dashboard with explicit pathways for remedial action can act as a "roadmap to success," motivating students to study more and supporting monitoring, planning and reflection. [dl.acm](https://dl.acm.org/doi/10.1145/3706468.3706508)
+- Students wanted features such as a link to the next assignment, checklists, countdowns, and reports of how well they understood specific learning outcomes. [dl.acm](https://dl.acm.org/doi/10.1145/3706468.3706508)
+- A self-referenced design without class comparison reduced interpretation anxiety. [link.springer](https://link.springer.com/article/10.1007/s11423-021-09998-z)
+- Dashboard viewing was followed by increased engagement in one study. [learning-analytics](https://learning-analytics.info/index.php/JLA/article/view/7935)
+- Dashboards should promote effort in both personal and social comparison capacities, according to one qualitative study. This is a case for effort-focused signals, because it argues against grade-only displays. [dl.acm](https://dl.acm.org/doi/10.1145/3576050.3576107)
+
+#### Dashboard concept: "My Trail"
+
+The home screen is called **My Trail**. It has five blocks, shown in this order by default. Students can reorder or hide blocks.
+
+**1. Next up.** One or two tasks, each with an estimated time and a "start small" option. Includes a direct link to the task. If nothing is due, it shows an optional stretch or practice suggestion. [dl.acm](https://dl.acm.org/doi/10.1145/3706468.3706508)
+
+**2. Fresh feedback.** The latest returned work as a card with the strongest specific observation and one next step. Tapping opens the feedback-first flow. The grade is one tap further.
+
+**3. Skills.** A compact skill map with names like "Building arguments," "Using evidence," "Solving equations." Each skill has a level word (Getting started, Building, Confident, Can teach it) and a small trend line. This is a self-referenced view that doesn't compare anyone to anyone else. [link.springer](https://link.springer.com/article/10.1007/s11423-021-09998-z)
+
+**4. Trail (timeline).** A scrolling timeline of work done: drafts, revisions, feedback received, practice sessions, and teacher notes. It makes effort and progress visible. A student scrolling back sees how much they've done, which is concrete evidence of competence. It also documents change, such as the first attempt and the revision side by side.
+
+**5. My notes and goals.** A small private space for a goal or a note to self. Goals are set by the student, with optional teacher visibility. Students valued setting goals from a "multiple goals" approach, so allow more than one goal and let them be non-academic. [research.monash](https://research.monash.edu/en/publications/same-graph-different-data-a-usability-study-of-a-student-facing-d/)
+
+#### Variants by need, via defaults and a "show me" control
+
+- **For the strong, disengaged student:** the Next up block can lead with a "choose your challenge" card, and the Skills block shows depth levels such as "Can teach it" prominently. A "Propose a project" button is present.
+- **For the weak, disengaged student:** Next up shows one tiny task. Skills shows the skills with growth only, with unmet areas shown as "next to try" rather than gaps. Trail highlights recent completions.
+- **For the pressured performer:** Fresh feedback leads with learning points. A "Week at a glance" workload strip appears, and a "You've met the standard" state is explicit. No streaks.
+- **For the middle student:** the default layout.
+
+#### Things the dashboard should deliberately not include
+
+- No class rank, leaderboard or class average by default. [research.monash](https://research.monash.edu/en/publications/same-graph-different-data-a-usability-study-of-a-student-facing-d/)
+- No predicted final grade shown to students by default, given the evidence of reduced motivation among lower-motivation learners. If a teacher enables predictions, use them only for students who opt in. [link.springer](https://link.springer.com/article/10.1007/s11423-021-09998-z)
+- No red-amber-green status labels on a student, which function as labels.
+- No streak counters or "perfect" badges.
+- No emotional rating prompts.
+
+#### Gamification: a cautious position
+
+Gamified dashboards exist and some studies explore them, but gamification can feed performance orientation and perfectionism. The "authentic, not overly advanced" brief suggests restraint. If anything, allow small, private markers of growth, such as a skill level-up, and avoid points, leaderboards and streaks. [onlinelibrary.wiley](https://onlinelibrary.wiley.com/doi/full/10.1111/jcal.12853)
+
+#### The "show me less / more" control
+
+A small, always-available control lets any student reduce the dashboard to a single card ("just tell me what to do next") or expand it to the full view. This preserves autonomy  and lets students self-select a density that suits them, without the system deciding.
+
+### 3.7 Return-work flow, refined
+
+Building on the earlier flow, here is the sequence with persona sensitivity:
+
+1. **Neutral notification:** "Feedback on your essay is ready."
+2. **Feedback card:** strength first, then one next step, both specific to the work.
+3. **Optional prediction compare:** if the student made a prediction, show it alongside.
+4. **"See your score" step:** the student taps to reveal. Teachers can set an immediate default for summative work.
+5. **Criterion breakdown and the "what this means" line.**
+6. **Paths:** Revise, Practise this skill, Ask my teacher, or Done for now.
+
+"Done for now" is a legitimate end state. Not every piece of feedback needs action today. Respecting that helps pressured students.
+
+### 3.8 Practice and revision, specified
+
+**Practice mode.** Ungraded, private, with the same quality of feedback . Items are tied to skills. A session is short by default, five to ten minutes, with a clear end. Errors are shown as information. The teacher sees only aggregate usage unless the student shares.
+
+**Revision.** Each assessment can offer revision with a teacher-set rule for how the final mark is computed. The student sees a targeted hint for the missed criterion, makes changes, and resubmits. The trail shows both attempts. Retakes improved perceptions of competence and autonomy . For rigor, the standard doesn't move. Only the number of attempts does, and teachers can limit them.
+
+**Stretch.** Optional, labelled as such, and never needed for a passing outcome. Strong students find them without being told they are "gifted."
+
+### 3.9 The "why this matters" line
+
+Each task can carry a one-sentence purpose, written by the teacher or suggested by AI and approved. For example, "Practising evidence-based arguments helps you win debates and write stronger applications." The line must be specific and honest. If a task is basic practice, say so: "This is routine practice to make the method automatic." Honesty builds trust with students who are suspicious of adult claims about relevance.
+
+***
+
+## 4. Teacher workflow and product requirements document
+
+### 4.1 Teacher context and needs
+
+Teachers are the product's other user and the gatekeepers. If the product adds work, they will not use it. This draft is based on the capabilities discussed in this conversation, and I haven't retrieved teacher-workload statistics in this round, so the requirements below are design reasoning rather than measured findings. A short field study with teachers should validate them.
+
+Teacher needs fall into six jobs:
+
+1. **Create** tasks and assessments quickly, with clear criteria.
+2. **Assign** to the right students at the right level.
+3. **Review** submissions and give feedback efficiently.
+4. **Decide** on grades with defensible evidence.
+5. **Notice** who needs attention, without a flood of data.
+6. **Communicate** with students and parents.
+
+### 4.2 Teacher workflow, step by step
+
+#### Workflow A: Plan and create
+
+1. The teacher opens the Builder and picks a unit or skill.
+2. They describe the task, or choose a template (essay, problem set, project, short quiz).
+3. The Builder suggests criteria in student-friendly language, mapped to skills, with Core, Solid and Stretch tiers. The teacher edits.
+4. The Builder drafts the task text, supporting materials and an optional "why this matters" line. The teacher edits and approves.
+5. The teacher chooses settings by preset (Traditional, Balanced, Growth-focused) and adjusts individual settings if wanted.
+6. Optional: set a short "show what you know" pre-check that can exempt practice.
+
+AI model use here follows the earlier routing design, with task-level model choice from the Teacher Portal and a session-level choice in the Builder. Keep it simple. Most teachers will use "Recommended."
+
+#### Workflow B: Assign
+
+1. The teacher assigns to a class, group or individual.
+2. Differentiation is by **path, not by label**: the same core task, with practice, scaffolds or stretch options attached to different students. The teacher may assign scaffolds or stretch to named students or let students opt in.
+3. Due dates and a revision window are set. The workload view warns if the class has heavy overlap with other tasks, as a practical way to protect pressured students.
+
+#### Workflow C: Review and feedback
+
+1. Submissions arrive in a **review queue** sorted by need, not by name. The queue groups similar responses, which is valuable for common-response assessments and a feature that existing tools such as Gradescope offer for efficiency .
+2. For each submission, AI drafts specific feedback tied to the rubric and quoted from the student's work, plus a suggested score per criterion. The teacher sees the draft with evidence highlighted.
+3. The teacher accepts, edits or rejects. A **specificity check** flags vague comments.
+4. The teacher can add a one-tap **"noticed"** note: a short, specific, human comment about something the student did well or tried.
+5. Grades are confirmed by the teacher. AI never finalises a grade.
+6. The teacher releases feedback with the configured reveal sequence.
+
+Time-saving mechanisms include comment banks, pattern grouping (similar to the AI pattern identification some platforms describe ), and quick keyboard actions.
+
+#### Workflow D: Revision and follow-up
+
+1. Revisions return to a **diff view** showing what changed since the last attempt, so review is quick.
+2. The teacher confirms whether the criterion is now met.
+3. Updated grades follow the teacher's chosen rule (best, latest or average).
+
+#### Workflow E: Notice and support
+
+1. The **Class Pulse** view shows a small number of items: students who haven't opened feedback, students who haven't started, tasks with unusually low scores, and students who appear to be working at a very different pace.
+2. Each item is framed as a possible conversation: "May benefit from a check-in," with a suggested one-line opener. Items don't carry labels like "at risk."
+3. Teachers can dismiss, snooze or act on each item. Dismissals teach the system what's useful.
+4. Strong students who coast are included: "Finished early and skipped stretch twice" is a signal worth a different kind of conversation.
+
+#### Workflow F: Communicate with parents
+
+1. A weekly digest, if enabled, with teacher-editable summaries. The default leads with learning and effort and includes grades and trajectory.
+2. Suggestions for supportive conversation starters.
+3. A setting to turn off grade-first messaging for families where it may cause harm. The teacher or school can decide the default.
+
+### 4.3 Product requirements document
+
+#### 4.3.1 Purpose and goals
+
+**Purpose.** Papertrail helps students understand and grow their abilities and helps teachers support them efficiently. It keeps grades honest and useful while reducing their ability to harm motivation.
+
+**Goals.**
+- G1: More students act on feedback (revise, practise, ask).
+- G2: Teachers spend less time on repetitive grading and more on human feedback.
+- G3: Students report a stronger sense of competence and autonomy, using short optional pulse questions about the work, not emotions.
+- G4: No decline in achievement outcomes relative to standard practice.
+- G5: Teachers can configure the philosophy without learning a new vocabulary.
+
+**Non-goals.**
+- Not a mental-health or diagnostic tool.
+- Not a full LMS replacement.
+- Not a surveillance or proctoring system.
+- Not a gamified engagement product.
+
+#### 4.3.2 Users and permissions
+
+| Role | Access |
+|---|---|
+| Student | Own work, feedback, skills, practice, notes |
+| Teacher | Class work, review queue, Class Pulse, settings within school rules |
+| Administrator | School policies, approved models, locks on settings, audit logs |
+| Parent or guardian | Child's summary view, if enabled by school |
+
+#### 4.3.3 Functional requirements
+
+Priority key: **P0** needed for first release, **P1** soon after, **P2** later.
+
+**Student experience**
+
+| ID | Requirement | Priority |
+|---|---|---|
+| S1 | Feedback-first return flow with optional immediate grade, controlled by teacher defaults | P0 |
+| S2 | Criterion breakdown and "what this grade means" line on every score | P0 |
+| S3 | Revision flow with attempt history | P0 |
+| S4 | Practice mode: ungraded, private, skill-linked | P0 |
+| S5 | My Trail home with Next up, Fresh feedback, Skills, Trail, Notes | P0 |
+| S6 | "Show me less / more" density control | P1 |
+| S7 | Predict-then-compare self-assessment, optional | P1 |
+| S8 | Stretch tier tasks and "propose your own" | P1 |
+| S9 | "I'm lost on this part" action routing to teacher with simpler explanation | P1 |
+| S10 | "Why this matters" line on tasks | P1 |
+| S11 | Workload week view and quiet hours | P1 |
+| S12 | Evidence portfolio for student-chosen work | P2 |
+| S13 | Opt-in peer comparison view | P2 |
+| S14 | "Show what you know" pre-check with skip-ahead | P1 |
+
+**Teacher experience**
+
+| ID | Requirement | Priority |
+|---|---|---|
+| T1 | Builder with criteria suggestions and tiers (Core, Solid, Stretch) | P0 |
+| T2 | Review queue with grouping of similar responses | P0 |
+| T3 | AI-drafted feedback with highlighted evidence; teacher accepts, edits, rejects | P0 |
+| T4 | Teacher-confirmed grades only; AI never finalises | P0 |
+| T5 | Philosophy presets and settings | P0 |
+| T6 | Specificity check on feedback | P1 |
+| T7 | One-tap "noticed" notes | P1 |
+| T8 | Revision diff view | P1 |
+| T9 | Class Pulse with a small, actionable set of items | P1 |
+| T10 | Differentiation by path (scaffold, stretch) | P1 |
+| T11 | Parent digest with teacher editing | P2 |
+| T12 | Workload overlap warning | P2 |
+
+**Platform and AI**
+
+| ID | Requirement | Priority |
+|---|---|---|
+| A1 | Model catalog and task routing, as designed in the earlier Teacher Portal investigation | P0 |
+| A2 | Audit log of model, rubric version, inputs, outputs, teacher edits | P0 |
+| A3 | No silent model substitution for final grades | P0 |
+| A4 | Consistency checks via second-model sampling with teacher review of disagreements | P1 |
+| A5 | Data minimisation when sending to models; clear retention rules | P0 |
+| A6 | Behavioural signals used only to offer help, never to label | P0 |
+| A7 | Student-visible explanation of what signals are used, with opt-out | P1 |
+
+#### 4.3.4 User stories
+
+- *As a student who finds school boring,* I want to skip what I already know and tackle a harder question, so my time feels used well.
+- *As a student who is behind,* I want one small thing to do next and feedback that tells me what I did right, so I can start without feeling stupid.
+- *As a student under pressure,* I want to see that I've met the standard and what I learned, so I can stop polishing and rest.
+- *As a student,* I want to see my score after I've read the feedback, and to be able to see it right away if I choose.
+- *As a teacher,* I want AI to draft rubric-based feedback I can edit, so I spend my time on judgement and relationships.
+- *As a teacher,* I want a short list of students who might need a conversation, so I'm not drowning in dashboards.
+- *As a teacher,* I want to set a school-appropriate philosophy with one choice and adjust only what I need.
+- *As a parent,* I want to understand how my child is doing and how to help, without being pushed to focus on one number.
+- *As an administrator,* I want to lock reporting-related settings and approve AI models and providers.
+
+#### 4.3.5 Non-functional requirements
+
+- **Simplicity.** A new teacher can create and assign a task in under five minutes. A new student can find their next task in under ten seconds.
+- **Performance.** AI-drafted feedback within a short, predictable time; show progress rather than a blank wait. Provide fallback per the earlier design when a model is unavailable.
+- **Accessibility.** Plain language, readable at lower reading levels, screen-reader support, and the option to simplify any explanation.
+- **Privacy.** Minimum necessary data to models, clear retention, no hidden profiling, transparent signals, and compliance with applicable student-data rules for the deployment region.
+- **Safety.** Content safeguards on AI outputs to students. Escalation path to humans for concerning content, with school-defined procedures.
+- **Reliability.** Preserve drafts and attempt history through outages.
+- **Auditability.** Every grade can be traced to its criteria, model use and teacher decision.
+
+#### 4.3.6 Settings (Teacher Portal)
+
+This extends the Assessment Philosophy section from the earlier investigation.
+
+| Setting | Options | Default |
+|---|---|---|
+| Grade reveal | Immediately / after feedback / after set time | After feedback |
+| Revision | None / one / unlimited in window | One |
+| Revised grade counts as | Best / latest / average | Best |
+| Practice mode | Off / available / suggested | Suggested |
+| Stretch tier | Off / available | Available |
+| Pre-check skip-ahead | Off / on | Off |
+| Class comparison | Off / opt-in for students | Off |
+| Predictions shown to students | Off / opt-in | Off |
+| Help offers | Off / on, student can opt out | On |
+| Parent digest | Off / learning-first / grade-first | Learning-first |
+| Quiet hours | Set times | Evenings and weekends |
+
+Three presets bundle these: **Traditional**, **Balanced** and **Growth-focused**. Administrators can lock settings required for reporting.
+
+#### 4.3.7 Success metrics
+
+| Metric | Why it matters |
+|---|---|
+| Share of students opening feedback before the grade | Whether sequencing works  |
+| Revision rate and improvement | Whether feedback leads to action  |
+| Practice sessions per student | Use of safe spaces  |
+| Skill-level progression | Mastery over scores |
+| Time from feedback to action | Usability of feedback |
+| Teacher time per submission | Workflow efficiency |
+| Teacher edit rate on AI feedback | AI draft quality |
+| Teacher use of "noticed" notes | Human connection |
+| Opt-out rate for help offers | Whether nudges feel intrusive |
+| Optional pulse: "I know what to work on next" and "I can do this" | Competence and direction, measured about the work |
+| Achievement outcomes vs. baseline | Ensure motivation gains don't cost learning  |
+
+Include segmented analysis by student pattern (for example, high versus low prior achievement) to confirm the product isn't helping one group at another's expense. Do this at an aggregate level to avoid profiling individuals.
+
+#### 4.3.8 Release plan
+
+**Release 1 (core).** S1–S5, T1–T5, A1–A3, A5–A6. This delivers feedback-first, revision, practice, My Trail, Builder with tiers, the review queue with AI-drafted feedback, and the safeguards.
+
+**Release 2 (depth).** S6–S11, S14, T6–T10, A4, A7. This adds density control, self-assessment, stretch and proposals, "I'm lost," purpose lines, workload view, noticed notes, Class Pulse, and consistency checks.
+
+**Release 3 (breadth).** S12–S13, T11–T12. Portfolio, opt-in comparison, parent digest, workload warnings.
+
+#### 4.3.9 Open questions
+
+- How will the platform integrate with existing school gradebooks and reporting?
+- Which age ranges are in scope? The evidence differs between primary, secondary and tertiary students.
+- Who owns the "behaviour signal" policy, and what do students and parents agree to?
+- What is the escalation process if AI-generated content or student messages indicate risk?
+- What languages and reading levels are required?
+
+***
+
+## 5. Measurement, risks and how to stay authentic
+
+### 5.1 Validating the empathy
+
+The persona insights above come from published research on specific populations, plus design reasoning. They are not Papertrail user findings. Before trusting them, test them.
+
+- **Interview students from each situation**, in a setting where they feel safe and are not being graded. Ask about specific recent school moments, not about feelings in the abstract.
+- **Shadow teachers** during grading and feedback for a week. Time the real steps.
+- **Prototype test the return-work flow** with a handful of students. Watch what they tap first.
+- **Test the language.** Read feedback and microcopy to teenagers and ask what sounds fake.
+- **Include parents**, particularly in high-pressure contexts, and check whether the default digest reduces or raises tension.
+
+### 5.2 Risks
+
+**Adaptive framing misfires.** A system that adapts to behaviour may misread a student. Keep adaptation to ordering and tone, provide the student with the density control, and never hide results.
+
+**Dashboards may do little.** A systematic review found modest effects on motivation and attitudes. The dashboard should be a convenience for finding the next step, not the main driver. The main drivers are feedback quality, revision and the human relationship. [dl.acm](https://dl.acm.org/doi/pdf/10.1145/3636555.3636884)
+
+**Predictions can hurt.** The predictive-dashboard result  means any forecasting feature needs an opt-in and careful testing. [link.springer](https://link.springer.com/article/10.1007/s11423-021-09998-z)
+
+**Comparison cuts both ways.** Some evidence suggests above-average feedback can lower performance-avoidance goals, while other evidence shows peer comparison is unwelcome to many students  and changes behaviour in uneven ways. Keep it off by default and opt-in. [research.monash](https://research.monash.edu/en/publications/same-graph-different-data-a-usability-study-of-a-student-facing-d/)
+
+**AI feedback can be generic or wrong.** Generic feedback undermines the product's authenticity. Require evidence-linked feedback, apply the specificity check, and keep teachers in control of grades.
+
+**Teacher overload.** If features add steps, teachers will drop them. Hold to the "AI drafts, teacher approves with one tap" principle and cut anything that adds clicks without saving time.
+
+**Rigor erosion.** Revision and "not yet" language could slide into lowered standards. Keep criteria fixed, track whether revised work genuinely meets them, and monitor achievement data .
+
+**Wellbeing overreach.** Behavioural signals shouldn't be treated as diagnoses. Escalate to humans and school processes. Don't build hidden profiles.
+
+**Research limits.** Several sources are higher-education or discipline-specific, and some gifted-education material is from practitioner sources. The consistent direction across the stronger sources is useful, but effect sizes for your students are unknown. [giftedchallenges.blogspot](https://giftedchallenges.blogspot.com/2016/02/what-causes-gifted-underachievement.html)
+
+### 5.3 Keeping it "not overly advanced"
+
+A discipline for scope:
+
+- **Five student surfaces:** My Trail, Feedback, Practice, Skills, Trail timeline.
+- **Four teacher surfaces:** Builder, Review queue, Class Pulse, Settings.
+- **One idea per screen.** If a screen needs two explanations, split it or cut it.
+- **Defaults do the work.** Presets mean most teachers never open the advanced settings.
+- **Say no to gamification, rankings and predictions** in the first releases.
+- **Use real language.** Test microcopy with actual students.
+
+### 5.4 Feeling authentic: a copy and tone guide
+
+| Situation | Avoid | Prefer |
+|---|---|---|
+| Returning work | "Great job!" | "Your second example backs up your claim well." |
+| Unmet criterion | "You failed this section." | "Evidence isn't there yet. Here's one way to add it." |
+| Suggesting practice | "You need to practise more." | "Want a five-minute warm-up on this?" |
+| Stretch task | "For advanced students" | "Optional: a harder version if you want it" |
+| After a low score | "Don't worry!" | "This score reflects four criteria. Two were strong." |
+| Parent digest | "Score dropped 6 points" | "Working on structure this week. Ask about their essay plan." |
+| Student is stuck | "Are you feeling stressed?" | "Want it simpler, or an example?" |
+| Done | "Perfect!" | "You've met the standard. You can stop here." |
+
+### 5.5 The four students, one more time
+
+A strong student who hates school opens Papertrail and sees a short check that lets them skip repetition, then a real choice of how to show what they know. Nobody calls them gifted. The work is just not a waste of their time.
+
+A weaker student who hates school sees one small task and a note about something they did right. When they get stuck, they tap "I'm lost on this part" and get a simpler explanation, without anyone watching. Their first attempt scores low, and the feedback says what to fix first. They revise, and the trail shows improvement. A teacher's one-line note says they noticed.
+
+A pressured student sees what they learned this week, a clear sign that they've met the standard, and a quiet evening. Their parents see a digest that starts with learning. The grades are all still there, and they are no longer the only way the student gets to feel they are doing well. Grades remain protective, as the burnout research suggests. [pubmed.ncbi.nlm.nih](https://pubmed.ncbi.nlm.nih.gov/40839155/)
+
+A middle student finds their next task in seconds, reads feedback, makes a small revision, and sees a skill tick up a level. Nobody has told them they're special, and they feel a little more capable.
+
+Across all four, the same facts are true. The grades are honest. The standard doesn't move. What differs is how much weight the number carries, how safe it is to try, and whether the next step is visible. That is the empathy this product needs, built into defaults rather than declared in marketing.
+
+If you tell me the age range and whether this is for a single school, a tuition centre or a wider rollout, I can tighten the PRD scope, cut the first release to the smallest viable set, and draft the microcopy for the return-work flow.

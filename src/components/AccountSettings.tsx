@@ -11,6 +11,14 @@ import {
   readLocalJson,
   saveDisplayPreferences,
 } from '../lib/storageUtils';
+import {
+  CustomPaletteDefinition,
+  TasteSignalEvent,
+  applyCustomPaletteToDom,
+  detectModeFromHex,
+} from '../lib/customPaletteEngine';
+import { CustomPaletteStudio } from './CustomPaletteStudio';
+import { QuotaAccessConsole } from './QuotaAccessConsole';
 import { TeacherAvatarCustomizer } from './TeacherAvatarWidget';
 import { Button, Field, Notice, Toggle } from './UI';
 
@@ -140,6 +148,8 @@ export function AccountSettings({
 
       <DisplayPreferences profile={profile} workspace={workspace} onPaletteChange={onPaletteChange} />
 
+      <QuotaAccessConsole />
+
       <section className="section-card ai-settings-card">
         <div className="section-heading">
           <div>
@@ -177,20 +187,36 @@ function DisplayPreferences({
     };
   });
 
+  const [presetTasteEvents, setPresetTasteEvents] = useState<TasteSignalEvent[]>([]);
+
   useEffect(() => {
     saveDisplayPreferences(profile.id, preferences);
   }, [profile.id, preferences]);
 
-  const update = (key: keyof DisplayPrefs, value: string | boolean | number) => {
+  const update = (key: keyof DisplayPrefs, value: string | boolean | number | null) => {
     setPreferences((current) => ({ ...current, [key]: value }));
     if (key === 'palette' && typeof value === 'string') {
       const normalized = normalizePalette(value);
+      applyCustomPaletteToDom(null);
+      setPreferences((current) => ({ ...current, palette: normalized, customPaletteId: null }));
+      const picked = USER_PALETTES.find((p) => p.id === normalized);
+      if (picked) {
+        setPresetTasteEvents((prev) => [
+          ...prev.slice(-19),
+          {
+            paletteId: picked.id,
+            swatches: picked.swatches,
+            mode: detectModeFromHex(picked.swatches[0] || '#14100E'),
+          },
+        ]);
+      }
       onPaletteChange?.(normalized);
       workspace.updateProfile({ palette: normalized }).catch(() => {});
     }
   };
 
   return (
+    <>
     <section className="section-card display-preferences-card">
       <div className="section-heading">
         <div>
@@ -303,5 +329,18 @@ function DisplayPreferences({
           : 'Saved on this device. You can change these whenever you need.'}
       </small>
     </section>
+
+    <CustomPaletteStudio
+      userId={profile.id}
+      activeCustomId={preferences.customPaletteId || null}
+      presetEvents={presetTasteEvents}
+      onSelectCustomPalette={(pal: CustomPaletteDefinition) => {
+        setPreferences((current) => ({ ...current, customPaletteId: pal.id }));
+      }}
+      onClearCustomPalette={() => {
+        setPreferences((current) => ({ ...current, customPaletteId: null }));
+      }}
+    />
+    </>
   );
 }

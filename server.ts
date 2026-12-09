@@ -26,6 +26,22 @@ import {
 import { filterResourcesByHierarchy } from './src/lib/subjectHierarchy.ts';
 import { ensureDatabaseSchema } from './src/db/index.ts';
 import {
+  aiQuotaEnforcementMiddleware,
+  registerAdaptiveAndQuotaRoutes,
+} from './src/server/adaptiveRoutes.ts';
+import {
+  completeChatTextWithFallback,
+  completeJsonWithFallback,
+  type AiProviderId,
+  type AiTaskKind,
+} from './src/server/aiGateway.ts';
+import { STUDENT_HELP_STYLES, findCatalogModel } from './src/lib/modelCatalog.ts';
+import { evaluateSebPreflight } from './src/lib/sebPreflight.ts';
+import {
+  buildOfflineChatReply,
+  buildOfflineLearningTaskResult,
+} from './src/lib/offlineAiEngine.ts';
+import {
   authenticateLocalUser,
   claimTeacherRole,
   createGuestUser,
@@ -1314,7 +1330,9 @@ async function startServer() {
     throw err;
   }
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '30mb' }));
+  app.use(aiQuotaEnforcementMiddleware());
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 
@@ -1728,7 +1746,14 @@ async function startServer() {
    * Opens directly into the locked Papertrail Exam Terminal (Student Code + Test Code).
    */
   app.get('/api/seb/universal.seb', (req, res) => {
-    const origin = resolveRequestOrigin(req);
+    const rawOverride = String(req.query?.publicOrigin || '').trim();
+    let origin = resolveRequestOrigin(req);
+    if (rawOverride) {
+      try {
+        const u = new URL(rawOverride);
+        if (u.protocol === 'https:' || isLocalHostName(u.host)) origin = u.origin;
+      } catch {}
+    }
     const customQuit = String(req.query?.quit || '').trim();
     const quitHash = hashSebQuitPassword(customQuit || DEFAULT_SEB_QUIT_PASSWORD);
     const xml = generateSebConfigXml({
@@ -2028,6 +2053,55 @@ async function startServer() {
     }
   });
 
+  app.get('/api/seb/ping', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cleanCode = String(req.query?.code || '').trim().toUpperCase();
+    const host = String(req.get('host') || '');
+    res.json({
+      ok: true,
+      pong: true,
+      serverTime: new Date().toISOString(),
+      host,
+      code: cleanCode || null,
+      allowStandardBrowser: cleanCode ? isSebTestingBypassEnabled(cleanCode) : false,
+    });
+  });
+
+  app.post('/api/seb/testing-bypass', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const cleanCode = String(req.body?.code || '').trim().toUpperCase();
+      if (!cleanCode) {
+        res.status(400).json({ error: 'Assessment code is required.' });
+        return;
+      }
+      const enabled = req.body?.enabled !== false;
+      const dbCfg = await lookupAssessmentSebConfig(cleanCode).catch(() => null);
+      const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '').catch(() => null);
+      const isOwner = Boolean(dbCfg?.ownerUid && req.uid && dbCfg.ownerUid === req.uid);
+      const isTeacher = Boolean(user && String((user as any).role || '').toLowerCase() === 'teacher');
+      if (!isOwner && !isTeacher) {
+        res.status(403).json({ error: 'Only the assessment teacher/owner can enable Standard Browser Testing Mode.' });
+        return;
+      }
+      const existing = sebSyncedRegistry.get(cleanCode);
+      sebSyncedRegistry.set(cleanCode, {
+        code: cleanCode,
+        title: existing?.title || dbCfg?.title || cleanCode,
+        subject: existing?.subject,
+        deliveryMode: existing?.deliveryMode || dbCfg?.deliveryMode || 'seb',
+        quitPasswordHash: existing?.quitPasswordHash || dbCfg?.quitPasswordHash || hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+        isUntimed: existing?.isUntimed,
+        allowResume: existing?.allowResume,
+        allowStandardBrowser: enabled,
+        lockdownUrl: existing?.lockdownUrl,
+        syncedAt: new Date().toISOString(),
+      });
+      res.json({ ok: true, code: cleanCode, allowStandardBrowser: enabled });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not update SEB testing bypass.' });
+    }
+  });
+
   app.get('/api/seb/status/:code', async (req, res) => {
     try {
       const cleanCode = String(req.params.code || '').trim().toUpperCase();
@@ -2059,6 +2133,60 @@ async function startServer() {
     }
   });
 
+  app.get('/api/seb/preflight/:code', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const cleanCode = String(req.params.code || '').trim().toUpperCase();
+      const dbCfg = cleanCode ? await lookupAssessmentSebConfig(cleanCode).catch(() => null) : null;
+      const memCfg = cleanCode ? sebSyncedRegistry.get(cleanCode) || null : null;
+      const rawOverride = String(req.query?.publicOrigin || '').trim();
+      let origin = resolveRequestOrigin(req);
+      if (rawOverride) {
+        try {
+          const u = new URL(rawOverride);
+          if (u.protocol === 'https:' || isLocalHostName(u.host)) origin = u.origin;
+        } catch {}
+      }
+      const active = dbCfg || memCfg;
+      const customQuitParam = req.query?.customQuit === '1';
+      const requireHashParam = req.query?.requireHash === '1';
+      const hashParam = String(req.query?.hash || '').trim();
+      const lockdownUrlParam = String(req.query?.lockdownUrl || '').trim();
+      const hasCustomQuitPassword =
+        customQuitParam ||
+        Boolean(
+          (dbCfg?.quitPasswordHash || memCfg?.quitPasswordHash) &&
+            (dbCfg?.quitPasswordHash || memCfg?.quitPasswordHash) !==
+              hashSebQuitPassword(DEFAULT_SEB_QUIT_PASSWORD),
+        );
+
+      const report = evaluateSebPreflight({
+        code: cleanCode,
+        origin,
+        synced: Boolean(active),
+        deliveryMode: dbCfg?.deliveryMode || memCfg?.deliveryMode || 'seb',
+        lockdownUrl: lockdownUrlParam || memCfg?.lockdownUrl || dbCfg?.lockdownUrl || '',
+        hasCustomQuitPassword,
+        requireHashLock: requireHashParam || Boolean((dbCfg as any)?.sebRequireHash),
+        configKeyHash: hashParam || String((dbCfg as any)?.sebConfigKeyHash || ''),
+        allowStandardBrowser: Boolean(memCfg?.allowStandardBrowser),
+        userAgent: String(req.get('user-agent') || ''),
+        configKeyHeader: String(req.get('x-safeexambrowser-configkeyhash') || ''),
+        requestHashHeader: String(req.get('x-safeexambrowser-requesthash') || ''),
+      });
+
+      res.json({
+        ok: true,
+        code: cleanCode,
+        serverTime: new Date().toISOString(),
+        quitUrl: `${origin}/api/seb/quit`,
+        ...report,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not run SEB pre-flight check.' });
+    }
+  });
+
   app.get('/api/seb/config/:code', async (req, res) => {
     try {
       const cleanCode = String(req.params.code || '').trim().replace(/\.seb$/i, '').toUpperCase().replace(/\s+/g, '');
@@ -2077,7 +2205,14 @@ async function startServer() {
         (rawSebToken && verifyPapertrailToken(rawSebToken) ? rawSebToken : '') ||
         ticketRec?.signedToken ||
         '';
-      const origin = resolveRequestOrigin(req);
+      const rawOverride = String(req.query?.publicOrigin || '').trim();
+      let origin = resolveRequestOrigin(req);
+      if (rawOverride) {
+        try {
+          const u = new URL(rawOverride);
+          if (u.protocol === 'https:' || isLocalHostName(u.host)) origin = u.origin;
+        } catch {}
+      }
       const startParams = new URLSearchParams();
       startParams.set('code', cleanCode);
       startParams.set('seb', '1');
@@ -2348,7 +2483,6 @@ async function startServer() {
 
   app.post('/api/ai-learning', async (req, res) => {
     try {
-      const ai = createGeminiClient();
       const body = req.body || {};
       const bodyExamples = Array.isArray(body.training_examples) ? body.training_examples : [];
       let dbExamples: any[] = [];
@@ -2366,8 +2500,9 @@ async function startServer() {
         (taskName === 'paper' && (body.use_online_data !== false || body.difficulty === 'toughest')) ||
         taskName === 'suggest_subject_criteria';
 
-      if (wantsOnlineGrounding) {
+      if (wantsOnlineGrounding && String(process.env.GEMINI_API_KEY || '').trim().length >= 8) {
         try {
+          const ai = createGeminiClient();
           const board = inferCurriculumBoard(
             String(body.ib_programme || body.programme || body.curriculum || ''),
             String(body.board || ''),
@@ -2407,10 +2542,11 @@ async function startServer() {
         const uid = await resolveOptionalUid(req);
         const excerptChunks: string[] = [];
         if (Array.isArray(body.resource_excerpts)) {
-          for (const ex of body.resource_excerpts.slice(0, 10)) {
-            if (ex && typeof ex === 'object' && (ex.title || ex.text)) {
+          for (const ex of body.resource_excerpts.slice(0, 12)) {
+            const excerptText = String(ex?.extracted_text || ex?.text || '').trim();
+            if (ex && typeof ex === 'object' && (ex.title || excerptText)) {
               excerptChunks.push(
-                `[RESOURCE: ${String(ex.title || 'Reference')}]\n${String(ex.text || '').slice(0, 2600)}`,
+                `[RESOURCE: ${String(ex.title || 'Reference')}]\n${excerptText.slice(0, 3200)}`,
               );
             }
           }
@@ -2466,23 +2602,49 @@ async function startServer() {
       }
 
       const spec = buildLearningTask(body, [...dbExamples, ...bodyExamples], onlineResearchContext, hierarchyResourceContext);
-      const response = await generateWithFallback(ai, {
-        contents: spec.prompt,
-        systemInstruction: spec.systemInstruction,
-        thinkingLevel: body.difficulty === 'toughest' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
-        responseMimeType: 'application/json',
-        responseSchema: spec.responseSchema,
+      const gwTask: AiTaskKind =
+        taskName === 'grading_assist' || taskName === 'grade_whole_paper'
+          ? 'grading_evaluation'
+          : taskName === 'paper' || taskName === 'answer_guides'
+            ? 'exam_generation'
+            : 'general_reasoning';
+      const preferredProviderRaw = String(body.preferred_provider || 'auto').trim().toLowerCase();
+      const preferredProvider = (
+        ['auto', 'gemini', 'anthropic', 'openai', 'mistral', 'openrouter'].includes(preferredProviderRaw)
+          ? preferredProviderRaw
+          : 'auto'
+      ) as AiProviderId | 'auto';
+      const preferredModel = String(body.preferred_model || '').trim() || undefined;
+
+      const gw = await completeJsonWithFallback<Record<string, any>>({
+        task: gwTask,
+        systemPrompt: spec.systemInstruction,
+        prompt: spec.prompt,
+        preferredProvider,
+        preferredModel,
+        geminiSchema: spec.responseSchema as any,
+        maxTokens: taskName === 'paper' ? 8192 : 4096,
       });
-      const text = response.text || '';
-      if (!text) {
-        res.status(502).json({ error: 'Gemini returned an empty response.' });
-        return;
-      }
-      const parsed = JSON.parse(text);
-      res.json(webSources.length ? { ...parsed, web_sources: webSources } : parsed);
+      const parsed = gw.data || {};
+      const modelMeta = findCatalogModel(gw.model);
+      res.json({
+        ...parsed,
+        ...(webSources.length ? { web_sources: webSources } : {}),
+        _meta: {
+          provider: gw.provider,
+          model: gw.model,
+          displayName: modelMeta?.displayName || gw.model,
+          fallbackTriggered: gw.fallbackTriggered,
+          fallbackNotice: gw.fallbackNotice,
+        },
+      });
     } catch (error) {
-      const formatted = formatGeminiError(error, 'Gemini request failed.');
-      res.status(formatted.status).json({ error: formatted.message });
+      const formatted = formatGeminiError(error, 'Cloud AI providers were unreachable.');
+      const fallback = buildOfflineLearningTaskResult(
+        req.body || {},
+        `${formatted.message} Generated using Papertrail Offline Engine.`,
+      );
+      res.json(fallback);
     }
   });
 
@@ -3001,50 +3163,49 @@ async function startServer() {
 
   app.post('/api/ai/chat', async (req, res) => {
     try {
-      const ai = createGeminiClient();
       const message = String(req.body?.message || '').trim();
       if (!message) {
         res.status(400).json({ error: 'Enter a message first.' });
         return;
       }
       const mode = String(req.body?.mode || 'general');
-      const roleContext = String(req.body?.role || 'teacher');
+      const roleContext = req.body?.role === 'student' ? 'student' : 'teacher';
       const extraContext = String(req.body?.context || '');
+      const helpStyleId = String(req.body?.helpStyle || '').trim();
+      const helpStyleMeta = STUDENT_HELP_STYLES.find((s) => s.id === helpStyleId);
       const useSearch =
         Boolean(req.body?.useSearch) || mode === 'standout_arguments' || mode === 'search_stats';
-      const requestedModel =
-        useSearch || req.body?.model !== 'gemini-3.5-flash-lite'
-          ? 'gemini-4-hydrogen'
-          : 'gemini-3.5-flash-lite';
+      const preferredModel = String(req.body?.model || '').trim() || undefined;
+      const preferredProvider = (String(req.body?.provider || 'auto').trim() || 'auto') as
+        | AiProviderId
+        | 'auto';
+      const preset = String(req.body?.preset || '').trim() || undefined;
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-24) : [];
-      const history = rawHistory
+      const history: Array<{ role: 'user' | 'assistant'; content: string }> = rawHistory
         .filter((item: any) => item && typeof item.content === 'string' && item.content.trim())
         .map((item: any) => ({
-          role: item.role === 'assistant' || item.role === 'model' ? 'model' : 'user',
-          parts: [{ text: String(item.content).slice(0, 6000) }],
+          role: item.role === 'assistant' || item.role === 'model' ? 'assistant' : 'user',
+          content: String(item.content).slice(0, 6000),
         }));
 
-      const chat = ai.chats.create({
-        model: requestedModel,
+      const baseSystem = buildChatSystemInstruction(mode, roleContext, extraContext);
+      const systemInstruction = helpStyleMeta?.directive
+        ? `${baseSystem}\n\nResponse style preference: ${helpStyleMeta.directive}`
+        : baseSystem;
+
+      const result = await completeChatTextWithFallback({
+        message: message.slice(0, 8000),
+        systemInstruction,
         history,
-        config: {
-          systemInstruction: buildChatSystemInstruction(mode, roleContext, extraContext),
-          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(requestedModel === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : {}),
-        },
+        role: roleContext,
+        preferredProvider,
+        preferredModel,
+        preset,
+        useSearch,
       });
 
-      const response = await chat.sendMessage({ message: message.slice(0, 8000) });
-      const text = response.text || '';
-      if (!text) {
-        res.status(502).json({ error: 'Assistant returned an empty reply.' });
-        return;
-      }
-
-      // Extract optional structured paper questions if present
+      const text = result.reply;
       let draftedQuestions: unknown[] | null = null;
       const jsonMatch = text.match(/```json\s*([\s\S]*?)```/i);
       if (jsonMatch) {
@@ -3058,17 +3219,25 @@ async function startServer() {
         }
       }
 
-      const sources = useSearch ? extractWebSources(response) : [];
-
       res.json({
         reply: text,
-        model: requestedModel,
+        model: result.model,
+        provider: result.provider,
+        displayName: result.displayName,
+        fallbackTriggered: result.fallbackTriggered,
+        fallbackNotice: result.fallbackNotice,
         draftedQuestions,
-        sources,
+        sources: result.sources,
       });
     } catch (error) {
-      const formatted = formatGeminiError(error, 'Chat request failed.');
-      res.status(formatted.status).json({ error: formatted.message });
+      const formatted = formatGeminiError(error, 'Cloud AI providers were unreachable.');
+      const offline = buildOfflineChatReply({
+        message: String(req.body?.message || ''),
+        mode: String(req.body?.mode || 'general'),
+        role: req.body?.role === 'student' ? 'student' : 'teacher',
+        reasonNotice: `${formatted.message} Answered with Papertrail Offline Engine.`,
+      });
+      res.json(offline);
     }
   });
 
@@ -4086,10 +4255,15 @@ async function startServer() {
       const sebCfg = await lookupAssessmentSebConfig(code);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const guestCode = String((req as any).guestCode || '').toUpperCase();
+        const isDynamicSebTicket = Boolean(
+          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
+        );
         const sebCheck = isSebHandshakeValid(req, {
           ...sebCfg,
           ownerPreview,
           allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+          isDynamicSebTicket,
         });
         if (!sebCheck.valid) {
           res.status(403).json({
@@ -4162,10 +4336,15 @@ async function startServer() {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const guestCode = String((req as any).guestCode || '').toUpperCase();
+        const isDynamicSebTicket = Boolean(
+          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
+        );
         const sebCheck = isSebHandshakeValid(req, {
           ...sebCfg,
           ownerPreview,
           allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+          isDynamicSebTicket,
         });
         if (!sebCheck.valid) {
           res.status(403).json({
@@ -4198,10 +4377,15 @@ async function startServer() {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const guestCode = String((req as any).guestCode || '').toUpperCase();
+        const isDynamicSebTicket = Boolean(
+          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
+        );
         const sebCheck = isSebHandshakeValid(req, {
           ...sebCfg,
           ownerPreview,
           allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+          isDynamicSebTicket,
         });
         if (!sebCheck.valid) {
           res.status(403).json({
@@ -4226,10 +4410,15 @@ async function startServer() {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
       if (sebCfg?.deliveryMode === 'seb') {
         const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+        const guestCode = String((req as any).guestCode || '').toUpperCase();
+        const isDynamicSebTicket = Boolean(
+          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
+        );
         const sebCheck = isSebHandshakeValid(req, {
           ...sebCfg,
           ownerPreview,
           allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
+          isDynamicSebTicket,
         });
         if (!sebCheck.valid) {
           res.status(403).json({
@@ -5182,6 +5371,9 @@ async function startServer() {
       res.status(500).json({ error: error?.message || 'Failed to compute student analytics.' });
     }
   });
+
+  /* ---------- Adaptive Engine, Custom Palette AI, YouTube Plugin & Enterprise Quota Console ---------- */
+  registerAdaptiveAndQuotaRoutes(app);
 
   /* ---------- Unmatched API JSON Fallback & Static SPA / Vite Middleware ---------- */
 

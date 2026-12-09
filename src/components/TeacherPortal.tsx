@@ -12,6 +12,7 @@ import {
   FileDown,
   FilePlus2,
   GraduationCap,
+  Layers,
   LayoutDashboard,
   Link2,
   Plus,
@@ -19,6 +20,7 @@ import {
   Save,
   Search,
   Settings2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
@@ -47,6 +49,26 @@ import {
   computeExactTemplateTotals,
 } from '../lib/examBlueprint';
 import { useTeacherAvatar } from './TeacherAvatarWidget';
+import { TeachingAiConfigPanel } from './TeachingAiConfigPanel';
+import { QuickStartGuideCard, SAMPLE_BIOLOGY_DRAFT } from './QuickStartGuideCard';
+import {
+  QuickStartTourModal,
+  hasCompletedQuickStartTour,
+} from './QuickStartTourModal';
+import { ClassInsightEmpathyCard } from './ClassInsightEmpathyCard';
+import { emitSyncStatus } from './SyncStatusIndicator';
+import { AssessmentPhilosophyCard } from './AssessmentPhilosophyCard';
+import {
+  TEACHER_NOTICED_TEMPLATES,
+  checkFeedbackSpecificity,
+  loadAssessmentPhilosophy,
+  recordTeacherNoticedNote,
+} from '../lib/growthCompanion';
+import {
+  gradeAssessmentOffline,
+  gradeQuestionOffline,
+  type OfflineAssessmentGradeReport,
+} from '../lib/offlineGrader';
 import {
   DynamicCriterionTarget,
   DynamicQuestionType,
@@ -90,6 +112,16 @@ import { MathText } from './MathText';
 import { AccountSettings } from './AccountSettings';
 import { BulkExportModal } from './BulkExportModal';
 import { SubjectManager } from './SubjectManager';
+import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
+import { LibraryImportCenter } from './LibraryImportCenter';
+import { GradingDiscrepancyModal } from './GradingDiscrepancyModal';
+import {
+  applyGradingResolution,
+  validateGradesAgainstMetadata,
+  type GradingResolutionAction,
+} from '../lib/gradingValidator';
+import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
+import { QuestionBankManager } from './QuestionBankManager';
 
 export function TeacherPortal({
   profile,
@@ -118,8 +150,10 @@ export function TeacherPortal({
   const [criteria, setCriteria] = useState<any[]>([]);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState('');
+  const [studioDraft, setStudioDraft] = useState<{ nonce: number; questions: any[] } | null>(null);
   const [noticeTone, setNoticeTone] = useState<'info' | 'success' | 'error'>('info');
   const [schemaNotice, setSchemaNotice] = useState('');
+  const [tourOpen, setTourOpen] = useState<boolean>(() => !hasCompletedQuickStartTour());
   const [builder, setBuilder] = useState<any>(null);
   const [chosenAssessment, setChosenAssessment] = useState('');
   const [activeAttempt, setActiveAttempt] = useState<any>(null);
@@ -216,12 +250,36 @@ export function TeacherPortal({
     showNotice(`Structured "${draft.title}" into neat sections. Review and save when ready.`, 'success');
   };
 
+  useEffect(() => {
+    const onShortcut = (evt: Event) => {
+      const action = (evt as CustomEvent<{ action?: string }>)?.detail?.action;
+      if (action === 'open_ai_settings') {
+        setBuilder(null);
+        setActiveAttempt(null);
+        setTab('ai_settings');
+      } else if (action === 'open_ai_studio') {
+        setBuilder(null);
+        setActiveAttempt(null);
+        setTab('studio');
+      } else if (action === 'new_assessment') {
+        setActiveAttempt(null);
+        setBuilder({ isNew: true });
+      }
+    };
+    window.addEventListener('papertrail:shortcut', onShortcut);
+    return () => window.removeEventListener('papertrail:shortcut', onShortcut);
+  }, []);
+
   const teacherLinks: Array<[string, string, React.ComponentType<{ size?: number }>]> = [
     ['overview', 'Overview', LayoutDashboard],
     ['assessments', 'Assessments', ClipboardList],
+    ['question_bank', 'Question Bank', Layers],
+    ['import', 'Import Center', Upload],
+    ['studio', 'AI Studio', Sparkles],
     ['subjects', 'Subject Manager', BookOpen],
     ['submissions', 'Submissions', Users],
     ['analytics', 'Analytics', BarChart3],
+    ['ai_settings', 'AI Settings', SlidersHorizontal],
     ['account', 'Account', Settings2],
   ];
 
@@ -232,6 +290,7 @@ export function TeacherPortal({
       active={tab}
       setActive={(key) => {
         setTab(key);
+        setBuilder(null);
         setActiveAttempt(null);
         setNotice('');
       }}
@@ -259,7 +318,11 @@ export function TeacherPortal({
           subjects={subjects}
           criteria={criteria}
           teacherName={profile.display_name}
-          injectedQuestions={chatbotDraft}
+          injectedQuestions={
+            studioDraft && (!chatbotDraft || studioDraft.nonce >= chatbotDraft.nonce)
+              ? studioDraft
+              : chatbotDraft
+          }
           onCancel={() => setBuilder(null)}
           onOpenCopyPaper={() => setCopyPaperOpen(true)}
           onOpenGrader={(attempt, paper) => {
@@ -268,6 +331,7 @@ export function TeacherPortal({
             setActiveAttempt(attempt);
           }}
           onSaved={async (info) => {
+            emitSyncStatus({ phase: 'syncing' });
             if (info?.keepOpen) {
               if (info.paper) {
                 setBuilder((prev: any) => ({
@@ -283,6 +347,11 @@ export function TeacherPortal({
               await load();
               showNotice(info?.message || 'Assessment saved.', 'success');
             }
+            emitSyncStatus({
+              phase: demoMode ? 'demo' : 'synced',
+              lastSavedAt: Date.now(),
+              label: info?.paper?.title ? `Saved "${info.paper.title}"` : 'Assessment saved.',
+            });
             if (info?.schemaWarning) setSchemaNotice(info.schemaWarning);
           }}
         />
@@ -297,17 +366,74 @@ export function TeacherPortal({
       ) : (
         <>
           {tab === 'overview' && (
-            <TeacherOverview
-              assessments={assessments}
-              busy={busy}
-              onCreate={() => openBuilder(null)}
-              onQuickCreate={() => setQuickMakerOpen(true)}
-              onCopyPaper={() => setCopyPaperOpen(true)}
-              onEdit={openBuilder}
-              onDelete={(item) => setPendingDelete(item)}
-              onNavigate={setTab}
-            />
+            <>
+              <QuickStartGuideCard
+                assessmentCount={assessments.length}
+                onTrySampleQuiz={() => {
+                  setBuilder({
+                    isNew: true,
+                    initialDraft: {
+                      ...SAMPLE_BIOLOGY_DRAFT,
+                      nonce: Date.now(),
+                    },
+                  });
+                  showNotice(
+                    'Loaded the 10-mark Sample Biology Quiz — edit, export JSON/PDF, or publish right away.',
+                    'success',
+                  );
+                }}
+                onOpenAiStudio={() => setTab('studio')}
+                onOpenImport={() => setTab('import')}
+                onOpenPaletteStudio={() => {
+                  window.dispatchEvent(new CustomEvent('papertrail:open-palette-studio'));
+                }}
+                onStartTour={() => setTourOpen(true)}
+              />
+              <TeacherOverview
+                assessments={assessments}
+                busy={busy}
+                onCreate={() => openBuilder(null)}
+                onQuickCreate={() => setQuickMakerOpen(true)}
+                onCopyPaper={() => setCopyPaperOpen(true)}
+                onEdit={openBuilder}
+                onDelete={(item) => setPendingDelete(item)}
+                onNavigate={setTab}
+              />
+              <ClassInsightEmpathyCard
+                assessments={assessments}
+                onOpenAiStudio={() => setTab('studio')}
+                onOpenAnalytics={() => setTab('analytics')}
+              />
+            </>
           )}
+          <QuickStartTourModal
+            open={tourOpen}
+            onClose={() => setTourOpen(false)}
+            onTrySampleQuiz={() => {
+              setBuilder({
+                isNew: true,
+                initialDraft: {
+                  ...SAMPLE_BIOLOGY_DRAFT,
+                  nonce: Date.now(),
+                },
+              });
+              showNotice(
+                'Loaded the 10-mark Sample Biology Quiz — edit, export JSON/PDF, or publish right away.',
+                'success',
+              );
+            }}
+            onOpenAiStudio={() => {
+              setBuilder(null);
+              setTab('studio');
+            }}
+            onOpenSubmissions={() => {
+              setBuilder(null);
+              setTab('submissions');
+            }}
+            onOpenPaletteStudio={() => {
+              window.dispatchEvent(new CustomEvent('papertrail:open-palette-studio'));
+            }}
+          />
           {tab === 'assessments' && (
             <AssessmentList
               workspace={workspace}
@@ -342,11 +468,65 @@ export function TeacherPortal({
                 setChosenAssessment(id);
                 setTab('submissions');
               }}
+              onOpenImportCenter={() => setTab('import')}
               onRefresh={load}
+              teacherName={profile.display_name}
+              criteria={criteria}
+            />
+          )}
+          {tab === 'question_bank' && (
+            <QuestionBankManager
+              workspace={workspace}
+              onNotice={showNotice}
+              onSendToBuilder={(questions, meta) => {
+                if (!questions || !questions.length) return;
+                setActiveAttempt(null);
+                setStudioDraft({ nonce: Date.now(), questions });
+                setBuilder({ isNew: true });
+                showNotice(
+                  `Loaded ${questions.length} TEA question${questions.length === 1 ? '' : 's'}${meta?.title ? ` from ${meta.title}` : ''} into Paper Builder.`,
+                  'success',
+                );
+              }}
+            />
+          )}
+          {tab === 'import' && (
+            <LibraryImportCenter
+              workspace={workspace}
+              subjects={subjects}
+              existingAssessments={assessments}
+              actorName={profile.display_name}
+              onImported={load}
+              onOpenAiStudio={() => setTab('studio')}
+            />
+          )}
+          {tab === 'studio' && (
+            <AdaptiveIntelligenceHub
+              userId={profile.id}
+              role="teacher"
+              workspace={workspace}
+              subjects={subjects}
+              criteria={criteria}
+              onInsertDraftQuestions={(questions, meta) => {
+                if (!questions || !questions.length) return;
+                setActiveAttempt(null);
+                setStudioDraft({ nonce: Date.now(), questions });
+                setBuilder({ isNew: true });
+                showNotice(
+                  `Loaded ${questions.length} generated question${questions.length === 1 ? '' : 's'}${meta?.title ? ` from "${meta.title}"` : ''} into Paper Builder.`,
+                  'success',
+                );
+              }}
             />
           )}
           {tab === 'subjects' && (
-            <SubjectManager workspace={workspace} subjects={subjects} criteria={criteria} onChanged={load} />
+            <SubjectManager
+              workspace={workspace}
+              subjects={subjects}
+              criteria={criteria}
+              onChanged={load}
+              onOpenAiStudio={() => setTab('studio')}
+            />
           )}
           {tab === 'submissions' && (
             <SubmissionsPanel
@@ -370,6 +550,12 @@ export function TeacherPortal({
                 }
               }}
             />
+          )}
+          {tab === 'ai_settings' && (
+            <div className="page-stack">
+              <AssessmentPhilosophyCard />
+              <TeachingAiConfigPanel />
+            </div>
           )}
           {tab === 'account' && (
             <AccountSettings profile={profile} workspace={workspace} onPaletteChange={onChangePalette} />
@@ -590,7 +776,10 @@ function AssessmentList({
   onCopyLink,
   onPractice,
   onSubmissions,
+  onOpenImportCenter,
   onRefresh,
+  teacherName = '',
+  criteria = [],
 }: {
   workspace: WorkspaceClient;
   assessments: any[];
@@ -606,13 +795,34 @@ function AssessmentList({
   onCopyLink: (code: string) => void;
   onPractice: (item: any) => void;
   onSubmissions: (id: string) => void;
+  onOpenImportCenter?: () => void;
   onRefresh: () => void;
+  teacherName?: string;
+  criteria?: any[];
 }) {
   const teacherAvatar = useTeacherAvatar();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
+  const [singlePdfTarget, setSinglePdfTarget] = useState<{ assessment: any; questions: any[] } | null>(null);
+  const [singlePdfLoadingId, setSinglePdfLoadingId] = useState('');
+
+  const openSinglePdfExport = async (item: any) => {
+    setSinglePdfLoadingId(item.id);
+    try {
+      const bundle = await workspace.getAssessmentsForBulkExport([item.id]);
+      const match = bundle?.[0];
+      setSinglePdfTarget({
+        assessment: match?.paper || item,
+        questions: Array.isArray(match?.questions) ? match.questions : [],
+      });
+    } catch {
+      setSinglePdfTarget({ assessment: item, questions: [] });
+    } finally {
+      setSinglePdfLoadingId('');
+    }
+  };
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState('');
   const [exportItems, setExportItems] = useState<Array<{ paper: any; questions: any[] }>>([]);
@@ -731,6 +941,11 @@ function AssessmentList({
           {selectedIds.length > 0 && (
             <Button type="button" variant="secondary" onClick={openBulkExport}>
               <Printer size={16} /> Bulk export pack ({selectedIds.length})
+            </Button>
+          )}
+          {onOpenImportCenter && (
+            <Button type="button" variant="secondary" onClick={onOpenImportCenter}>
+              <Upload size={15} /> Bulk Import (CSV / JSON)
             </Button>
           )}
           {onCopyPaper && (
@@ -892,6 +1107,15 @@ function AssessmentList({
                         >
                           <Settings2 size={15} /> Edit
                         </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={singlePdfLoadingId === item.id}
+                          onClick={() => void openSinglePdfExport(item)}
+                          title="Export formatted print-ready PDF (student copy, teacher mark scheme, results report, or grading matrix)"
+                        >
+                          <FileDown size={15} /> {singlePdfLoadingId === item.id ? 'Loading…' : 'Export PDF'}
+                        </Button>
                         <Button variant={item.status === 'open' ? 'quiet' : 'secondary'} onClick={() => onToggleStatus(item)}>
                           {item.status === 'open' ? 'Pause access' : 'Publish paper'}
                         </Button>
@@ -968,6 +1192,20 @@ function AssessmentList({
         loading={exportLoading}
         error={exportError}
         onClose={() => setExportOpen(false)}
+      />
+      <AssessmentPdfExportModal
+        open={Boolean(singlePdfTarget)}
+        onClose={() => setSinglePdfTarget(null)}
+        assessment={singlePdfTarget?.assessment || null}
+        questions={singlePdfTarget?.questions || []}
+        criteria={criteria}
+        authorName={teacherName}
+        institutionName={teacherAvatar?.institution || 'Papertrail Academic Studio'}
+        onExported={(filename) => {
+          setMatrixPdfNotice(`Downloaded ${filename}`);
+          window.setTimeout(() => setMatrixPdfNotice(''), 3400);
+          setSinglePdfTarget(null);
+        }}
       />
     </div>
   );
@@ -1106,6 +1344,7 @@ function Grader({
   const [printGrades, setPrintGrades] = useState(true);
   const [aiBusyId, setAiBusyId] = useState('');
   const [wholePaperBusy, setWholePaperBusy] = useState(false);
+  const [offlineGradeReport, setOfflineGradeReport] = useState<OfflineAssessmentGradeReport | null>(null);
   const [savedPrompts, setSavedPrompts] = useState<SavedGradingPrompt[]>([]);
   const [selectedPromptId, setSelectedPromptId] = useState('');
   const [customPromptText, setCustomPromptText] = useState('');
@@ -1205,11 +1444,107 @@ function Grader({
         answer: answerText(response?.answer),
       });
       if (data?.suggestion) setAiSuggestions((current) => ({ ...current, [question.id]: data.suggestion }));
-    } catch (error) {
-      onNotice(messageOf(error) || 'Gemini feedback assistant is unavailable right now.');
+    } catch {
+      const localItem = gradeQuestionOffline(
+        {
+          id: question.id,
+          label: question.label || '',
+          question_type: question.question_type,
+          prompt: question.prompt,
+          marks: Number(question.marks || 0),
+          options: question.options,
+          correct_option: question.correct_option,
+          answer_key: question.answer_key || '',
+          rubric: question.rubric || '',
+        },
+        response?.answer ?? answerText(response?.answer),
+      );
+      setAiSuggestions((current) => ({
+        ...current,
+        [question.id]: {
+          suggested_marks: localItem.suggested_score,
+          feedback: `[Local ${localItem.status_label} · ${localItem.confidence} confidence] ${localItem.feedback}`,
+          offline: true,
+        },
+      }));
+      onNotice('Cloud AI unavailable — generated a provisional local rubric draft.');
     } finally {
       setAiBusyId('');
     }
+  };
+
+  const gradeEntirePaperOffline = async (autoTriggered = false) => {
+    const gradables = questions.filter(isGradableQuestion);
+    if (!gradables.length) return;
+    const responseMap: Record<string, unknown> = {};
+    for (const q of gradables) {
+      const resp = responses.find((r) => r.question_id === q.id);
+      responseMap[q.id] = resp?.answer ?? '';
+    }
+    const report = gradeAssessmentOffline(
+      gradables.map((q) => ({
+        id: q.id,
+        label: q.label || '',
+        question_type: q.question_type,
+        prompt: q.prompt,
+        marks: Number(q.marks || 0),
+        options: q.options,
+        correct_option: q.correct_option,
+        answer_key: q.answer_key || '',
+        rubric: q.rubric || '',
+      })),
+      responseMap,
+    );
+    setOfflineGradeReport(report);
+
+    const nextMap: Record<string, any> = { ...grades };
+    for (const item of report.items) {
+      const q = gradables.find((x) => x.id === item.question_id);
+      if (!q) continue;
+      const existing = nextMap[q.id];
+      const isPending = item.status === 'pending_review';
+      const prefix =
+        item.status === 'definitive'
+          ? '[Local check · Definitive]'
+          : item.status === 'insufficient_evidence'
+            ? '[Local check · Blank/insufficient]'
+            : item.status === 'pending_review'
+              ? '[Pending teacher review]'
+              : `[Provisional · ${item.confidence} confidence]`;
+      nextMap[q.id] = {
+        attempt_id: attempt.id,
+        question_id: q.id,
+        marks_awarded: isPending
+          ? Number(existing?.marks_awarded ?? 0)
+          : Math.max(0, Math.min(Number(q.marks || 0), Number(item.score ?? item.suggested_score ?? 0))),
+        criterion_marks: existing?.criterion_marks || {},
+        feedback: `${prefix} ${item.feedback}`.trim(),
+      };
+    }
+    setGrades(nextMap);
+    try {
+      await workspace.saveGrades(
+        attempt.id,
+        Object.values(nextMap).map((item) => ({
+          question_id: item.question_id,
+          marks_awarded: Number(item.marks_awarded || 0),
+          criterion_marks: item.criterion_marks || {},
+          feedback: item.feedback || '',
+        })),
+      );
+      setSaved(
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'Saved locally (offline)'
+          : 'Draft saved — review provisional items',
+      );
+    } catch {
+      setSaved('Draft kept locally — sync pending');
+    }
+    onNotice(
+      autoTriggered
+        ? 'Cloud AI returned an error — applied local offline grading draft and queued cloud retry. Achievement levels require teacher confirmation.'
+        : 'Local offline grading complete. Definitive and provisional raw points are separated; achievement levels require teacher confirmation.',
+    );
   };
 
   const gradeEntirePaperWithGemini = async () => {
@@ -1223,9 +1558,12 @@ function Grader({
         return {
           question_id: q.id,
           label: q.label || '',
+          question_type: q.question_type || '',
           prompt: q.prompt,
           source: q.source || '',
           marks: Number(q.marks || 0),
+          options: q.options,
+          correct_option: q.correct_option,
           answer_key: q.answer_key || '',
           criteria: (q.criteria || []).map((link: any) => ({
             criterion_id: link.criterion_id,
@@ -1248,7 +1586,12 @@ function Grader({
         items,
       });
       const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
-      if (!aiGrades.length) throw new Error('Gemini returned no grades for this script.');
+      if (!aiGrades.length) throw new Error('Cloud AI returned no grades for this script.');
+      if (data?.offlineReport) {
+        setOfflineGradeReport(data.offlineReport as OfflineAssessmentGradeReport);
+      } else {
+        setOfflineGradeReport(null);
+      }
       const nextMap: Record<string, any> = { ...grades };
       for (const q of gradables) {
         const match = aiGrades.find((g: any) => g.question_id === q.id);
@@ -1285,11 +1628,17 @@ function Grader({
           feedback: item.feedback || '',
         })),
       );
-      setSaved('All changes saved');
-      onNotice('Gemini graded the entire paper and auto-saved every question.');
-    } catch (err) {
-      setSaved('Save failed');
-      onNotice(messageOf(err) || 'Could not grade entire paper right now.');
+      if (data?.offlineFallback || data?.offlineReport) {
+        setSaved('Local draft saved — cloud retry queued');
+        onNotice(
+          'Cloud AI was busy — applied local offline grading draft and queued background sync. Achievement levels are not finalized.',
+        );
+      } else {
+        setSaved('All changes saved');
+        onNotice('AI graded the entire paper and auto-saved every question.');
+      }
+    } catch {
+      await gradeEntirePaperOffline(true);
     } finally {
       setWholePaperBusy(false);
     }
@@ -1329,27 +1678,118 @@ function Grader({
     });
   };
 
+  const [reconciledTotalOverride, setReconciledTotalOverride] = useState<number | null>(null);
+  const [resolverOpen, setResolverOpen] = useState(false);
+
+  const gradingReport = useMemo(() => {
+    const gq = questions.filter(isGradableQuestion).map((q: any) => ({
+      id: String(q.id),
+      label: q.label || String(q.position || ''),
+      marks: Number(q.marks || 0),
+      criteria: (q.criteria || []).map((c: any) => ({
+        criterion_id: String(c.criterion_id),
+        name: c.criterion?.name,
+        max_marks: Number(c.max_marks || 0),
+      })),
+    }));
+    const declaredMeta =
+      reconciledTotalOverride ??
+      (assessment?.total_points != null && Number(assessment.total_points) > 0
+        ? Number(assessment.total_points)
+        : assessment?.total_marks != null && Number(assessment.total_marks) > 0
+          ? Number(assessment.total_marks)
+          : null);
+    return validateGradesAgainstMetadata({
+      metadata: {
+        id: assessment?.id,
+        title: assessment?.title,
+        declaredTotalMarks: declaredMeta,
+        allowFractionalMarks: true,
+      },
+      questions: gq,
+      entries: Object.values(grades).map((item: any) => ({
+        question_id: String(item.question_id),
+        marks_awarded: Number(item.marks_awarded ?? 0),
+        criterion_marks: item.criterion_marks || {},
+        feedback: item.feedback || '',
+      })),
+    });
+  }, [questions, grades, assessment?.id, assessment?.title, assessment?.total_points, assessment?.total_marks, reconciledTotalOverride]);
+
+  const commitGradeEntries = useCallback(
+    async (entriesToSave: Array<{ question_id: string; marks_awarded: number; criterion_marks: Record<string, number>; feedback: string }>) => {
+      if (!entriesToSave.length) return;
+      if (timer.current) clearTimeout(timer.current);
+      setSaved('Saving…');
+      try {
+        await workspace.saveGrades(attempt.id, entriesToSave);
+        setSaved('All changes saved');
+      } catch (error) {
+        setSaved('Save failed');
+        onNotice(messageOf(error));
+      }
+    },
+    [workspace, attempt.id, onNotice],
+  );
+
   const persistGrades = useCallback(async () => {
     const entries = Object.values(grades);
     if (!entries.length) return;
-    if (timer.current) clearTimeout(timer.current);
-    setSaved('Saving…');
-    try {
-      await workspace.saveGrades(
-        attempt.id,
-        entries.map((item) => ({
-          question_id: item.question_id,
-          marks_awarded: Number(item.marks_awarded || 0),
-          criterion_marks: item.criterion_marks || {},
-          feedback: item.feedback || '',
-        })),
-      );
-      setSaved('All changes saved');
-    } catch (error) {
-      setSaved('Save failed');
-      onNotice(messageOf(error));
+    if (gradingReport.hasBlockingErrors) {
+      setSaved('Needs discrepancy check');
+      return;
     }
-  }, [grades, workspace, attempt.id, onNotice]);
+    await commitGradeEntries(
+      entries.map((item: any) => ({
+        question_id: item.question_id,
+        marks_awarded: Number(item.marks_awarded || 0),
+        criterion_marks: item.criterion_marks || {},
+        feedback: item.feedback || '',
+      })),
+    );
+  }, [grades, gradingReport.hasBlockingErrors, commitGradeEntries]);
+
+  const handleApplyGradingResolution = async (action: GradingResolutionAction) => {
+    const gq = questions.filter(isGradableQuestion).map((q: any) => ({
+      id: String(q.id),
+      label: q.label || String(q.position || ''),
+      marks: Number(q.marks || 0),
+    }));
+    const currentList = Object.values(grades).map((item: any) => ({
+      question_id: String(item.question_id),
+      marks_awarded: Number(item.marks_awarded ?? 0),
+      criterion_marks: item.criterion_marks || {},
+      feedback: item.feedback || '',
+    }));
+    const result = applyGradingResolution({
+      action,
+      questions: gq,
+      entries: currentList,
+    });
+    if (result.reconciledTotalMarks != null) {
+      setReconciledTotalOverride(result.reconciledTotalMarks);
+    }
+    const nextMap: Record<string, any> = { ...grades };
+    for (const e of result.entries) {
+      nextMap[e.question_id] = {
+        ...(nextMap[e.question_id] || { attempt_id: attempt.id, question_id: e.question_id }),
+        marks_awarded: e.marks_awarded,
+        criterion_marks: e.criterion_marks || {},
+        feedback: e.feedback || '',
+      };
+    }
+    setGrades(nextMap);
+    setResolverOpen(false);
+    await commitGradeEntries(
+      result.entries.map((e) => ({
+        question_id: e.question_id,
+        marks_awarded: Number(e.marks_awarded || 0),
+        criterion_marks: e.criterion_marks || {},
+        feedback: e.feedback || '',
+      })),
+    );
+    onNotice(`Resolved grading discrepancy (${action.label}) and saved validated scores.`);
+  };
 
   useEffect(() => {
     if (loading || !Object.keys(grades).length) return;
@@ -1397,6 +1837,67 @@ function Grader({
           </small>
         </div>
       </div>
+
+      {!loading && gradableQuestions.length > 0 && (
+        <div
+          className={
+            'grader-validation-strip ' +
+            (gradingReport.hasBlockingErrors
+              ? 'error'
+              : gradingReport.discrepancies.length > 0
+                ? 'warn'
+                : 'ok')
+          }
+        >
+          <span>
+            {gradingReport.discrepancies.length === 0 ? (
+              <>
+                <strong>Metadata verified:</strong> {gradingReport.questionMarksSum} / {gradingReport.declaredTotalMarks} marks · Raw{' '}
+                {gradingReport.awardedRawSum} ({gradingReport.percentage}%) · Level: <strong>{gradingReport.achievementLevel}</strong>
+              </>
+            ) : (
+              <>
+                <strong>
+                  {gradingReport.hasBlockingErrors ? 'Grading discrepancy blocked:' : 'Grading check notice:'}
+                </strong>{' '}
+                {gradingReport.discrepancies[0].title}
+                {gradingReport.discrepancies.length > 1
+                  ? ` (+${gradingReport.discrepancies.length - 1} more)`
+                  : ''}
+              </>
+            )}
+          </span>
+          {gradingReport.discrepancies.length > 0 && (
+            <Button type="button" variant="secondary" onClick={() => setResolverOpen(true)}>
+              Resolve discrepancy ({gradingReport.discrepancies.length})
+            </Button>
+          )}
+        </div>
+      )}
+
+      {resolverOpen && (
+        <GradingDiscrepancyModal
+          report={gradingReport}
+          assessmentTitle={assessment?.title || 'Assessment'}
+          onResolve={(action) => void handleApplyGradingResolution(action)}
+          onProceedAnyway={
+            !gradingReport.hasBlockingErrors
+              ? () => {
+                  setResolverOpen(false);
+                  void commitGradeEntries(
+                    Object.values(grades).map((item: any) => ({
+                      question_id: item.question_id,
+                      marks_awarded: Number(item.marks_awarded || 0),
+                      criterion_marks: item.criterion_marks || {},
+                      feedback: item.feedback || '',
+                    })),
+                  );
+                }
+              : undefined
+          }
+          onClose={() => setResolverOpen(false)}
+        />
+      )}
 
       {loading ? (
         <div className="loading-inline">
@@ -1470,14 +1971,26 @@ function Grader({
                   <option value="balanced">Standard Marker</option>
                 </select>
               </div>
-              <Button
-                type="button"
-                disabled={wholePaperBusy || !gradableQuestions.length}
-                onClick={gradeEntirePaperWithGemini}
-              >
-                <Sparkles size={15} />
-                {wholePaperBusy ? 'Grading entire paper…' : 'Gemini grade entire paper'}
-              </Button>
+              <div className="grader-ai-action-pair flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={wholePaperBusy || !gradableQuestions.length}
+                  onClick={() => gradeEntirePaperOffline(false)}
+                  title="Zero-API deterministic check for objective items and provisional rubric feedback for short answers"
+                >
+                  <CheckCircle2 size={15} />
+                  Grade offline (local)
+                </Button>
+                <Button
+                  type="button"
+                  disabled={wholePaperBusy || !gradableQuestions.length}
+                  onClick={gradeEntirePaperWithGemini}
+                >
+                  <Sparkles size={15} />
+                  {wholePaperBusy ? 'Grading entire paper…' : 'Gemini grade entire paper'}
+                </Button>
+              </div>
             </div>
             <textarea
               rows={2}
@@ -1497,6 +2010,28 @@ function Grader({
               </label>
               <span className="muted">Zero-inflation strict marking + breakthrough comeback guidance</span>
             </div>
+            {offlineGradeReport && (
+              <div className="offline-grade-banner" role="status" aria-live="polite">
+                <div className="offline-grade-banner-head">
+                  <strong>Local offline grading draft · Raw points only</strong>
+                  <div className="offline-grade-pills">
+                    <span className="og-pill is-def">
+                      Definitive: {offlineGradeReport.definitive_count} ({offlineGradeReport.definitive_marks} pts)
+                    </span>
+                    <span className="og-pill is-prov">
+                      Provisional: {offlineGradeReport.provisional_count} ({offlineGradeReport.provisional_marks} pts)
+                    </span>
+                    <span className="og-pill is-pend">
+                      Pending review: {offlineGradeReport.pending_count}
+                    </span>
+                  </div>
+                </div>
+                <span className="muted">
+                  Achievement level: {offlineGradeReport.achievement_level_status}.{' '}
+                  {offlineGradeReport.reporting_note}
+                </span>
+              </div>
+            )}
           </div>
           <div className="grading-layout">
             <div className="grading-questions">
@@ -1659,9 +2194,38 @@ function Grader({
                         rows={2}
                         value={grade.feedback || ''}
                         onChange={(e) => updateGrade(question, { feedback: e.target.value })}
-                        placeholder="Add a note for the student (visible after you publish)."
+                        placeholder="Point to one specific strength or missing step (visible after you publish)."
                       />
                     </Field>
+                    {loadAssessmentPhilosophy().feedbackSpecificityCheck &&
+                      checkFeedbackSpecificity(grade.feedback || '').isVague && (
+                        <div className="specificity-reminder" role="status">
+                          {checkFeedbackSpecificity(grade.feedback || '').hint}
+                        </div>
+                      )}
+                    <div className="teacher-noticed-bar">
+                      <span>What I noticed (human note):</span>
+                      <button
+                        type="button"
+                        className="chatbot-subtle-link"
+                        onClick={() => {
+                          const tmpl =
+                            TEACHER_NOTICED_TEMPLATES[index % TEACHER_NOTICED_TEMPLATES.length];
+                          const nextFb = grade.feedback
+                            ? `${grade.feedback.trim()} ${tmpl}`
+                            : tmpl;
+                          updateGrade(question, { feedback: nextFb });
+                          recordTeacherNoticedNote({
+                            studentId: attempt?.student_id || attempt?.student?.id,
+                            title: assessment?.title || `Question ${question.label || index + 1}`,
+                            note: tmpl,
+                          });
+                          onNotice('Added human observation and shared to the student’s Trail.');
+                        }}
+                      >
+                        + Notice effort / progress
+                      </button>
+                    </div>
                   </div>
                 </article>
               );

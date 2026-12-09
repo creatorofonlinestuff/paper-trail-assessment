@@ -83,6 +83,7 @@ export interface DisplayPrefs {
   contrast: string;
   typeface: string;
   palette: string;
+  customPaletteId?: string | null;
   readingRuler?: boolean;
   ttsRate?: number;
 }
@@ -93,6 +94,7 @@ export const DISPLAY_DEFAULTS: DisplayPrefs = {
   contrast: 'standard',
   typeface: 'sans',
   palette: 'espresso-gold',
+  customPaletteId: null,
   readingRuler: false,
   ttsRate: 0.95,
 };
@@ -148,6 +150,19 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
   root.dataset.appReadingRuler = cleanPrefs.readingRuler ? 'on' : 'off';
   root.dataset.appPalette = normalizedPalette;
   if (typeof window !== 'undefined') {
+    if (cleanPrefs.customPaletteId) {
+      const saved = readLocalJson<any[]>(`papertrail:custom-palettes:${userId}`) || [];
+      const found = saved.find((p) => p?.id === cleanPrefs.customPaletteId);
+      if (found) {
+        import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
+          applyCustomPaletteToDom(found);
+        }).catch(() => {});
+      }
+    } else if (root.dataset.appCustomPalette) {
+      import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
+        applyCustomPaletteToDom(null);
+      }).catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent('papertrail:display-prefs', { detail: cleanPrefs }));
   }
 }

@@ -1,0 +1,644 @@
+## Deeper investigation: fixing the contradictions
+
+Your criticism identifies the central architectural flaw: Papertrail is currently treating AI as a **text generator**, when it needs to operate as a **constrained assessment system**. A user asking for a 72-mark exam must receive exactly 72 marks; a user supplying written instructions, criteria, resource constraints, and topic weightings must see those constraints enforced—not loosely interpreted by a model.
+
+The same applies to palettes. A palette generator that returns generic pastel combinations is not “custom”; it is a template with a different name. It must derive structure from the user’s actual inputs—hex values, image colors, brand references, subject context, and accessibility constraints—then explain why each output follows from those inputs.
+
+## The core contradiction
+
+The current design has three contradictions:
+
+| Stated promise | Actual failure mode | Required correction |
+|---|---|---|
+| “One-click exam” | User must manually define sections, points, and question types | System infers a complete blueprint from syllabus, criteria, resources, and target marks |
+| “Custom AI palette” | Generic palette suggestions disconnected from user inputs | Deterministic color extraction plus user-controlled constraints, with AI only refining |
+| “Smart AI” | Cannot reliably follow numeric or structural instructions | Constraint solver validates every output before it reaches the user |
+| “Resource-aware” | Uploaded files are not connected to criteria or generated questions | Build a resource-criteria knowledge graph and require evidence links |
+| “AI-powered” | Sole dependence on one provider creates outages, cost risk, and lock-in | Multi-provider gateway, local fallbacks, task-specific routing |
+
+The product should never allow an AI response to become the source of truth. The source of truth should be a structured **assessment specification**: target marks, duration, syllabus coverage, assessment objectives, command words, difficulty, resource evidence, question types, and rubric rules. The AI fills that specification; validators ensure it obeys it.
+
+## Exam maker: constraint-first architecture
+
+The exam generator must be rebuilt around a **generate–validate–repair–approve** loop. The AI may propose questions, but a deterministic Python service must decide whether the result is acceptable.
+
+### Assessment specification
+
+Every exam begins as a machine-readable specification:
+
+```json
+{
+  "target_total_marks": 72,
+  "tolerance": 0,
+  "duration_minutes": 90,
+  "subject": "Biology",
+  "level": "IGCSE",
+  "paper_type": "Paper 2",
+  "syllabus_scope": ["3.1", "3.2", "3.3", "3.4"],
+  "assessment_objectives": {
+    "AO1": 24,
+    "AO2": 28,
+    "AO3": 20
+  },
+  "question_type_distribution": {
+    "multiple_choice": 8,
+    "short_response": 32,
+    "data_response": 20,
+    "extended_response": 12
+  },
+  "difficulty": {
+    "easy": 0.25,
+    "medium": 0.50,
+    "hard": 0.25
+  },
+  "required_resources": ["syllabus.pdf", "past_papers_2022_2024", "class_notes"],
+  "constraints": [
+    "total marks must equal 72",
+    "no question may exceed 12 marks",
+    "at least one practical-skills question",
+    "at least one graph-interpretation question",
+    "all questions must cite a syllabus objective"
+  ]
+}
+```
+
+The system should reject any generated exam whose marks do not sum to 72. It should not “approximately” meet the request. If the user asks for 72, 100, 50, or any custom total, the allocation engine must produce an exact total.
+
+### Blueprint generation
+
+Before writing a single question, Papertrail creates a blueprint. This is the missing layer that prevents superficial or incoherent papers.
+
+```text
+USER REQUEST
+“Create a 72-mark Biology Paper 2 on transport in cells,
+using my uploaded syllabus and past papers.”
+
+        ↓
+
+BLUEPRINT ENGINE
+1. Parse syllabus objectives and weightings
+2. Identify available evidence in resource library
+3. Select topics and skills
+4. Allocate marks by assessment objective
+5. Allocate marks by cognitive demand
+6. Allocate question types and timing
+7. Check constraints
+8. Produce a complete paper skeleton
+
+        ↓
+
+QUESTION GENERATOR
+Writes one question at a time into a fixed slot
+
+        ↓
+
+VALIDATOR
+Checks marks, coverage, difficulty, command words,
+resource links, duplicates, and rubric consistency
+
+        ↓
+
+REPAIR LOOP
+Regenerates or adjusts only failed components
+
+        ↓
+
+USER REVIEW
+User sees the blueprint, evidence, and final paper
+```
+
+This approach reflects constructive alignment: learning outcomes, teaching activities, assessment tasks, and criteria should be deliberately aligned rather than loosely related. 
+
+### Exact mark allocation
+
+The allocation engine should use integer programming or constraint satisfaction, not free-form AI reasoning. For a 72-mark paper, it must solve for a valid distribution such as:
+
+```text
+Target total: 72 marks
+
+AO1 Knowledge and understanding:       24 marks
+AO2 Application and analysis:          28 marks
+AO3 Evaluation and synthesis:          20 marks
+                                      --------
+Total:                                 72 marks
+
+Question-level allocation:
+Q1  Multiple choice       1 mark
+Q2  Multiple choice       1 mark
+Q3  Multiple choice       1 mark
+Q4  Multiple choice       1 mark
+Q5  Short response        3 marks
+Q6  Short response        4 marks
+Q7  Data response         6 marks
+Q8  Data response         8 marks
+Q9  Structured response   10 marks
+Q10 Extended response     12 marks
+Q11 Extended response     15 marks
+...
+Total:                   72 marks
+```
+
+The engine should support multiple valid solutions and allow the user to select among them:
+
+- **Exam-board style:** More structured questions, command words, and mark bands.
+- **Application-heavy:** More data, scenarios, and real-world contexts.
+- **Skill-diagnostic:** More granular questions for identifying gaps.
+- **Timed mock:** Balanced coverage and realistic pacing.
+- **Custom:** User-defined constraints, with automatic feasibility checking.
+
+If the requested distribution is impossible—for example, 72 marks but only 10 questions with a maximum of 5 marks each—the system should immediately explain the conflict and offer feasible alternatives. It should not silently generate 60 marks or invent extra questions.
+
+### Instruction following
+
+The AI must receive the specification in a structured form, not only as natural language. A prompt such as “make a 72-mark exam” is insufficient. The model should receive:
+
+- Exact target total.
+- Allowed mark values.
+- Required number of questions or question-type ranges.
+- Syllabus objectives and their weights.
+- Command-word rules.
+- Resource excerpts and citations.
+- Difficulty targets.
+- Forbidden topics or content.
+- Language, reading level, and accessibility requirements.
+- Rubric and mark-scheme format.
+
+Then the validator checks the output field by field:
+
+| Check | Failure example | Automatic response |
+|---|---|---|
+| Total marks | Questions total 68, not 72 | Reject and repair |
+| Mark values | A 7-mark question where only 1, 2, 3, 5, 8, and 10 are allowed | Constrain generation |
+| Command word | “Explain” used for a 1-mark recall item | Replace or regenerate |
+| Difficulty | All questions marked “hard” despite a balanced target | Rebalance |
+| Topic coverage | No questions on a required syllabus objective | Add or regenerate |
+| Resource grounding | Question uses content absent from resources | Flag as unverified or remove |
+| Duplicate content | Two questions test the same fact in the same way | Merge or regenerate |
+| Mark-scheme consistency | Mark scheme awards 9 marks for a 6-mark question | Reject |
+| Timing | 72 marks in 30 minutes | Warn or adjust duration |
+
+This is how the product becomes genuinely instruction-following: the model proposes, but constraints decide.
+
+## Resource-to-criteria graph
+
+The exam generator cannot be intelligent if resources remain disconnected files. Papertrail needs a structured **resource-criteria graph**.
+
+### Knowledge graph model
+
+```text
+Syllabus Objective
+   ├── Topic
+   │     ├── Learning outcome
+   │     ├── Key concept
+   │     └── Command word
+   ├── Resource
+   │     ├── PDF / DOCX / notes
+   │     ├── Video / transcript
+   │     ├── Past paper
+   │     └── Worksheet
+   ├── Assessment Criterion
+   │     ├── Achievement level
+   │     ├── Mark band
+   │     └── Evidence requirement
+   └── Generated Question
+         ├── Marks
+         ├── Difficulty
+         ├── Cognitive demand
+         ├── Correct answer
+         └── Rubric
+```
+
+Every generated question should store:
+
+- `source_resource_ids`
+- `syllabus_objective_ids`
+- `assessment_objective`
+- `criterion_ids`
+- `command_word`
+- `marks`
+- `difficulty`
+- `estimated_time_seconds`
+- `question_type`
+- `answer_key`
+- `mark_scheme`
+- `confidence_score`
+- `validation_status`
+
+This makes the product explainable. Instead of “AI generated this question,” the user sees: “This 6-mark question assesses AO2, links to objective 3.3, and is grounded in pages 14–16 of your class notes and Question 7 of the 2023 past paper.”
+
+## Multi-provider AI backend
+
+Papertrail should not depend on a single Gemini API key or Google AI Studio endpoint. It needs a provider-agnostic AI gateway with routing, fallback, cost control, caching, and observability.
+
+### Provider abstraction
+
+Build one internal API surface, such as:
+
+```text
+POST /ai/complete
+POST /ai/extract-document
+POST /ai/analyze-image
+POST /ai/generate-assessment
+POST /ai/generate-palette
+POST /ai/embed
+POST /ai/transcribe
+```
+
+The application should never import a vendor-specific SDK directly into business logic. Instead, use an adapter layer that translates Papertrail’s internal request format into provider-specific calls.
+
+Supported providers can include:
+
+| Provider type | Example use | Role |
+|---|---|---|
+| Google Gemini | Strong multimodal reasoning and document analysis | Primary or secondary model |
+| OpenAI | General reasoning, structured output, vision | Primary or fallback |
+| Anthropic Claude | Long-context analysis, careful writing, rubric reasoning | Premium reasoning route |
+| Mistral | Cost-efficient European routing option | Secondary or regional route |
+| OpenRouter | Access to multiple hosted models through one interface | Flexible routing layer |
+| Local open-weight model | Offline parsing, redaction, embeddings, basic classification | Privacy and outage fallback |
+| Self-hosted vision model | Diagram OCR and image understanding | Controlled on-premise option |
+
+A gateway with an abstraction layer, routing policies, and fallback chains reduces vendor lock-in and keeps the application usable when a provider fails, rate-limits, changes pricing, or deprecates a model. [konghq](https://konghq.com/blog/enterprise/how-to-switch-llm-providers-without-downtime)
+
+### Task-based routing
+
+Do not send every request to the most expensive model. Route by task:
+
+| Task | Preferred route | Fallback |
+|---|---|---|
+| Simple classification | Local model or low-cost API | Rule-based fallback |
+| OCR and document extraction | Vision model or specialized OCR service | Local OCR plus human review |
+| Diagram analysis | Multimodal model | OCR plus object detection, then human review |
+| Question generation | Strong reasoning model | Secondary model with stricter validation |
+| Mark-scheme generation | Strong reasoning model | Template-based generation |
+| Palette refinement | Small creative model | Deterministic color engine |
+| Embedding and search | Local embedding model | Hosted embedding provider |
+| Translation | Dedicated translation model | Multilingual LLM |
+
+The router should consider:
+
+- Task complexity.
+- Required context length.
+- Image or document input.
+- Cost ceiling.
+- Latency target.
+- User quota.
+- Privacy classification.
+- Provider health.
+- Previous quality scores for similar tasks.
+
+### Resilience and observability
+
+Every AI request should record:
+
+- Provider and model.
+- Prompt template version.
+- Input hashes, not necessarily raw private content.
+- Token usage and cost.
+- Latency.
+- Retry count.
+- Fallback provider.
+- Validation result.
+- User feedback.
+- Error category.
+
+If the primary provider fails, the gateway should retry within policy, then route to a fallback provider. If all hosted providers fail, the product should still support offline import, manual assessment creation, local search, deterministic palette generation, and PDF export.
+
+## Auto-Analyze Diagram
+
+Add an **Auto-Analyze Diagram** button directly inside the question editor. It should turn an uploaded image into structured, editable assessment material—not just a vague caption.
+
+### Button placement
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  QUESTION EDITOR                                                              │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Question 7 · 6 marks · Data response                                         │
+│                                                                              │
+│  ┌───────────────────────────────┐   ┌────────────────────────────────────┐ │
+│  │ IMAGE                         │   │ AI ANALYSIS                        │ │
+│  │                               │   │                                    │ │
+│  │  [Uploaded diagram]           │   │  Caption:                          │ │
+│  │                               │   │  “Graph showing rate of water      │ │
+│  │  [Replace] [Remove]           │   │   uptake by plant tissue across    │ │
+│  │                               │   │   increasing sucrose concentrations.”│
+│  │  [ Auto-Analyze Diagram ]     │   │                                    │ │
+│  │                               │   │  Key features:                     │ │
+│  │                               │   │  • X-axis: sucrose concentration   │ │
+│  │                               │   │  • Y-axis: percentage change in mass│
+│  │                               │   │  • Zero-change point at 0.35 M     │ │
+│  │                               │   │  • Downward trend after 0.35 M     │ │
+│  │                               │   │                                    │ │
+│  │                               │   │  Extracted data:                   │ │
+│  │                               │   │  0.00 M → +2.1%                    │ │
+│  │                               │   │  0.35 M → 0.0%                     │ │
+│  │                               │   │  1.00 M → -8.4%                    │ │
+│  │                               │   │                                    │ │
+│  │                               │   │  Suggested question:               │ │
+│  │                               │   │  “Explain the change in mass       │ │
+│  │                               │   │   between 0.00 M and 1.00 M.”      │ │
+│  └───────────────────────────────┘   └────────────────────────────────────┘ │
+│                                                                              │
+│  ☑ Insert caption into question                                              │
+│  ☑ Create data-response question                                             │
+│  ☑ Generate mark scheme                                                      │
+│  ☑ Link to syllabus objective 3.3                                            │
+│                                                                              │
+│  [ Save analysis ]   [ Regenerate ]   [ Edit manually ]                      │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### What the analysis should produce
+
+The feature should return structured JSON, not a paragraph of unstructured prose:
+
+```json
+{
+  "caption": "Graph showing percentage change in mass of plant tissue at different sucrose concentrations.",
+  "image_type": "line_graph",
+  "axes": {
+    "x": "Sucrose concentration / mol dm-3",
+    "y": "Percentage change in mass / %"
+  },
+  "key_features": [
+    "Positive change at low sucrose concentration",
+    "Zero change at approximately 0.35 mol dm-3",
+    "Negative change at higher sucrose concentrations"
+  ],
+  "extracted_data": [
+    {"x": 0.0, "y": 2.1},
+    {"x": 0.35, "y": 0.0},
+    {"x": 1.0, "y": -8.4}
+  ],
+  "possible_questions": [
+    {
+      "question": "Explain the change in mass between 0.00 M and 1.00 M sucrose concentration.",
+      "marks": 4,
+      "command_word": "Explain",
+      "assessment_objective": "AO2"
+    }
+  ],
+  "accessibility": {
+    "alt_text": "Line graph showing that percentage mass change decreases as sucrose concentration increases.",
+    "data_table": true
+  },
+  "confidence": 0.82,
+  "needs_human_review": true
+}
+```
+
+Vision-language models are designed for tasks including image captioning, visual question answering, OCR, chart and diagram understanding, and visual grounding. [orq](https://orq.ai/blog/llm-vendor-lock-in)
+
+### Human verification
+
+The AI output must be editable. It should distinguish between:
+
+- **High confidence:** “The graph clearly shows a downward trend.”
+- **Medium confidence:** “The zero-change point appears to be near 0.35 M.”
+- **Low confidence:** “The axis label is unclear; please confirm.”
+
+For scientific diagrams, mathematical graphs, maps, circuit diagrams, and language texts, a wrong extraction can create a wrong question. Therefore, the system should require confirmation before an AI-extracted value becomes part of an answer key or mark scheme.
+
+## Batch import for Resource Library
+
+Create a **Batch Import** tool that accepts a ZIP archive, folder upload, or multi-file selection. It should parse the archive, classify documents, extract metadata, and propose a clean library structure.
+
+### Import interface
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  BATCH IMPORT — RESOURCE LIBRARY                                              │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │                                                                        │  │
+│  │              Drag a ZIP archive or folder here                         │  │
+│  │                                                                        │  │
+│  │              or [ Choose files ]  [ Paste Google Drive link ]          │  │
+│  │                                                                        │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+│                                                                              │
+│  Detected archive: biology-unit-3-resources.zip                              │
+│  Files found: 42 · Estimated processing time: 2 minutes                      │
+│                                                                              │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │ AI-DETECTED STRUCTURE                                                  │  │
+│  │                                                                        │  │
+│  │ Biology                                                                │  │
+│  │ ├── Syllabus                                                           │  │
+│  │ │   └── IGCSE_Biology_Syllabus_2026.pdf                                │  │
+│  │ ├── Past Papers                                                        │  │
+│  │ │   ├── 2022_Paper_2.pdf                                               │  │
+│  │ │   ├── 2023_Paper_2.pdf                                               │  │
+│  │ │   └── 2024_Paper_2.pdf                                               │  │
+│  │ ├── Mark Schemes                                                       │  │
+│  │ │   ├── 2022_Paper_2_MS.pdf                                            │  │
+│  │ │   └── 2023_Paper_2_MS.pdf                                            │  │
+│  │ ├── Class Notes                                                        │  │
+│  │ │   ├── Osmosis_Notes.docx                                             │  │
+│  │ │   └── Transport_In_Cells.pdf                                         │  │
+│  │ ├── Videos                                                             │  │
+│  │ │   ├── Membrane_Transport.mp4                                         │  │
+│  │ │   └── Practical_Skills.mp4                                           │  │
+│  │ └── Worksheets                                                         │  │
+│  │     ├── Osmosis_Worksheet.pdf                                          │  │
+│  │     └── Graph_Skills_Worksheet.pdf                                     │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+│                                                                              │
+│  ☑ Extract titles from documents                                             │
+│  ☑ Detect subject, topic, level, and year                                    │
+│  ☑ Link past papers to mark schemes                                          │
+│  ☑ Create searchable transcripts for videos                                  │
+│  ☑ Extract questions and marks from papers                                   │
+│  ☑ Detect duplicate files                                                    │
+│  ☐ Make resources available to approved collaborators                        │
+│                                                                              │
+│  [ Review 42 items ]   [ Import all ]   [ Cancel ]                           │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Parsing pipeline
+
+The import pipeline should run in stages:
+
+1. **Secure intake:** Scan the archive, limit file size and count, and inspect file types.
+2. **Safe extraction:** Prevent path traversal, symlink attacks, and unexpected executable files.
+3. **File classification:** Identify PDFs, DOCX files, spreadsheets, images, videos, audio, presentations, and code.
+4. **Metadata extraction:** Read embedded metadata, filenames, folder names, and document text.
+5. **Content extraction:** Use OCR where needed, extract headings, tables, questions, marks, and objectives.
+6. **Semantic classification:** Infer subject, topic, level, resource type, difficulty, and assessment relevance.
+7. **Deduplication:** Compare file hashes, perceptual image hashes, and text similarity.
+8. **Review:** Show a preview table for user approval.
+9. **Commit:** Store files, metadata, embeddings, and graph relationships.
+10. **Audit:** Record the import batch, user, timestamp, decisions, and failures.
+
+### Security requirements
+
+ZIP archives are convenient but dangerous if treated as trusted containers. A malicious archive can contain path-traversal paths, symlink attacks, oversized files, or disguised executables. The importer must validate actual content, restrict accepted formats, and avoid trusting filenames or MIME types alone. 
+
+Required protections:
+
+- Reject archives with excessive file counts or uncompressed size.
+- Set a maximum extraction depth.
+- Reject path entries containing `..`, absolute paths, or unusual Unicode normalization.
+- Extract into an isolated temporary directory.
+- Refuse executable files unless explicitly enabled by an administrator.
+- Scan files for malware before storage.
+- Generate safe internal filenames rather than preserving user-supplied names.
+- Run OCR and parsing in isolated workers.
+- Limit concurrent processing to prevent denial-of-service.
+- Keep a complete import audit trail.
+
+## Better palette personalization
+
+The palette generator must become more custom by using **constraints and evidence**, not just a prompt such as “make a calm academic palette.”
+
+### Personal palette profile
+
+Create a palette profile based on explicit, non-invasive preferences:
+
+- Favorite hex values.
+- Rejected colors.
+- Preferred mood: calm, premium, warm, cool, editorial, bold.
+- Contrast preference: standard, high-contrast, or maximum readability.
+- Light, dark, or both modes.
+- Subject context.
+- Brand assets.
+- Accessibility needs.
+- Whether the user prefers muted, saturated, earthy, cool, or monochrome systems.
+
+The system should ask only two or three questions at first, then infer the rest from selections and corrections.
+
+### Why outputs feel generic
+
+Generic output usually happens because the model receives too little structured context. “Calm academic palette” can produce thousands of similar blue-gray systems. To make it custom, the generator needs:
+
+- A seed color or image.
+- A hue constraint.
+- A saturation range.
+- A lightness range.
+- A temperature preference.
+- A contrast floor.
+- A mood vector.
+- A subject context.
+- Examples the user likes or dislikes.
+- Explicit exclusions, such as “no purple” or “no neon green.”
+
+The UI should expose these constraints through intuitive controls, not technical jargon.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  CUSTOM PALETTE CONTROLS                                                      │
+│                                                                              │
+│  Base color                         [ #1E3A5F ]                              │
+│  Mood                               [ Calm academic ] [ Premium ] [ Editorial ]│
+│  Temperature                        Cool ─────────●────────── Warm            │
+│  Saturation                         Muted ─────●──────────── Vivid            │
+│  Contrast                           Soft ────────●────────── Strong           │
+│  Darkness                           Light ───────●────────── Deep             │
+│                                                                              │
+│  Avoid                                                                       │
+│  [ Neon ] [ Purple ] [ High saturation ] [ Pure black ]                      │
+│                                                                              │
+│  Lock these colors                                                           │
+│  🔒 #1E3A5F    🔒 #F7F5F0                                                    │
+│                                                                              │
+│  [ Generate locally ]   [ Refine with AI ]   [ Compare versions ]            │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Local-first generation
+
+The default “Generate” action should use the local deterministic engine and consume no AI quota. AI refinement should be optional and clearly labeled.
+
+The local engine can perform:
+
+- Color extraction from images.
+- Hue, saturation, and lightness transformations.
+- Palette harmony calculations.
+- Contrast ratio calculations.
+- Automatic darkening or lightening to meet accessibility thresholds.
+- Color-blind-safe adjustments.
+- Palette clustering.
+- Semantic role assignment.
+- Export to CSS variables and JSON design tokens.
+
+AI can then add value by:
+
+- Naming palettes.
+- Explaining the visual mood.
+- Suggesting subject-specific refinements.
+- Producing alternative creative directions.
+- Combining user feedback into a new proposal.
+- Explaining why a palette may feel disjointed.
+
+This preserves the “cool AI” feeling without making basic functionality dependent on credits.
+
+## Product principles
+
+Papertrail should follow five non-negotiable principles:
+
+1. **Constraints before generation.** The system must know the target before it creates content.
+2. **Evidence before claims.** Every generated question should link to a resource or be labeled as unverified.
+3. **Validation before display.** Invalid mark totals, broken rubrics, and unsupported claims should not reach the user.
+4. **User control by default.** AI suggests; the user approves, edits, or rejects.
+5. **No single point of failure.** Multiple providers, local capabilities, and manual workflows must remain available.
+
+## Implementation roadmap
+
+### Phase 1: Make constraints real
+
+- Build the assessment specification schema.
+- Implement exact mark-total validation.
+- Create the blueprint engine.
+- Prevent generation until the blueprint passes validation.
+- Add “why this paper looks like this” explanations.
+
+### Phase 2: Make resources useful
+
+- Build the batch ZIP importer.
+- Implement secure extraction and file classification.
+- Extract titles, topics, marks, questions, and objectives.
+- Create the resource-criteria graph.
+- Link generated questions to evidence.
+
+### Phase 3: Make AI reliable
+
+- Add the multi-provider gateway.
+- Implement provider adapters and fallback chains.
+- Add task-based routing and cost controls.
+- Build evaluation suites for instruction following, mark accuracy, and resource grounding.
+- Add confidence scores and human-review queues.
+
+### Phase 4: Make the interface distinctive
+
+- Rebuild the Palette Studio with local-first generation.
+- Add drag-and-drop semantic color slots.
+- Add image, hex, mood, and resource-derived inputs.
+- Show real product previews before applying a theme.
+- Add accessibility validation and versioned themes.
+
+### Phase 5: Make diagram intelligence useful
+
+- Add Auto-Analyze Diagram to the question editor.
+- Return structured captions, features, data, alt text, and question suggestions.
+- Require confirmation for extracted values.
+- Link visual analysis to syllabus objectives and generated questions.
+
+## Success metrics
+
+The product should measure whether it has actually improved:
+
+| Metric | Target |
+|---|---|
+| Mark-total accuracy | 100% of generated exams match requested total |
+| Constraint compliance | At least 99% before user review |
+| Resource grounding | At least 90% of questions cite a valid resource |
+| User edits per generated exam | Decrease over time |
+| Palette acceptance rate | Increase over time |
+| AI provider outage recovery | Automatic fallback with no user-facing failure |
+| Import success rate | At least 95% of valid files processed without manual repair |
+| Accessibility pass rate | 100% of shipped palettes meet required contrast thresholds |
+
+The real test is simple: if a user asks for a 72-mark exam based on their own syllabus and resources, Papertrail should produce a coherent 72-mark assessment with evidence-backed questions, a valid mark scheme, and a clear explanation of every design decision. If it cannot do that reliably, it is not yet an assessment studio—it is only a prompt interface.

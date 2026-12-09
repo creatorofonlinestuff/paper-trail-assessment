@@ -1,0 +1,587 @@
+import { sanitizePdfText } from './rubricExport';
+import { hexToRgbTuple } from './teacherAvatar';
+import {
+  AchievementScaleDefinition,
+  BUILT_IN_ACHIEVEMENT_SCALES,
+  evaluatePointsVsAchievement,
+} from './achievementScale';
+
+export type AssessmentPdfPreset =
+  | 'student_copy'
+  | 'teacher_copy'
+  | 'results_report'
+  | 'matrix_only'
+  | 'branded_export';
+
+export interface AssessmentPdfOptions {
+  preset: AssessmentPdfPreset;
+  scale?: AchievementScaleDefinition;
+  versionLabel?: string;
+  institutionName?: string;
+  authorName?: string;
+  accentHex?: string;
+  invigilatorNotes?: string;
+  permittedMaterials?: string;
+  teacherComment?: string;
+  strengths?: string;
+  gaps?: string;
+  nextActions?: string;
+  includeDigitalLink?: boolean;
+  digitalUrl?: string;
+  criteria?: Array<{ id?: string; name?: string; max_marks?: number; weighting?: string; descriptor?: string }>;
+  attempts?: Array<{
+    id?: string;
+    student_name?: string;
+    marks_awarded?: number;
+    total_marks?: number;
+    status?: string;
+    comment?: string;
+  }>;
+}
+
+function drawVectorQrStub(
+  doc: any,
+  seed: string,
+  x: number,
+  y: number,
+  size: number,
+  rgb: [number, number, number],
+) {
+  const cells = 11;
+  const cell = size / cells;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
+  doc.setLineWidth(0.75);
+  doc.rect(x - 2, y - 2, size + 4, size + 4, 'FD');
+
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+  for (let r = 0; r < cells; r++) {
+    for (let c = 0; c < cells; c++) {
+      const inFinder =
+        (r < 3 && c < 3) || (r < 3 && c >= cells - 3) || (r >= cells - 3 && c < 3);
+      if (inFinder) {
+        const isBorder =
+          r === 0 || r === 2 || c === 0 || c === 2 ||
+          r === cells - 1 || r === cells - 3 || c === cells - 1 || c === cells - 3;
+        const isCenter = (r === 1 && c === 1) || (r === 1 && c === cells - 2) || (r === cells - 2 && c === 1);
+        if (isBorder || isCenter) {
+          doc.rect(x + c * cell, y + r * cell, cell, cell, 'F');
+        }
+      } else {
+        const bit = ((hash >>> ((r * cells + c) % 24)) ^ (r * 7 + c * 13)) & 1;
+        if (bit === 1) {
+          doc.rect(x + c * cell, y + r * cell, cell, cell, 'F');
+        }
+      }
+    }
+  }
+}
+
+export async function generateFormattedAssessmentPdf(
+  assessment: Record<string, any>,
+  questions: Array<Record<string, any>>,
+  options: AssessmentPdfOptions,
+): Promise<{ bytes: Uint8Array; filename: string }> {
+  const { jsPDF } = await import('jspdf');
+  const isLandscape = options.preset === 'matrix_only';
+  const doc = new jsPDF({
+    orientation: isLandscape ? 'landscape' : 'portrait',
+    unit: 'pt',
+    format: 'a4',
+  });
+
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 40;
+  const contentW = pageW - margin * 2;
+  const scale = options.scale || BUILT_IN_ACHIEVEMENT_SCALES[0];
+  const accentRgb = hexToRgbTuple(options.accentHex || '#1C2E4A');
+  const title = sanitizePdfText(assessment?.title || 'Untitled Assessment');
+  const subject = sanitizePdfText(
+    assessment?.subject_name || assessment?.subject_label || assessment?.subject || 'General',
+  );
+  const level = sanitizePdfText(assessment?.grade || assessment?.ib_programme || assessment?.level || 'Standard');
+  const durationMin = Number(assessment?.duration_minutes ?? 60);
+  const durationLabel = assessment?.is_untimed || durationMin === 0 ? 'Untimed' : `${durationMin} minutes`;
+  const computedMarks = questions.reduce((acc, q) => acc + (Number(q?.marks ?? q?.max_marks ?? 0) || 0), 0);
+  const totalMarks = Number(assessment?.total_marks ?? assessment?.marks ?? computedMarks) || computedMarks;
+  const versionLabel = sanitizePdfText(options.versionLabel || 'v1.0');
+  const institution = sanitizePdfText(options.institutionName || 'Papertrail Academic Studio');
+  const author = sanitizePdfText(options.authorName || '');
+  const code = sanitizePdfText(String(assessment?.code || '').toUpperCase());
+  const generatedDate = new Date().toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+
+  const presetTitles: Record<AssessmentPdfPreset, string> = {
+    student_copy: 'STUDENT QUESTION PAPER',
+    teacher_copy: 'TEACHER COPY & MARK SCHEME',
+    results_report: 'RESULTS REPORT · POINTS & ACHIEVEMENT LEVELS',
+    matrix_only: 'PRINTABLE GRADING MATRIX',
+    branded_export: 'BRANDED ASSESSMENT PORTFOLIO',
+  };
+
+  let pageNum = 1;
+  let y = 0;
+
+  const drawPageChrome = (num: number) => {
+    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.rect(0, 0, pageW, 9, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.text(`${institution.toUpperCase()}  |  ${presetTitles[options.preset]}`, margin, 28);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(105, 112, 124);
+    const metaRight = [author, generatedDate, versionLabel, `Page ${num}`].filter(Boolean).join('  ·  ');
+    doc.text(sanitizePdfText(metaRight), pageW - margin, 28, { align: 'right' });
+
+    doc.setDrawColor(214, 218, 224);
+    doc.setLineWidth(0.5);
+    doc.line(margin, pageH - 30, pageW - margin, pageH - 30);
+    doc.setFontSize(7.5);
+    doc.setTextColor(120, 126, 136);
+    doc.text(
+      sanitizePdfText(`${title}  ·  ${subject} (${level})  ·  Raw Points & Achievement Levels distinguished explicitly`),
+      margin,
+      pageH - 18,
+    );
+    if (code) {
+      doc.text(`Code: ${code}`, pageW - margin, pageH - 18, { align: 'right' });
+    }
+  };
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > pageH - 44) {
+      doc.addPage();
+      pageNum++;
+      drawPageChrome(pageNum);
+      y = 48;
+    }
+  };
+
+  const drawSectionHeading = (label: string, sub?: string) => {
+    ensureSpace(34);
+    doc.setFillColor(244, 246, 249);
+    doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setLineWidth(0.6);
+    doc.rect(margin, y, contentW, sub ? 28 : 20, 'F');
+    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.rect(margin, y, 4, sub ? 28 : 20, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(22, 28, 38);
+    doc.text(sanitizePdfText(label), margin + 12, y + 13.5);
+    if (sub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(92, 100, 114);
+      doc.text(sanitizePdfText(sub), margin + 12, y + 23.5);
+    }
+    y += (sub ? 36 : 28);
+  };
+
+  drawPageChrome(pageNum);
+
+  // Title block
+  const hasQr = Boolean(options.includeDigitalLink && options.digitalUrl);
+  const titleW = hasQr ? contentW - 76 : contentW;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.setTextColor(18, 24, 34);
+  const titleLines = doc.splitTextToSize(title, titleW);
+  doc.text(titleLines, margin, 54);
+  y = 54 + titleLines.length * 20;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(80, 88, 102);
+  doc.text(
+    sanitizePdfText(
+      `${subject}  ·  ${level}  ·  ${durationLabel}  ·  Total Raw Points: ${totalMarks}  ·  ${questions.length} question${questions.length === 1 ? '' : 's'}  ·  ${versionLabel}`,
+    ),
+    margin,
+    y,
+  );
+  y += 14;
+
+  if (hasQr && options.digitalUrl) {
+    drawVectorQrStub(doc, options.digitalUrl, pageW - margin - 52, 42, 50, accentRgb);
+    doc.setFontSize(6.5);
+    doc.setTextColor(90, 96, 108);
+    doc.text('Digital version', pageW - margin - 27, 101, { align: 'center' });
+    doc.setFontSize(8);
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.text(sanitizePdfText(`Digital link: ${options.digitalUrl}`), margin, y);
+    y += 12;
+  }
+
+  // Metadata / Candidate box for student, teacher, or branded presets
+  if (options.preset === 'student_copy' || options.preset === 'teacher_copy' || options.preset === 'branded_export') {
+    y += 4;
+    doc.setDrawColor(195, 202, 212);
+    doc.setFillColor(250, 251, 252);
+    doc.rect(margin, y, contentW, 44, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(65, 74, 88);
+    doc.text('CANDIDATE NAME: __________________________________', margin + 10, y + 17);
+    doc.text('CLASS / ID: ___________________', margin + contentW * 0.56, y + 17);
+    doc.text('DATE: _______________', margin + 10, y + 34);
+    doc.text(`RAW POINTS: ______ / ${totalMarks}`, margin + contentW * 0.34, y + 34);
+    doc.text('ACHIEVEMENT LEVEL: _______________', margin + contentW * 0.62, y + 34);
+    y += 54;
+
+    const instrText = sanitizePdfText(
+      assessment?.instructions ||
+        'Read each question carefully. Show full working and justify reasoning where required. Raw marks earned are mapped transparently to criterion achievement levels.',
+    );
+    const permitted = sanitizePdfText(
+      options.permittedMaterials || 'Blue/black pen, ruler, calculator (where permitted by subject rules).',
+    );
+    const invig = sanitizePdfText(options.invigilatorNotes || '');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(35, 42, 54);
+    doc.text('Instructions & Permitted Materials', margin, y);
+    y += 11;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(70, 78, 92);
+    const instrLines = doc.splitTextToSize(instrText, contentW);
+    doc.text(instrLines, margin, y);
+    y += instrLines.length * 11 + 4;
+    doc.text(`Permitted materials: ${permitted}`, margin, y);
+    y += 11;
+    if (invig && options.preset !== 'student_copy') {
+      const invigLines = doc.splitTextToSize(`Invigilator notes: ${invig}`, contentW);
+      doc.text(invigLines, margin, y);
+      y += invigLines.length * 11 + 4;
+    }
+    y += 8;
+  }
+
+  // Question Paper / Mark Scheme sections
+  if (options.preset === 'student_copy' || options.preset === 'teacher_copy' || options.preset === 'branded_export') {
+    const showAnswers = options.preset !== 'student_copy';
+    drawSectionHeading(
+      showAnswers ? 'Question Paper, Mark Scheme & Examiner Notes' : 'Question Paper & Answer Spaces',
+      showAnswers
+        ? 'Includes raw point allocations, expected answers, and rubric criteria.'
+        : 'Answer in the lined spaces provided. Total raw points are shown beside each question.',
+    );
+
+    if (questions.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(9.5);
+      doc.setTextColor(110, 118, 130);
+      doc.text('No questions added to this assessment yet.', margin, y + 10);
+      y += 24;
+    }
+
+    questions.forEach((q, idx) => {
+      const qMarks = Number(q?.marks ?? q?.max_marks ?? 0) || 0;
+      const promptRaw = String(q?.prompt ?? q?.question_text ?? q?.text ?? 'Question prompt');
+      const promptLines = doc.splitTextToSize(sanitizePdfText(promptRaw), contentW - 65);
+      const qHeight = Math.max(24, promptLines.length * 12 + 12);
+      ensureSpace(qHeight + (showAnswers ? 46 : Math.min(7, Math.max(3, qMarks)) * 16 + 12));
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(20, 26, 36);
+      doc.text(`Q${idx + 1}.`, margin, y + 10);
+      doc.setFont('helvetica', 'normal');
+      doc.text(promptLines, margin + 26, y + 10);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.text(`[${qMarks} pt${qMarks === 1 ? '' : 's'}]`, pageW - margin, y + 10, { align: 'right' });
+
+      y += promptLines.length * 12 + 10;
+
+      if (options.preset === 'student_copy') {
+        const lineCount = Math.min(10, Math.max(3, Math.ceil(qMarks * 1.1)));
+        doc.setDrawColor(210, 215, 222);
+        doc.setLineWidth(0.5);
+        for (let l = 0; l < lineCount; l++) {
+          ensureSpace(18);
+          y += 16;
+          doc.line(margin + 24, y, pageW - margin, y);
+        }
+        y += 12;
+      } else {
+        const ans = sanitizePdfText(String(q?.answer_key ?? q?.model_answer ?? q?.mark_scheme ?? ''));
+        const rub = sanitizePdfText(String(q?.rubric ?? q?.marking_notes ?? q?.criterion_label ?? ''));
+        if (ans || rub) {
+          const boxText = [
+            ans ? `Mark Scheme / Expected Answer: ${ans}` : '',
+            rub ? `Rubric / Examiner Annotation: ${rub}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          const boxLines = doc.splitTextToSize(boxText, contentW - 40);
+          const bh = boxLines.length * 11 + 12;
+          ensureSpace(bh + 8);
+          doc.setFillColor(247, 249, 251);
+          doc.setDrawColor(208, 214, 222);
+          doc.rect(margin + 24, y, contentW - 24, bh, 'FD');
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.5);
+          doc.setTextColor(48, 56, 68);
+          doc.text(boxLines, margin + 32, y + 12);
+          y += bh + 10;
+        } else {
+          y += 8;
+        }
+      }
+    });
+  }
+
+  // Grading Matrix & Transparent Points-to-Achievement Mapping Table
+  if (
+    options.preset === 'matrix_only' ||
+    options.preset === 'results_report' ||
+    options.preset === 'teacher_copy' ||
+    options.preset === 'branded_export'
+  ) {
+    drawSectionHeading(
+      'Achievement-Level Mapping Table (Points vs. Achievement Levels)',
+      `Scale: ${scale.name} — Points are raw marks earned; Achievement Levels interpret performance qualitatively against criteria.`,
+    );
+
+    const colWidths = [contentW * 0.2, contentW * 0.12, contentW * 0.14, contentW * 0.14, contentW * 0.4];
+    const headers = ['Achievement Level', 'Grade / Band', '% Range', 'Raw Points Band', 'Performance Descriptor'];
+    const rowH = 20;
+    ensureSpace(rowH * (scale.bands.length + 1) + 12);
+
+    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.rect(margin, y, contentW, rowH, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(255, 255, 255);
+    let cx = margin + 6;
+    headers.forEach((h, i) => {
+      doc.text(h, cx, y + 13);
+      cx += colWidths[i];
+    });
+    y += rowH;
+
+    scale.bands.forEach((band, idx) => {
+      const minPts = totalMarks > 0 ? Math.round((band.minPct / 100) * totalMarks) : 0;
+      const maxPts = totalMarks > 0 ? Math.round((band.maxPct / 100) * totalMarks) : 0;
+      const descLines = doc.splitTextToSize(sanitizePdfText(band.descriptor), colWidths[4] - 10);
+      const rh = Math.max(20, descLines.length * 10.5 + 8);
+      ensureSpace(rh);
+
+      doc.setFillColor(idx % 2 === 0 ? 252 : 245, idx % 2 === 0 ? 253 : 247, idx % 2 === 0 ? 254 : 250);
+      doc.setDrawColor(215, 220, 228);
+      doc.rect(margin, y, contentW, rh, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(25, 32, 44);
+      cx = margin + 6;
+      doc.text(sanitizePdfText(band.label), cx, y + 13);
+      cx += colWidths[0];
+
+      doc.setFont('helvetica', 'normal');
+      doc.text(sanitizePdfText(band.gradeCode), cx, y + 13);
+      cx += colWidths[1];
+      doc.text(`${band.minPct}% – ${band.maxPct}%`, cx, y + 13);
+      cx += colWidths[2];
+      doc.text(totalMarks > 0 ? `${minPts} – ${maxPts} / ${totalMarks}` : '—', cx, y + 13);
+      cx += colWidths[3];
+      doc.text(descLines, cx, y + 12);
+      y += rh;
+    });
+    y += 14;
+  }
+
+  // Criteria Rubric Matrix if criteria provided
+  const criteriaList = options.criteria || [];
+  if (criteriaList.length > 0 && options.preset !== 'student_copy') {
+    drawSectionHeading(
+      'Assessment Criteria & Weightings',
+      'Subject criteria linked to this assessment.',
+    );
+    const cWidths = [contentW * 0.28, contentW * 0.14, contentW * 0.14, contentW * 0.44];
+    ensureSpace(24);
+    doc.setFillColor(235, 239, 245);
+    doc.rect(margin, y, contentW, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(30, 38, 50);
+    doc.text('Criterion', margin + 6, y + 12);
+    doc.text('Max Points', margin + cWidths[0] + 6, y + 12);
+    doc.text('Weighting', margin + cWidths[0] + cWidths[1] + 6, y + 12);
+    doc.text('Focus / Descriptor', margin + cWidths[0] + cWidths[1] + cWidths[2] + 6, y + 12);
+    y += 18;
+
+    criteriaList.forEach((c) => {
+      const desc = doc.splitTextToSize(sanitizePdfText(c.descriptor || '—'), cWidths[3] - 10);
+      const rh = Math.max(19, desc.length * 10 + 8);
+      ensureSpace(rh);
+      doc.setDrawColor(218, 222, 230);
+      doc.rect(margin, y, contentW, rh, 'D');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.text(sanitizePdfText(c.name || 'Criterion'), margin + 6, y + 12);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(c.max_marks ?? '—'), margin + cWidths[0] + 6, y + 12);
+      doc.text(sanitizePdfText(c.weighting || 'Equal'), margin + cWidths[0] + cWidths[1] + 6, y + 12);
+      doc.text(desc, margin + cWidths[0] + cWidths[1] + cWidths[2] + 6, y + 12);
+      y += rh;
+    });
+    y += 14;
+  }
+
+  // SEPARATE Raw Points Report & Achievement-Level Report (for results_report / matrix_only / branded_export)
+  const attempts = options.attempts || [];
+  if (options.preset === 'results_report' || options.preset === 'matrix_only' || (options.preset === 'branded_export' && attempts.length > 0)) {
+    drawSectionHeading(
+      'Section A · Raw Points Report',
+      'Exact numerical marks awarded out of total available test points (before qualitative banding).',
+    );
+
+    if (attempts.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.8);
+      doc.setTextColor(100, 108, 120);
+      doc.text('No graded student submissions recorded yet. Blank printable template row shown below.', margin, y + 10);
+      y += 18;
+    }
+
+    const displayAttempts = attempts.length > 0
+      ? attempts
+      : [{ student_name: 'Sample Candidate (Template)', marks_awarded: Math.round(totalMarks * 0.68), total_marks: totalMarks, status: 'template' }];
+
+    const pW = [contentW * 0.36, contentW * 0.18, contentW * 0.14, contentW * 0.14, contentW * 0.18];
+    ensureSpace(22);
+    doc.setFillColor(235, 239, 245);
+    doc.rect(margin, y, contentW, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(30, 38, 50);
+    doc.text('Student', margin + 6, y + 12);
+    doc.text('Raw Points Earned', margin + pW[0] + 6, y + 12);
+    doc.text('Total Points', margin + pW[0] + pW[1] + 6, y + 12);
+    doc.text('Percentage', margin + pW[0] + pW[1] + pW[2] + 6, y + 12);
+    doc.text('Status', margin + pW[0] + pW[1] + pW[2] + pW[3] + 6, y + 12);
+    y += 18;
+
+    displayAttempts.forEach((a) => {
+      const tot = Number(a.total_marks || totalMarks || 0);
+      const earned = Number(a.marks_awarded || 0);
+      const ev = evaluatePointsVsAchievement(earned, tot, scale);
+      ensureSpace(19);
+      doc.setDrawColor(218, 222, 230);
+      doc.rect(margin, y, contentW, 18, 'D');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(28, 35, 46);
+      doc.text(sanitizePdfText(a.student_name || 'Student'), margin + 6, y + 12);
+      doc.text(String(ev.pointsEarned), margin + pW[0] + 6, y + 12);
+      doc.text(String(ev.totalPoints || '—'), margin + pW[0] + pW[1] + 6, y + 12);
+      doc.text(ev.percentageLabel, margin + pW[0] + pW[1] + pW[2] + 6, y + 12);
+      doc.text(sanitizePdfText(a.status || 'submitted'), margin + pW[0] + pW[1] + pW[2] + pW[3] + 6, y + 12);
+      y += 18;
+    });
+    y += 14;
+
+    drawSectionHeading(
+      'Section B · Achievement-Level Report',
+      `Criterion-based performance interpretation using "${scale.name}" — shown separately from raw points.`,
+    );
+
+    const aW = [contentW * 0.28, contentW * 0.18, contentW * 0.14, contentW * 0.4];
+    ensureSpace(22);
+    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.rect(margin, y, contentW, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Student', margin + 6, y + 12);
+    doc.text('Achievement Level', margin + aW[0] + 6, y + 12);
+    doc.text('Grade / Band', margin + aW[0] + aW[1] + 6, y + 12);
+    doc.text('Transparent Mapping Summary', margin + aW[0] + aW[1] + aW[2] + 6, y + 12);
+    y += 18;
+
+    displayAttempts.forEach((a) => {
+      const tot = Number(a.total_marks || totalMarks || 0);
+      const earned = Number(a.marks_awarded || 0);
+      const ev = evaluatePointsVsAchievement(earned, tot, scale);
+      ensureSpace(20);
+      doc.setDrawColor(218, 222, 230);
+      doc.rect(margin, y, contentW, 19, 'D');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.1);
+      doc.setTextColor(28, 35, 46);
+      doc.text(sanitizePdfText(a.student_name || 'Student'), margin + 6, y + 12.5);
+      doc.text(sanitizePdfText(ev.achievementLabel), margin + aW[0] + 6, y + 12.5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(sanitizePdfText(ev.gradeCode), margin + aW[0] + aW[1] + 6, y + 12.5);
+      doc.text(sanitizePdfText(ev.transparentSummary), margin + aW[0] + aW[1] + aW[2] + 6, y + 12.5);
+      y += 19;
+    });
+    y += 14;
+  }
+
+  // Optional Teacher Comments, Strengths, Gaps, Next Actions
+  if (options.teacherComment || options.strengths || options.gaps || options.nextActions) {
+    drawSectionHeading('Examiner Comments & Next Learning Actions');
+    const blocks: Array<[string, string | undefined]> = [
+      ['Overall Comment', options.teacherComment],
+      ['Key Strengths', options.strengths],
+      ['Priority Gaps', options.gaps],
+      ['Recommended Next Actions', options.nextActions],
+    ];
+    for (const [heading, text] of blocks) {
+      if (!text?.trim()) continue;
+      const lines = doc.splitTextToSize(sanitizePdfText(text), contentW - 16);
+      ensureSpace(lines.length * 11 + 22);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.text(heading, margin, y + 10);
+      y += 13;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(40, 48, 60);
+      doc.text(lines, margin + 8, y + 2);
+      y += lines.length * 11 + 8;
+    }
+  }
+
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48) || 'assessment';
+  const filename = `${slug}-${options.preset.replace(/_/g, '-')}.pdf`;
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  return { bytes, filename };
+}
+
+export function triggerPdfDownload(bytes: Uint8Array, filename: string): void {
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}

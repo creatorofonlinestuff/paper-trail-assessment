@@ -34,7 +34,16 @@ import { TeacherPortal } from './components/TeacherPortal';
 import { StudentPortal } from './components/StudentPortal';
 import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
 import { PapertrailLogo, WorkspaceLoadingScreen } from './components/PapertrailBrand';
+import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { Button } from './components/UI';
+import {
+  type ShortcutActionId,
+  type ShortcutConfigMap,
+  isEditableTarget,
+  loadShortcutConfig,
+  matchShortcutAction,
+  saveShortcutConfig,
+} from './lib/shortcutManager';
 
 export default function App() {
   const [firebaseReady, setFirebaseReady] = useState(false);
@@ -54,10 +63,92 @@ export default function App() {
 
   const [chatbotOpen, setChatbotOpen] = useState(false);
   const [chatbotDraft, setChatbotDraft] = useState<{ nonce: number; questions: any[] } | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutConfig, setShortcutConfig] = useState<ShortcutConfigMap>(() => loadShortcutConfig());
   const [palette, setPalette] = useState<string>(DISPLAY_DEFAULTS.palette);
   const [quotaBanner, setQuotaBanner] = useState(false);
   const [readingRulerOn, setReadingRulerOn] = useState(false);
   const [rulerY, setRulerY] = useState<number>(240);
+
+  const updateShortcutConfig = (next: ShortcutConfigMap) => {
+    setShortcutConfig(next);
+    saveShortcutConfig(next);
+  };
+
+  useEffect(() => {
+    const onOpenShortcutsEvent = () => setShortcutsOpen(true);
+    window.addEventListener('papertrail:open-shortcuts', onOpenShortcutsEvent);
+    return () => window.removeEventListener('papertrail:open-shortcuts', onOpenShortcutsEvent);
+  }, []);
+
+  useEffect(() => {
+    const runGlobalAction = (action: ShortcutActionId) => {
+      if (action === 'open_shortcuts') {
+        setShortcutsOpen((prev) => !prev);
+      } else if (action === 'open_chatbot') {
+        setChatbotOpen((prev) => !prev);
+      } else if (action === 'open_palette') {
+        window.dispatchEvent(new CustomEvent('papertrail:open-palette-studio'));
+      } else if (action === 'switch_view') {
+        if (profile?.role === 'teacher') {
+          setPracticeMode((prev) => {
+            const next = !prev;
+            writePreferredView(next ? 'student' : 'teacher');
+            return next;
+          });
+        }
+      } else if (action === 'toggle_theme') {
+        const currentDark = /night|midnight|obsidian|charcoal|dark/i.test(palette);
+        const nextPalette = currentDark ? 'espresso-gold' : 'midnight-ink';
+        setPalette(nextPalette);
+        try {
+          document.documentElement.setAttribute('data-palette', nextPalette);
+        } catch {}
+      }
+    };
+
+    const onCustomShortcut = (evt: Event) => {
+      const action = (evt as CustomEvent<{ action?: ShortcutActionId }>)?.detail?.action;
+      if (action) runGlobalAction(action);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isRunningInSeb()) return;
+      if (e.key === 'Escape') {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
+        if (chatbotOpen) {
+          setChatbotOpen(false);
+          return;
+        }
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+      const action = matchShortcutAction(shortcutConfig, e);
+      if (!action) return;
+      e.preventDefault();
+      if (
+        action === 'open_shortcuts' ||
+        action === 'open_chatbot' ||
+        action === 'open_palette' ||
+        action === 'switch_view' ||
+        action === 'toggle_theme'
+      ) {
+        runGlobalAction(action);
+      } else {
+        window.dispatchEvent(new CustomEvent('papertrail:shortcut', { detail: { action } }));
+      }
+    };
+
+    window.addEventListener('papertrail:shortcut', onCustomShortcut);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('papertrail:shortcut', onCustomShortcut);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [shortcutConfig, shortcutsOpen, chatbotOpen, profile?.role, palette]);
   const urlJoinCode = useMemo(
     () => (typeof window !== 'undefined' ? parseUrlAssessmentCode(window.location.search) : ''),
     [],
@@ -577,6 +668,18 @@ export default function App() {
                 }
               : undefined
           }
+        />
+      )}
+
+      {!sebMode && (
+        <ShortcutsHelpModal
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+          config={shortcutConfig}
+          onChangeConfig={updateShortcutConfig}
+          onTriggerAction={(action) => {
+            window.dispatchEvent(new CustomEvent('papertrail:shortcut', { detail: { action } }));
+          }}
         />
       )}
 

@@ -11,6 +11,7 @@ import {
   Clock3,
   Command,
   Copy,
+  FileCode2,
   FilePlus2,
   FileText,
   Globe2,
@@ -63,6 +64,10 @@ import {
   scribeExamText,
 } from '../lib/geminiClient';
 import { computePaperRigorReport } from '../lib/adaptiveEffortEngine';
+import { type SessionModelChoice } from '../lib/modelCatalog';
+import { SessionModelPicker } from './SessionModelPicker';
+import { SebPreflightCard } from './SebPreflightCard';
+import { AssessmentConfigExportModal } from './AssessmentConfigExportModal';
 import { hasMathNotation, MARKDOWN_TABLE_TEMPLATES } from '../lib/mathFormat';
 import {
   CURRICULUM_BOARDS,
@@ -116,6 +121,7 @@ import {
 } from '../lib/subjectHierarchy';
 import { CommandTermToolbar } from './CommandTermToolbar';
 import { DiagramAnalyzerPanel } from './DiagramAnalyzerPanel';
+import { AutoAnalyzeDiagramCard } from './AutoAnalyzeDiagramCard';
 import { DiagramPreferencesModal } from './DiagramPreferencesModal';
 import { FunctionPlotter } from './FunctionPlotter';
 import { GradingMatrix } from './GradingMatrix';
@@ -283,6 +289,10 @@ export function Builder({
   const [authorMode, setAuthorMode] = useState<
     'standard' | 'apostol_proof' | 'ib_examiner' | 'socratic_counter' | 'trap_auditor'
   >('standard');
+  const [sessionModel, setSessionModel] = useState<SessionModelChoice>({
+    kind: 'preset',
+    preset: 'recommended',
+  });
   const [dynSections, setDynSections] = useState<DynamicSectionDraft[]>(() =>
     createInitialDynamicSections(2, 3),
   );
@@ -316,6 +326,16 @@ export function Builder({
   const [publishBannerOpen, setPublishBannerOpen] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [exportConfigOpen, setExportConfigOpen] = useState(false);
+
+  useEffect(() => {
+    const onShortcut = (evt: Event) => {
+      const action = (evt as CustomEvent<{ action?: string }>)?.detail?.action;
+      if (action === 'export_config') setExportConfigOpen(true);
+    };
+    window.addEventListener('papertrail:shortcut', onShortcut);
+    return () => window.removeEventListener('papertrail:shortcut', onShortcut);
+  }, []);
   const [mathGuideOpen, setMathGuideOpen] = useState(false);
   const [quickGuideOpen, setQuickGuideOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -1384,6 +1404,9 @@ export function Builder({
         task: 'paper',
         board,
         author_mode: authorMode,
+        preferred_provider: sessionModel.kind === 'specific' ? sessionModel.provider : 'auto',
+        preferred_model: sessionModel.kind === 'specific' ? sessionModel.modelId : undefined,
+        model_preset: sessionModel.kind === 'preset' ? sessionModel.preset : undefined,
         use_online_data: useOnlineData,
         material: `${nuanceDirective}\n\n${synthesizedNotes}`,
         subject: subjectName,
@@ -1606,6 +1629,9 @@ export function Builder({
         subject: subjectName,
         grade: form.grade || '',
         topic: form.topic || '',
+        preferred_provider: sessionModel.kind === 'specific' ? sessionModel.provider : 'auto',
+        preferred_model: sessionModel.kind === 'specific' ? sessionModel.modelId : undefined,
+        model_preset: sessionModel.kind === 'preset' ? sessionModel.preset : undefined,
         questions: gradables,
       });
       const guides = Array.isArray(data.guides) ? data.guides : [];
@@ -2444,6 +2470,15 @@ export function Builder({
             <option value="open">Live (Students can join)</option>
             <option value="closed">Closed</option>
           </select>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setExportConfigOpen(true)}
+            title="Export structured JSON config or selectable-text PDF blueprint summary"
+            data-testid="builder-export-config-btn"
+          >
+            <FileCode2 size={15} /> Export Config
+          </Button>
           <Button type="button" variant="secondary" onClick={() => setPreviewOpen(true)}>
             <Printer size={15} /> Preview
           </Button>
@@ -2744,6 +2779,18 @@ export function Builder({
                   </p>
                 </div>
                 <div className="builder-canvas-actions">
+                  {!lockQuestions && (
+                    <SessionModelPicker
+                      id="builder-header-model-select"
+                      label="AI model"
+                      scopeHint="This paper"
+                      taskId="paper_creation"
+                      role={practiceOnly ? 'student' : 'teacher'}
+                      value={sessionModel}
+                      onChange={setSessionModel}
+                      compact
+                    />
+                  )}
                   {!lockQuestions && (
                     <Button
                       type="button"
@@ -3437,26 +3484,26 @@ export function Builder({
                                       src={question.image_data_url}
                                       alt={question.label || 'Content block attachment'}
                                     />
-                                    <div className="diagram-analysis-box">
-                                      <div className="diagram-analysis-head">
-                                        <strong>Descriptive Diagram Study Analysis</strong>
-                                        <Button
-                                          type="button"
-                                          variant="secondary"
-                                          disabled={diagramAnalyzeBusyIdx === index}
-                                          onClick={() => analyzeDiagramAt(index)}
-                                        >
-                                          <Sparkles size={13} />
-                                          {diagramAnalyzeBusyIdx === index ? 'Analyzing diagram…' : 'Analyze Diagram (AI)'}
-                                        </Button>
-                                      </div>
-                                      <textarea
-                                        rows={3}
-                                        value={question.media_caption || ''}
-                                        onChange={(e) => updateQuestion(index, { media_caption: e.target.value })}
-                                        placeholder="Click 'Analyze Diagram (AI)' to generate a student-friendly descriptive breakdown of labels, axes, and relationships."
-                                      />
-                                    </div>
+                                    <AutoAnalyzeDiagramCard
+                                      imageDataUrl={question.image_data_url}
+                                      subject={subjects.find((s) => s.id === form.subject_id)?.name || form.subject_label || 'General'}
+                                      questionPrompt={question.prompt || ''}
+                                      targetMarks={Number(question.max_points || question.points || 4)}
+                                      captionValue={question.media_caption || ''}
+                                      onChangeCaption={(next) => updateQuestion(index, { media_caption: next })}
+                                      onRunLegacyDeepExtract={() => void analyzeDiagramAt(index)}
+                                      legacyBusy={diagramAnalyzeBusyIdx === index}
+                                      onApplyToQuestion={({ caption, appendPrompt }) => {
+                                        const patch: Record<string, any> = {};
+                                        if (caption !== undefined) patch.media_caption = caption;
+                                        if (appendPrompt) {
+                                          const cur = String(question.prompt || '').trim();
+                                          patch.prompt = cur ? `${cur}\n\n${appendPrompt}` : appendPrompt;
+                                        }
+                                        updateQuestion(index, patch);
+                                        showToast('Saved verified diagram analysis to content block.', 'success');
+                                      }}
+                                    />
                                   </div>
                                 )}
                                 {question.video_data_url && (
@@ -3686,26 +3733,33 @@ export function Builder({
                                       src={question.image_data_url}
                                       alt={question.media_caption || `Diagram for question ${question.label || index + 1}`}
                                     />
-                                    <div className="diagram-analysis-box">
-                                      <div className="diagram-analysis-head">
-                                        <strong>Descriptive Diagram Study Analysis</strong>
-                                        <Button
-                                          type="button"
-                                          variant="secondary"
-                                          disabled={diagramAnalyzeBusyIdx === index}
-                                          onClick={() => analyzeDiagramAt(index)}
-                                        >
-                                          <Sparkles size={13} />
-                                          {diagramAnalyzeBusyIdx === index ? 'Analyzing diagram…' : 'Analyze Diagram (AI)'}
-                                        </Button>
-                                      </div>
-                                      <textarea
-                                        rows={3}
-                                        value={question.media_caption || ''}
-                                        onChange={(e) => updateQuestion(index, { media_caption: e.target.value })}
-                                        placeholder="Caption or click 'Analyze Diagram (AI)' to generate a descriptive study analysis of labels, relationships, and exam checks for students."
-                                      />
-                                    </div>
+                                    <AutoAnalyzeDiagramCard
+                                      imageDataUrl={question.image_data_url}
+                                      subject={subjects.find((s) => s.id === form.subject_id)?.name || form.subject_label || 'General'}
+                                      questionPrompt={question.prompt || ''}
+                                      targetMarks={Number(question.max_points || question.points || 4)}
+                                      captionValue={question.media_caption || ''}
+                                      onChangeCaption={(next) => updateQuestion(index, { media_caption: next })}
+                                      onRunLegacyDeepExtract={() => void analyzeDiagramAt(index)}
+                                      legacyBusy={diagramAnalyzeBusyIdx === index}
+                                      onApplyToQuestion={({ caption, appendPrompt, markScheme, marks }) => {
+                                        const patch: Record<string, any> = {};
+                                        if (caption !== undefined) patch.media_caption = caption;
+                                        if (appendPrompt) {
+                                          const cur = String(question.prompt || '').trim();
+                                          patch.prompt = cur ? `${cur}\n\n${appendPrompt}` : appendPrompt;
+                                        }
+                                        if (markScheme) {
+                                          const curKey = String(question.answer_key || '').trim();
+                                          patch.answer_key = curKey ? `${curKey}\n\n${markScheme}` : markScheme;
+                                        }
+                                        if (marks && marks > 0 && !question.prompt?.trim()) {
+                                          patch.max_points = marks;
+                                        }
+                                        updateQuestion(index, patch);
+                                        showToast('Saved verified diagram analysis to question.', 'success');
+                                      }}
+                                    />
                                   </div>
                                 )}
                                 {question.video_data_url && (
@@ -4035,6 +4089,15 @@ export function Builder({
                           <option value="trap_auditor">Trap &amp; Edge-Case Focus</option>
                         </select>
                       </Field>
+                      <SessionModelPicker
+                        id="builder-ai-model-select"
+                        label="Generation model"
+                        scopeHint="This session"
+                        taskId="paper_creation"
+                        role={practiceOnly ? 'student' : 'teacher'}
+                        value={sessionModel}
+                        onChange={setSessionModel}
+                      />
                       <Toggle
                         label="Train from live online syllabus & past-paper data (Google Search)"
                         checked={useOnlineData}
@@ -4935,6 +4998,18 @@ export function Builder({
                             </li>
                           </ul>
                         </details>
+                        <SebPreflightCard
+                          code={sebSyncState.code || effectiveSebCode}
+                          lockdownUrl={form.lockdown_url}
+                          hasCustomQuitPassword={Boolean(
+                            form.seb_quit_password &&
+                              form.seb_quit_password.trim() !== '' &&
+                              form.seb_quit_password.trim().toLowerCase() !== 'exitseb',
+                          )}
+                          requireHashLock={Boolean(form.seb_require_hash)}
+                          configKeyHash={form.seb_config_key_hash}
+                          onCopied={(msg) => showToast(msg, 'success')}
+                        />
                       </div>
                       {sebFileSummary && <small className="seb-file-summary">{sebFileSummary}</small>}
                     </div>
@@ -5650,6 +5725,33 @@ export function Builder({
         subjects={subjects}
         questions={questions}
         onClose={() => setPreviewOpen(false)}
+      />
+
+      <AssessmentConfigExportModal
+        open={exportConfigOpen}
+        onClose={() => setExportConfigOpen(false)}
+        onNotice={(msg) => showToast(msg, 'success')}
+        input={{
+          id: assessment?.id,
+          title: form.title || 'Untitled assessment paper',
+          subject:
+            subjects.find((s: any) => s.id === form.subject_id)?.name ||
+            form.subject ||
+            'General',
+          level: form.programme || form.level || 'IB MYP / DP',
+          paperType: form.paper_type || 'Assessment Paper',
+          durationMinutes: Number(form.duration_minutes) || 60,
+          language: form.language || 'en',
+          difficulty: form.stakes || 'balanced',
+          status: form.status || 'draft',
+          instructions: form.instructions || '',
+          globalContext: form.global_context || '',
+          exportedBy: teacherName || 'Teacher',
+          deliveryMode: form.delivery_mode || 'standard',
+          accessCode: accessCode || '',
+          questions: questions || [],
+          criteria: criteria || [],
+        }}
       />
 
       <MathGuideModal

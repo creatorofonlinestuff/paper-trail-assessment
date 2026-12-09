@@ -1,0 +1,641 @@
+# Design Investigation: Model Choice, Task Routing, and Calmer AI Controls
+
+The proposed direction is right in principle: give teachers and learners meaningful control over AI behavior without turning every screen into a model-selection dashboard. The strongest version separates **three different jobs**: a session-level model picker for power users, an administrator/teacher-level task-routing configuration, and a learner-facing experience that hides technical complexity behind calm, purposeful choices.
+
+A key design risk is treating “choose a model” as one feature. In reality, it is three features with different audiences, mental models, and failure modes:
+
+| Surface | Primary user | Decision | Visibility |
+|---|---|---|---|
+| Chatbot | Student or teacher | “Which assistant should help me right now?” | Light, optional |
+| Builder | Teacher/content creator | “Which model should generate or revise this material?” | Contextual, task-oriented |
+| Teacher Portal | Administrator or lead teacher | “Which provider/model should handle grading, paper creation, feedback, and fallback?” | Structured, controlled |
+| Learner experience | Student | “Is this help useful, appropriate, and safe?” | Minimal; no model jargon |
+
+The backend should expose current, available models through a provider-agnostic model catalog, but the UI should not simply dump every model ID into dropdowns. Model names, capabilities, pricing, latency, context limits, availability, and safety behavior change frequently; recent provider catalogs already show rapid turnover and model retirement/migration behavior.  A resilient product needs an abstraction layer that can add, retire, alias, and route models without redesigning the interface. [docs.perplexity](https://docs.perplexity.ai/docs/agent-api/models)
+
+## Product principles
+
+### 1. Control without cognitive burden
+
+The user’s concern is valid: asking learners to rate their anxiety is a heavy, emotionally loaded interaction that can make a support tool feel clinical, surveillant, or burdensome. It also asks the user to perform emotional labor in exchange for a feature that may not visibly improve their experience.
+
+Instead, the system should infer or offer **low-effort signals** and make support available without requiring disclosure:
+
+- Use interaction signals: repeated rephrasing, abandoned drafts, long pauses, repeated requests for simpler explanations, help-menu opens, or requests to “explain again.”
+- Offer lightweight, optional check-ins only at natural moments, such as after a difficult task or before a high-stakes submission.
+- Replace “rate your anxiety” with neutral, actionable choices: “This felt confusing,” “I need a simpler explanation,” “Give me an example,” or “Break this into smaller steps.”
+- Never make emotional self-report a prerequisite for receiving help.
+- Make support reversible and private: no public labels, no visible “struggling student” status, and no automatic escalation without clear consent.
+
+The goal is not to detect anxiety more aggressively. It is to make the interface **responsive to difficulty** while preserving the learner’s autonomy and dignity.
+
+### 2. Model choice should serve intent, not technical curiosity
+
+Most users should not need to know whether a task uses Gemini, Claude, or GPT. They should choose an outcome:
+
+- “Fast help”
+- “Deep explanation”
+- “Creative draft”
+- “Careful grading”
+- “Accessible explanation”
+- “Best available”
+
+The underlying model can then be resolved by task policy, teacher configuration, availability, cost guardrails, and user preference.
+
+For teachers and advanced users, an explicit model picker is still valuable. It supports trust, reproducibility, experimentation, and situations where one model clearly performs better for a particular subject, language, rubric, or content type. The UI should therefore offer both:
+
+- **Simple mode:** intent-based presets.
+- **Advanced mode:** explicit provider/model selection, with concise, human-readable explanations.
+
+### 3. Configuration belongs to the people accountable for outcomes
+
+A student should not decide which model grades their work. A teacher should not necessarily decide organization-wide API spending or compliance policy. The Teacher Portal should provide scoped configuration:
+
+- Teachers can choose models for their own classroom tasks within approved boundaries.
+- Administrators define allowed providers, approved models, data-retention rules, cost ceilings, fallback behavior, and audit requirements.
+- The system prevents an individual teacher from accidentally selecting an unapproved, deprecated, or excessively expensive model.
+
+This creates a clear separation between **personal preference**, **pedagogical control**, and **institutional governance**.
+
+## Backend architecture
+
+### Model catalog as the source of truth
+
+The backend should maintain a normalized model catalog rather than hard-coding model IDs into the frontend. Each catalog entry should include:
+
+- Provider: OpenAI, Anthropic, Google, or another approved provider.
+- Model identifier: the exact API model string.
+- Display name: a human-friendly name.
+- Family and tier: for example, “fast,” “balanced,” “advanced,” or “specialized.”
+- Supported tasks: chat, explanation, content generation, revision, rubric scoring, feedback, translation, image understanding, and so on.
+- Context-window class: small, medium, large, or very large—not raw token counts in the primary UI.
+- Modality support: text, image, audio, file understanding, and structured output.
+- Latency class: instant, fast, standard, or deep.
+- Cost class: low, medium, high, or premium—not necessarily exact token pricing in learner-facing screens.
+- Availability status: active, preview, deprecated, disabled, or region-restricted.
+- Safety and policy flags: allowed for student chat, allowed for grading, requires human review, supports structured output, supports citations, and so on.
+- Fallback chain: preferred alternatives if the primary model is unavailable.
+- Versioning and audit metadata: when added, last validated, owner, approval status, and deprecation date.
+
+This catalog lets the product evolve as providers release, rename, deprecate, or replace models. The search results indicate that model availability and migration can change quickly; for example, reports describe Gemini 2.5 requests being redirected to newer Gemini models in December 2026.  Hard-coded frontend selections would create broken flows, inconsistent grading, and confusing error states. [erratums](https://www.erratums.com/blogs/ai-model-shutdowns-december-2026)
+
+### Provider abstraction layer
+
+The backend should expose a single internal interface such as:
+
+```text
+complete(task_type, prompt, context, constraints, model_policy)
+```
+
+Behind that interface, provider adapters translate requests into provider-specific API calls. The adapter layer should handle:
+
+- Authentication and key rotation.
+- Rate limits, retries, and exponential backoff.
+- Provider-specific errors and quota exhaustion.
+- Token accounting and cost estimation.
+- Streaming and non-streaming responses.
+- Tool use, file uploads, image inputs, and structured outputs.
+- Content-safety checks and provider policy differences.
+- Response normalization: text, citations, confidence indicators, usage, latency, and errors.
+- Audit logging: task type, selected model, fallback model, latency, token usage, cost estimate, and outcome status.
+
+This prevents the Chatbot and Builder from needing to know whether a request ultimately went to OpenAI, Anthropic, or Google.
+
+### Task-routing service
+
+The most important backend component is a **task-routing service**. Rather than asking, “Which model should this request use?” it asks:
+
+1. What is the task?
+2. Who is requesting it?
+3. What policies apply?
+4. What model does the teacher or administrator prefer?
+5. Is that model available and within budget?
+6. What is the best fallback if it is not?
+
+Example routing logic:
+
+| Task | Default policy | User override | Fallback |
+|---|---|---|---|
+| Student chat | Fast, low-cost model | “Fast help” / “Deeper explanation” | Another approved fast model |
+| Concept explanation | Balanced model | “Simpler,” “More examples,” “Advanced” | Balanced or advanced model |
+| Paper creation | High-quality generation model | Teacher-selected model | Another approved generation model |
+| Question generation | Generation model with structured output | Teacher-selected model | Approved generation model |
+| Rubric creation | Advanced reasoning model | Teacher-selected model | Another approved reasoning model |
+| Automated grading | High-reliability model, human-review required | Administrator-approved model | Secondary approved model; queue for teacher review |
+| Feedback drafting | Balanced model | Teacher-selected model | Approved model |
+| Accessibility rewriting | Model strong at plain-language rewriting | “Simpler explanation” | Approved accessibility-focused model |
+| Image/diagram understanding | Multimodal-capable model | Automatic | Another multimodal model |
+
+This structure directly supports the requested ability to assign Gemini, Anthropic, or OpenAI models to specific tasks such as grading versus paper creation. It also makes “toggle based on performance or availability” operational rather than merely a settings label.
+
+### Availability, health, and fallback
+
+“Availability” should mean more than whether an API endpoint responds. The routing service should track:
+
+- Provider uptime and error rate.
+- Latency percentiles.
+- Token-cost trends.
+- Quota consumption.
+- Structured-output failure rate.
+- Safety-refusal rate.
+- Quality signals from teacher corrections, accepted drafts, regeneration requests, and grading-review disagreements.
+- Task-specific success rates.
+
+When a model degrades, becomes rate-limited, or is retired, the system should not silently change the educational outcome. It should:
+
+- Use a preapproved fallback.
+- Clearly tell the teacher that a substitution occurred where the change materially affects work.
+- Preserve the original request and model preference in the audit trail.
+- Offer a retry with the preferred model once capacity returns.
+- Avoid using fallback models for high-stakes grading unless policy explicitly permits it.
+
+A good default is: **automatic fallback for low-stakes assistance; explicit notification and controlled fallback for assessment, grading, and official content generation.**
+
+## Chatbot experience
+
+### Default: calm and simple
+
+The Chatbot should open with no model dropdown visible by default. The student sees a familiar chat interface and a small control labeled something like:
+
+**Help style: Balanced**
+
+Other options could include:
+
+- **Quick answer**
+- **Explain simply**
+- **Step by step**
+- **Practice questions**
+- **Deep explanation**
+
+These are not model names. They are intents. Internally, each intent maps to a routing policy.
+
+For example:
+
+| Student choice | User meaning | Internal routing |
+|---|---|---|
+| Quick answer | “I need a fast response.” | Fast model, concise output |
+| Explain simply | “I am confused.” | Plain-language model policy, examples enabled |
+| Step by step | “Help me work through it.” | Structured reasoning and scaffolded output |
+| Practice questions | “Test me.” | Question-generation policy |
+| Deep explanation | “I want thorough understanding.” | Higher-capability model policy |
+
+This approach reduces jargon while retaining real control. It also gives the system useful signals: if a student repeatedly chooses “Explain simply,” the interface can proactively offer worked examples, visual aids, or a smaller task breakdown—without labeling the student as anxious or struggling.
+
+### Advanced model picker
+
+For teachers and opted-in advanced users, add a compact model control in the chat header:
+
+**Model: Recommended**  
+`Change`
+
+Opening it reveals a short list, not an exhaustive catalog:
+
+- **Recommended** — best balance for this conversation.
+- **Fast** — quicker responses for straightforward questions.
+- **Deep reasoning** — better for complex analysis or multi-step problems.
+- **Creative** — useful for brainstorming, examples, and alternative explanations.
+- **Specific model** — expands to provider/model selection.
+
+When a specific model is selected, show only essential information:
+
+- Provider logo and model display name.
+- One-line description.
+- Speed and depth indicators.
+- Whether it supports images, files, or tools.
+- Any limitation relevant to the current chat, such as “Best for text-based questions.”
+- A clear indication if the choice is temporary: “For this chat only.”
+
+Avoid showing raw model IDs, token windows, benchmark scores, and pricing in the student-facing picker. Those belong in Teacher Portal or administrative settings.
+
+### Session-level choice
+
+The request specifically calls for a model choice “for the current session.” This is a good scope. It prevents a student from accidentally changing the default experience for every future chat.
+
+Recommended behavior:
+
+- Selection applies to the active chat session.
+- A clear chip shows the active preference: “Deep explanation -  This chat.”
+- Starting a new chat returns to the default policy unless the user explicitly saves a preference.
+- Teachers may be allowed to save a personal default.
+- Students should not be able to override institutionally restricted grading or assessment models.
+
+The picker should also distinguish between **conversation model** and **task model**. A student may choose “Deep explanation” for a chat, but a teacher-generated quiz or graded assignment still follows the Teacher Portal’s task policy.
+
+## Builder experience
+
+The Builder is a more professional, creation-oriented surface. Here, explicit model choice makes more sense because the user is producing an artifact: a lesson plan, worksheet, quiz, rubric, presentation, reading passage, or assignment.
+
+### Task-first model selection
+
+Do not begin with “Choose a model.” Begin with the creation task:
+
+1. What are you creating?
+2. What subject, grade level, and learning objective?
+3. What format do you need?
+4. What tone, length, and difficulty level?
+5. Which model approach do you prefer?
+
+Then present model choice as a secondary refinement:
+
+**Generation approach**  
+`Recommended for lesson plans`  
+`Fast draft`  
+`High-quality draft`  
+`Choose model`
+
+This makes the choice meaningful. A teacher does not need to know that one provider is technically “better”; they need to know whether they want a quick first draft, a polished final version, or a specific model they trust for a particular subject.
+
+### Model picker in Builder
+
+The Builder picker can be more visible than the Chatbot picker because the user is already in a creation workflow. A useful pattern is a segmented control near the Generate! button:
+
+| Option | Meaning | Typical use |
+|---|---|---|
+| Recommended | System-selected best fit for the task | Most teachers |
+| Fast draft | Quick, inexpensive first version | Brainstorming, iteration |
+| High quality | Slower, more capable generation | Final lesson materials |
+| Specific model | Explicit provider/model selection | Experienced teachers, experimentation |
+
+When “Specific model” is selected, show a grouped dropdown:
+
+- **OpenAI**
+- **Anthropic**
+- **Google Gemini**
+
+Under each provider, show only approved and available models. Each option should have:
+
+- A clear display name.
+- A one-line capability description.
+- A badge such as “Good for structured quizzes,” “Strong long-context reading,” or “Fast drafting.”
+- A warning if the model is preview, expensive, slower, or restricted for the selected task.
+
+### Regeneration and comparison
+
+The Builder should make model switching feel like a creative control, not a technical setting.
+
+Useful interactions:
+
+- **Regenerate with a different approach:** “Try a clearer explanation,” “Make it more engaging,” or “Use a different model.”
+- **Compare versions:** Show two drafts side by side, with the teacher able to select preferred sections.
+- **Keep the winning version:** Save the selected output as the canonical version.
+- **Remember for this document:** Apply the selected model to further revisions of the same artifact.
+- **Do not silently change model mid-document:** If a model changes, identify the version and explain what changed.
+
+This is especially important for paper creation. A teacher may generate questions with one model, revise wording with another, and create an answer key with a third. The system should preserve provenance: which model created which version, when it was generated, and whether a human reviewed it.
+
+## Teacher Portal configuration
+
+The Teacher Portal should be the control center for task-level AI policy. It should feel like a practical teaching console, not an infrastructure dashboard.
+
+### Recommended information architecture
+
+Use a dedicated section called **AI & Assistance** or **Teaching with AI**, with four primary areas:
+
+1. **Task defaults**
+2. **Model preferences**
+3. **Availability and fallback**
+4. **Quality and review**
+
+Avoid calling it “Model Configuration,” “LLM Settings,” or “Provider Management.” Those terms are accurate for engineers but unhelpful for teachers.
+
+### Task defaults
+
+Present tasks in plain educational language:
+
+| Task | Plain-language label | Teacher control |
+|---|---|---|
+| Chat support | “Student help in chat” | Choose help style and allowed model tier |
+| Explanation | “Explanations and examples” | Choose clarity, depth, and language level |
+| Paper creation | “Create quizzes, worksheets, and lessons” | Choose generation model |
+| Question generation | “Create practice questions” | Choose generation model and difficulty |
+| Rubric creation | “Create marking guides” | Choose reasoning model |
+| Automated grading | “Suggest grades or scores” | Choose scoring model and review requirement |
+| Feedback drafting | “Draft student feedback” | Choose writing model and tone |
+| Accessibility support | “Simplify text and create alternatives” | Choose rewriting model |
+| Translation | “Translate materials” | Choose language-capable model |
+
+Each task should have:
+
+- A recommended default.
+- An approved-model list.
+- A toggle: enabled, disabled, or requires review.
+- A fallback preference.
+- Optional constraints: maximum length, reading level, language, subject safety rules, citation requirements, and human-review requirements.
+
+### Model selection UI
+
+For each task, use a three-level selection model:
+
+1. **Automatic**
+2. **Preferred approach**
+3. **Specific model**
+
+**Automatic** means the platform chooses the best available approved model based on task type, performance, cost, and availability.
+
+**Preferred approach** lets the teacher choose an outcome without needing to know provider names:
+
+- Fastest
+- Balanced
+- Highest quality
+- Most creative
+- Best for structured output
+- Best for long documents
+
+**Specific model** reveals provider and model selection.
+
+This prevents the Teacher Portal from becoming a wall of technical dropdowns. It also gives administrators a way to limit choices without removing teacher agency.
+
+### Example configuration screen
+
+```text
+Task: Create quizzes and worksheets
+
+Generation approach
+( ) Automatic — recommended
+(•) High-quality draft
+( ) Fast draft
+( ) Choose a specific model
+
+Specific model
+Provider: Google Gemini
+Model: Gemini 4 Neon
+Why this model: Strong for structured educational content and multimodal inputs.
+
+When unavailable
+(•) Use another approved high-quality model
+( ) Pause creation until preferred model returns
+( ) Ask me before using a fallback
+
+Review
+(•) Teacher reviews before sharing with students
+( ) Publish directly
+```
+
+This is clear, actionable, and appropriately restrained. It communicates control without exposing token pricing, API keys, model-version minutiae, or provider diagnostics.
+
+### Grading deserves special care
+
+Automated grading is not equivalent to paper creation. It affects student outcomes, fairness, trust, and potentially institutional policy. The UI should make this distinction visually and procedurally clear.
+
+For grading:
+
+- Use a separate, more prominent card.
+- Require explicit enablement.
+- Show whether the output is a **suggested score**, **draft feedback**, or **final grade**.
+- Make human review the default.
+- Show confidence and uncertainty only when they are meaningful and understandable.
+- Provide an easy route to override, edit, or reject the suggestion.
+- Log the model, prompt version, rubric version, input materials, output, teacher edits, and final decision.
+- Prevent silent model substitution for final grades unless policy explicitly allows it.
+
+A strong default label is:
+
+**AI prepares a draft; the teacher makes the final decision.**
+
+This framing reduces anxiety for both teachers and students. It also avoids presenting probabilistic model output as an authoritative judgment.
+
+## Making “performance or availability” usable
+
+The request to toggle models “based on performance or availability” needs a carefully designed control model. If the interface exposes raw telemetry, teachers will be overwhelmed. If it hides everything, they cannot trust the system.
+
+### Use health states, not dashboards
+
+Show a simple status indicator per task:
+
+| Status | Meaning | Recommended UI |
+|---|---|---|
+| Working well | Model is available and performing as expected | Green dot; no action needed |
+| Slower than usual | Elevated latency or provider congestion | Amber dot; optional fallback suggestion |
+| Limited availability | Rate limits, quota pressure, or partial outage | Amber dot; automatic fallback enabled |
+| Unavailable | Model or provider is down | Red dot; fallback or pause |
+| Under review | Quality or safety concern identified | Neutral icon; administrator action required |
+| Retiring soon | Provider has announced deprecation | Informational notice; migration plan |
+
+Teachers should be able to see that something changed, but they should not need to interpret p95 latency, error rates, or cost-per-million-token metrics.
+
+### Performance toggles
+
+Instead of “toggle model based on performance,” offer understandable policies:
+
+- **Prefer fastest response**
+- **Prefer highest quality**
+- **Balance speed and quality**
+- **Use recommended model only**
+- **Allow fallback when preferred model is unavailable**
+- **Pause task if no approved fallback is available**
+
+The system can translate these into routing rules. For example, “Prefer fastest response” may route routine chat to a fast model but retain a higher-capability model for rubric creation or complex grading.
+
+### Availability toggles
+
+For availability, use three clear choices:
+
+- **Use fallback automatically**
+- **Ask before using fallback**
+- **Wait for preferred model**
+
+The best default depends on stakes:
+
+| Task type | Recommended default |
+|---|---|
+| Student chat | Automatic fallback |
+| Explanations | Automatic fallback |
+| Draft content | Automatic fallback, with version labeling |
+| Formal assessments | Ask before fallback or wait |
+| Final grading | Wait or require administrator-approved fallback |
+| Administrative drafting | Automatic fallback |
+
+This prevents an outage from silently changing how student work is assessed.
+
+## Reducing complexity in the learner experience
+
+The user’s final point is especially important: the product should not overburden users with complexity or ask them to monitor their own emotional state as a feature requirement.
+
+### Remove anxiety rating as a primary control
+
+An explicit anxiety rating creates several problems:
+
+- It demands emotional disclosure.
+- It can feel diagnostic or stigmatizing.
+- It introduces privacy and consent concerns.
+- It may be inaccurate, especially in the moment.
+- It adds friction before help arrives.
+- It may make students feel responsible for managing the system’s understanding of their feelings.
+
+A better model is **supportive adaptability without surveillance**.
+
+The interface can offer subtle, non-diagnostic affordances:
+
+- “Make this simpler”
+- “Show an example”
+- “Break this into steps”
+- “Give me a hint, not the answer”
+- “Explain it another way”
+- “I need more time”
+- “Let’s pause here”
+
+These are actions, not self-assessments. They give the learner agency and produce useful signals without requiring them to label their emotional state.
+
+### Progressive disclosure
+
+Use progressive disclosure throughout:
+
+- **Level 1 — Student chat:** Intent-based help styles; no provider or model names.
+- **Level 2 — Teacher Builder:** Task-first creation flow; optional model approach and specific-model selection.
+- **Level 3 — Teacher Portal:** Task defaults, approved models, fallback rules, review requirements.
+- **Level 4 — Administration:** Provider keys, budgets, compliance, audit logs, model approvals, and deprecation management.
+
+Each level reveals only what its audience needs.
+
+### Language guidelines
+
+Use language that describes outcomes rather than infrastructure:
+
+| Avoid | Use instead |
+|---|---|
+| Select LLM | Choose how AI helps |
+| Model fallback | Use another approved option |
+| Token context window | Handles longer material |
+| Inference latency | Response speed |
+| Provider routing | Best available option |
+| Anxiety score | “This felt difficult” / “I need a simpler explanation” |
+| Model performance | “Works well for this task” |
+| Prompt engineering | “Instructions for AI” |
+| Hallucination | “Check facts and sources” |
+
+The interface should never imply that a student’s emotional state is a system input unless they explicitly choose to share it.
+
+## Trust, safety, and transparency
+
+### Explainability without overload
+
+Users should be able to understand why an AI response changed, but they should not be forced to inspect routing logic.
+
+Use a small, optional “How this was created” panel:
+
+- Task type.
+- Model approach or specific model.
+- Whether a fallback was used.
+- Whether a teacher reviewed the output.
+- Sources or references where applicable.
+- Date and version.
+
+For students, this can be simplified to:
+
+**Created with AI assistance. Reviewed by your teacher.**
+
+For teachers:
+
+**Generated with Gemini 4 Neon. Teacher reviewed and edited before publishing.**
+
+### Privacy and consent
+
+Model selection has privacy implications. Different providers may have different data-retention, training, residency, and enterprise-policy terms. The platform should therefore:
+
+- Route sensitive student data only to approved providers and configurations.
+- Avoid sending unnecessary personally identifiable information to models.
+- Separate identifiable student data from content where feasible.
+- Provide clear retention and deletion controls.
+- Log access to student work and AI-generated assessments.
+- Obtain appropriate consent for optional emotional or wellbeing-related signals.
+- Never infer or disclose a mental-health condition from interaction patterns.
+
+This is particularly important if the product includes wellbeing-related support. The safest design treats emotional signals as optional, ephemeral, and user-controlled.
+
+## Edge cases and failure states
+
+### Model unavailable
+
+If the selected model is unavailable:
+
+- Show a non-alarming message: “This option is temporarily unavailable. We can use a similar approved option.”
+- Offer “Use recommended option,” “Wait,” or “Cancel.”
+- Preserve the user’s draft.
+- Do not silently downgrade a high-stakes task.
+
+### Teacher selects an unsuitable model
+
+If a teacher chooses a model that cannot handle an uploaded PDF, image, or long document:
+
+- Prevent the selection or show a clear constraint.
+- Suggest a compatible alternative.
+- Explain the limitation in plain language: “This option does not support image-based questions.”
+
+### Model output quality declines
+
+If a model begins producing poor structured output, inconsistent rubric scoring, or frequent safety refusals:
+
+- Mark the model as “under review” for the affected task.
+- Route new requests to a fallback.
+- Notify the appropriate administrator or model owner.
+- Preserve historical outputs and allow reprocessing where appropriate.
+
+### Cost pressure
+
+If usage approaches a budget threshold:
+
+- Warn administrators before learners are affected.
+- Shift noncritical tasks to lower-cost approved models where policy allows.
+- Avoid degrading grading or assessment quality without explicit approval.
+- Show teachers a simple notice only when it affects their workflow.
+
+## Recommended rollout
+
+### Phase 1: Foundation
+
+- Build the model catalog and provider abstraction layer.
+- Define task types and default routing policies.
+- Implement availability checks, fallback, audit logs, and cost accounting.
+- Add a hidden or admin-only model picker for internal validation.
+
+### Phase 2: Chatbot and Builder
+
+- Add intent-based help styles to Chatbot.
+- Add a compact session-level model control for eligible users.
+- Add task-first generation controls and specific-model selection to Builder.
+- Implement versioning, regeneration, and comparison.
+
+### Phase 3: Teacher Portal
+
+- Launch Task Defaults with a small set of high-value tasks.
+- Enable teacher-level model preferences within administrator-approved boundaries.
+- Add availability states, fallback policies, and review requirements.
+- Introduce grading as a separately governed workflow.
+
+### Phase 4: Calm learner support
+
+- Replace direct anxiety rating with neutral, actionable support choices.
+- Add optional, consent-based check-ins.
+- Use interaction signals only to adapt help, not to label or profile students.
+- Test with students and teachers, focusing on clarity, trust, emotional safety, and perceived control.
+
+## Success measures
+
+Measure the feature by user outcomes, not merely by how often people change models.
+
+| Measure | What it tells you |
+|---|---|
+| Task completion rate | Whether AI support helps users finish work |
+| Regeneration rate | Whether initial outputs meet expectations |
+| Teacher edit rate | Whether generated materials need substantial correction |
+| Grading override rate | Whether AI-suggested grades are trusted or useful |
+| Fallback frequency | Whether routing and availability controls work |
+| Time to first useful response | Whether model choice improves responsiveness |
+| Support-feature usage | Whether learners use help without stigma |
+| Optional check-in participation | Whether emotional prompts feel acceptable |
+| Complaint or confusion rate | Whether the UI is overcomplicated |
+| Cost per completed task | Whether quality and efficiency are balanced |
+
+A successful implementation should show that users can achieve their goals with fewer unnecessary decisions, while teachers retain meaningful control over high-stakes educational tasks.
+
+## Recommended design decision
+
+The best design is **not** a universal model dropdown on every screen. It is a layered system:
+
+- Students see simple, intent-based help.
+- Teachers see task-oriented creation and optional model refinement.
+- Administrators govern approved models, budgets, privacy, fallback, and auditability.
+- The backend resolves the actual model dynamically through a catalog and routing service.
+- The learner experience uses subtle, actionable support rather than anxiety self-rating.
+
+This gives the product the requested flexibility—latest models, explicit session choice, and task-specific provider configuration—without making the interface feel like a machine-learning console. It also creates a more humane learning environment: one that responds to difficulty, preserves dignity, and keeps the human teacher in control of decisions that matter.

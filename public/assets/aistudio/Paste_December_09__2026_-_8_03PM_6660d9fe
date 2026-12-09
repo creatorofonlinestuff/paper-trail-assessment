@@ -1,0 +1,487 @@
+# Papertrail: Assessment That Uses Grades Without Being Defined by Them
+
+**Bottom line.** The research points to a clear design stance. Grades are a useful signal and a poor motivator. A meta-analysis of school-age studies found that grades improved achievement but hurt motivation compared with no feedback. Papertrail should therefore keep grades, delay and reframe them, and put them inside a larger picture of progress, effort, skill and next steps. That picture should work even for a student who hates school. [tandfonline](https://www.tandfonline.com/doi/abs/10.1080/01443410.2019.1659939)
+
+I couldn't find any public documentation for a product called Papertrail. This analysis is built on the capabilities you've described across this conversation: a Chatbot, a Builder, a Teacher Portal, AI-assisted grading and paper creation, and per-task model routing. If Papertrail has features I haven't seen, treat the gap analysis in Section 3 as a checklist to cross out, not a verdict.
+
+***
+
+## 1. The evidence: what grades actually do to students
+
+Before adding features, it helps to know what problem you're solving. The research is more nuanced than "grades are bad."
+
+### 1.1 Grades work for achievement and cost motivation
+
+A research synthesis of elementary and secondary school studies compared grades, comments and no performance feedback. It found grades positively influenced achievement but negatively influenced motivation compared with no feedback. Both halves of that finding matter for design: [tandfonline](https://www.tandfonline.com/doi/abs/10.1080/01443410.2019.1659939)
+
+- Removing grades entirely isn't the answer, because grades carry information that helps performance.
+- Leaving grades as the headline outcome isn't the answer either, because that headline is what damages motivation.
+
+The wording of your brief, "grades are not the only thing that matter yet grades can help," matches this finding closely. The product job is to keep the benefit and shrink the cost.
+
+### 1.2 Why grades distort motivation
+
+Several strands of research explain the mechanism.
+
+**Performance goals versus mastery goals.** Focusing on performing a certain way relative to others is a performance goal. Focusing on increasing competence or learning is a mastery goal. Goal-orientation research argues extrinsic rewards reinforce a performance orientation, which is about preserving one's perceived ability. That undermines a learning orientation, which is about finding one's limitations and improving. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+**Grades are comparative.** The priority that teachers and parents place on grades often triggers performance goals, the desire to outperform others, because grades are typically comparative rather than criterion-based. A student who sees "78%" often reads it as a rank, not a description of what they can do. [selfdeterminationtheory](https://selfdeterminationtheory.org/wp-content/uploads/2020/04/2020_RyanDeci_CEP_PrePrint.pdf)
+
+**Powerlessness makes it worse.** One line of research argues the missing piece is autonomous motivation. Taking a normative assessment while feeling powerless and dependent makes *performance-avoidance* goals salient, meaning the student tries mainly to avoid looking incompetent. For a student who already dislikes school, this is the default state. The grade doesn't motivate them; it confirms a threat. [serval.unil](https://serval.unil.ch/resource/serval:BIB_F48003927A2A.P001/REF.pdf)
+
+**Self-determination theory (SDT).** SDT's core education hypotheses are that more autonomous motivation improves engagement, learning and wellbeing. They also say that support for psychological needs from teachers and parents fosters such motivation, while need-thwarting undermines it. The three needs are competence, autonomy and relatedness. One practical framing says that without rewards and punishments, students feel more competence, with self-assessment and informative feedback they feel more autonomy, and with more communication about learning they feel more relatedness. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+Students of more autonomy-supportive teachers have been shown to have more intrinsic motivation, perceived competence and self-esteem, and also better grades. This is the strongest argument for Papertrail's positioning: supporting autonomy doesn't cost grades. It tends to raise them. [selfdeterminationtheory](https://selfdeterminationtheory.org/wp-content/uploads/2020/04/2020_RyanDeci_CEP_PrePrint.pdf)
+
+### 1.3 What helps instead
+
+The research points to specific, buildable interventions.
+
+- **Sequence matters.** Withholding grades, or giving written feedback several days before the grade, may help students focus on mastery-related goals instead of extrinsic rewards. [journals.sagepub](https://journals.sagepub.com/doi/full/10.1177/1469787418819728)
+- **Retakes help.** A study of undergraduate STEM students found quiz retakes largely improved perceptions of competence, autonomy over grade outcomes, relatedness to instructors, and overall motivation to learn. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC11974534/)
+- **Ungraded work creates safe risk.** Ungraded assignments encourage engagement without the pressure of formal assessment, letting students reflect, experiment and take intellectual risks. [arxiv](https://arxiv.org/pdf/2512.23004.pdf)
+- **Self-assessment and student-created criteria.** Self-assessment, student-created rubrics, and criterion-based grading are named alternatives to conventional grading. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+- **Choice.** Research on the "grading paradox" argues for leveraging choice to manage the tension between graded evaluation and learning. [eprints.lse.ac](http://eprints.lse.ac.uk/65983/7/_lse.ac.uk_storage_LIBRARY_Secondary_libfile_shared_repository_Content_Dobrow_Riza_S_MANAGING_THE_GRADING_PARADOX_Dobrow_MANAGING_THE_GRADING_PARADOX_2_7.pdf)
+- **Grades as feedback.** In some contexts, grades may even serve as a simplistic form of feedback about areas for improvement. That is a useful reminder: the signal is real, it just needs translating. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC10669607/pdf/behavsci-13-00919.pdf)
+- **Emotional safety.** What students need most at school is space to feel autonomous, capable of succeeding, and emotionally safe and connected to teachers and peers. [greatergood.berkeley](https://greatergood.berkeley.edu/article/item/how_to_help_students_focus_on_learning_instead_of_their_grades)
+
+One caution: several of these studies are from higher education or specific subjects (STEM, computing, physical education). The findings are consistent with the school-age meta-analysis, but effect sizes will differ by age and context. Design these as testable hypotheses and measure them in your own classrooms. [tandfonline](https://www.tandfonline.com/doi/abs/10.1080/01443410.2019.1659939)
+
+### 1.4 The "hates school" case
+
+A student who hates school isn't short of information about grades. They are short of a reason to care and a safe way to try. Three design implications follow.
+
+1. **Their grade isn't the identity.** For this student, a low grade is evidence for the story "I'm bad at school." The product must offer evidence for a competing story, such as "I'm improving at specific things" or "I'm good at this skill."
+2. **Grades must stay visible as a tool.** Hiding grades entirely can backfire. The student may feel the product is hiding something, and the grades still exist in the school system. Papertrail should answer "what is this grade *for*?"
+3. **Avoid emotional self-report.** Consistent with your earlier point that rating anxiety doesn't help, don't ask these students to rate how they feel. Infer from behaviour and offer actions, not diagnoses.
+
+***
+
+## 2. Design principles for Papertrail
+
+### 2.1 Name the product stance: "grades are a tool, not a verdict"
+
+Every screen choice should follow from one sentence. Grades tell you where you are on one measure at one moment. They don't tell you who you are, how hard you tried, or what you can do next. Papertrail's job is to show the rest of the picture.
+
+This stance has to be real. If the interface still makes the percentage the largest thing on the screen, the stance is only copy.
+
+### 2.2 The five principles
+
+1. **Sequence: understanding before score.** Show feedback and "what you did well, what to try next" first, then the grade, ideally after a short pause the student controls. This follows the finding that delaying grades after narrative feedback can shift focus to mastery. [journals.sagepub](https://journals.sagepub.com/doi/full/10.1177/1469787418819728)
+2. **Context: a grade is one of several signals.** Show it beside growth, skill coverage and effort-related evidence, never alone.
+3. **Agency: the student can act on it.** Every grade offers a path: revise, retry, practise a specific skill, or ask for help. Retakes and revision are linked to better perceptions of competence and autonomy. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC11974534/)
+4. **Gentle instrumentation: no emotional interrogation.** Observe, don't survey. Offer actions like "make this simpler" instead of "rate your stress."
+5. **Honesty: don't spin.** Don't tell a failing student they're doing great. Tell them what is true, what changed, and what is within their control. Students detect false positivity quickly, and it destroys trust.
+
+### 2.3 Two audiences, two views
+
+| Audience | What they need | What they should see first |
+|---|---|---|
+| Student | A reason to continue and a next step | Specific strengths, one next action, then the grade |
+| Teacher | Efficient, defensible judgement and insight on who needs what | Class patterns, items needing review, then individual detail |
+| Parent or guardian (if included) | Reassurance and ways to help | Trajectory and skills, not rank |
+
+Keep the teacher's view information-rich and the student's view calm. Your original brief asked for that: don't expose overly complex information, and don't overburden.
+
+***
+
+## 3. Comparison with existing assessment platforms
+
+### 3.1 What the market does well
+
+Other platforms already offer parts of this. From the platform lists I reviewed:
+
+- **Canvas** is positioned around assignments, SpeedGrader, outcomes and rubrics, suiting classes needing detailed course organisation. SpeedGrader is described as quick inline grading. [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider)
+- **Gradescope** supports efficient grading of paper-based, digital and code assignments, with grouping and rubric workflows helpful for common-response assessments. [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider)
+- **Formative** supports live and asynchronous assessment, with teachers seeing responses as students work and giving feedback across a range of question types. [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider)
+- **Microsoft Teams** has AI capabilities that identify patterns in responses so teachers can apply feedback across similar answers. [wpsticky](https://wpsticky.com/top-10-tools-that-simplify-assignment-submission-and-grading/)
+- **Google Classroom-style tools** let teachers create assignments, set deadlines, attach resources and grade. Some also offer comment banks and attached rubrics. [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider)
+- **Kahoot! and Formative** have formative assessment capabilities. [wpsticky](https://wpsticky.com/top-10-tools-that-simplify-assignment-submission-and-grading/)
+
+One review makes a point that applies to you: the best choice is rarely the platform with the longest feature list, but the one that fits how a class already shares work, communicates, assesses learning and protects student data. [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider)
+
+### 3.2 The pattern: they optimise the teacher's grading, not the student's relationship with grades
+
+Most of these tools reduce teacher workload (grouping answers, rubrics, inline comments, speed). Few are designed around the question, "what does this number do to the student reading it?" That is the opening. This is a generalisation from the features listed above, and I didn't audit every platform's student view, so treat it as a hypothesis to confirm with a hands-on teardown.
+
+### 3.3 Gap analysis: Papertrail versus typical platforms
+
+The first columns reflect the sourced descriptions above. The last column is design judgement, not verified competitor fact.
+
+| Capability | Typical platform pattern | Opportunity for Papertrail |
+|---|---|---|
+| Rubric grading | Common (Canvas, Gradescope)  [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider) | Rubrics written in student language, shown before the task |
+| Fast grading | Core strength (SpeedGrader, grouping)  [wpsticky](https://wpsticky.com/top-10-tools-that-simplify-assignment-submission-and-grading/) | Match the speed, but add a student-facing feedback layer |
+| AI pattern detection | Emerging (Teams)  [wpsticky](https://wpsticky.com/top-10-tools-that-simplify-assignment-submission-and-grading/) | AI drafts feedback, teacher decides; model routing per task (see your Teacher Portal design) |
+| Live formative view | Formative  [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider) | Use it to trigger help, not rank students |
+| Grade display | Percentage or score is usually primary | Sequence feedback, then grade; show context |
+| Revision and retakes | Often teacher-optional, manual | Built-in, with visible improvement history  [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC11974534/) |
+| Skill and growth view | Outcomes in some LMSs  [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider) | Skill map as the main student dashboard |
+| Student self-assessment | Rare as a core flow | Predict-then-compare and reflection prompts  [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/) |
+| Ungraded practice | Possible but ad hoc | First-class "safe to fail" mode  [arxiv](https://arxiv.org/pdf/2512.23004.pdf) |
+| Strengths beyond academics | Rare | Evidence portfolio, optional |
+| Emotional safety | Rarely designed | Behaviour-based adaptive help, no self-report |
+
+***
+
+## 4. Missing features that would set Papertrail apart
+
+These are grouped by the problem they solve. Each says what it is, why the evidence supports it, how it should look, and what could go wrong.
+
+### 4.1 Feedback-first, grade-second reveal
+
+**What it is.** When work is returned, the student first sees two or three specific observations ("Your evidence in paragraph 2 supports your claim well"), then one next step, and then the grade behind a gentle "See your score" step.
+
+**Why.** Delayed grades and prior written feedback may help students focus on mastery rather than extrinsic reward. It also puts feedback, the thing that drives learning, at the top. [journals.sagepub](https://journals.sagepub.com/doi/full/10.1177/1469787418819728)
+
+**Design details.**
+- A student-controlled pause, not a forced delay. Autonomy is the point. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+- Teachers can set the default: immediate, after feedback, or after a set period. Some students and parents will want the grade fast, and forcing a delay can feel patronising.
+- Never hide the grade permanently, as that erodes trust.
+
+**Risks.** If feedback is generic AI filler, the sequencing becomes a speed bump. Feedback must be specific to the work.
+
+### 4.2 A "what this grade means" layer
+
+**What it is.** Next to any score, a plain-language line: "This reflects how well the essay met the four criteria. It doesn't measure effort or ability." Then a breakdown by criterion showing which parts were strong.
+
+**Why.** Grades are often read as comparative rank. Anchoring them to criteria turns them into descriptions, which is the criterion-based approach. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+**Design details.**
+- Show criteria as bars or levels, not as a single dominant percentage.
+- Avoid class rank or class average on the student view by default, because comparison triggers performance goals. [selfdeterminationtheory](https://selfdeterminationtheory.org/wp-content/uploads/2020/04/2020_RyanDeci_CEP_PrePrint.pdf)
+- Let teachers choose whether to show averages, and default to off.
+
+### 4.3 Revise-and-resubmit as a core flow
+
+**What it is.** Any assessment can offer a revision window. The student sees the criterion they missed, a targeted hint, and a way to resubmit. The history shows "first attempt → revised attempt."
+
+**Why.** Retakes improved perceived competence, autonomy over outcomes, relatedness and motivation in a STEM study. A revision turns the grade from an endpoint into a step. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC11974534/)
+
+**Design details.**
+- A teacher setting for how grades combine (best, latest, or average). Be transparent.
+- A visible "improvement" marker that celebrates growth without implying the first attempt was bad.
+- A cap or cooling-off period so revision doesn't become endless grade-chasing.
+
+**Risks.** Teacher workload. Mitigate with AI-drafted feedback on revisions and quick comparison between versions, with the teacher making the final call.
+
+### 4.4 Safe-to-fail practice mode
+
+**What it is.** A clearly labelled mode where work isn't graded and doesn't count, with the same quality of feedback. The student can try, fail and see feedback with no record in the gradebook.
+
+**Why.** Ungraded assignments let students reflect, experiment and take intellectual risks. For a student who avoids failure, this is the entry point. [arxiv](https://arxiv.org/pdf/2512.23004.pdf)
+
+**Design details.**
+- Make it visually distinct: different colour, "practice" label, no score, or a skill meter instead.
+- Offer practice before graded tasks, linked to the same skills.
+- Keep it private by default, so teachers see aggregate patterns, not individual failures.
+
+**Risk.** Students may skip it if it's optional. Trigger it contextually, for example "Want to try a warm-up before the quiz?" Use behaviour signals, such as repeated hint requests, rather than a stress question.
+
+### 4.5 Predict, then compare (self-assessment)
+
+**What it is.** Before seeing a result, the student optionally states how they think they did on each criterion ("I think my argument was strong, my evidence was weak"). The system then shows the result alongside their prediction.
+
+**Why.** Self-assessment is a named tool for building competence and autonomy. It builds judgement, which is the skill students need when no teacher is grading. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+**Design details.**
+- Keep it to one tap per criterion, not an essay.
+- Frame accuracy as a skill, "your self-read is getting sharper," not as being "right or wrong."
+- Optional and skippable, since forced reflection can feel like homework.
+
+**Link to your anxiety note.** This is a performance-based reflection, not an emotion rating. It asks about the work, not the feelings.
+
+### 4.6 A skill map as the home screen
+
+**What it is.** The student's main view is a visual map of skills (for example, "building an argument," "using evidence," "solving multi-step equations"), each with a level and a recent trend. Grades hang off the map as evidence, not as the map itself.
+
+**Why.** Skill-based views support the mastery orientation. They also give a student who "hates school" something concrete: a specific thing they can do, which counters a global "I'm bad at this." [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+**Design details.**
+- Levels with names ("Getting started," "Building," "Confident," "Can teach it"), not letter grades.
+- Show trend arrows only when there's enough data.
+- Link each skill to practice and past work.
+- Let teachers map assessment criteria to skills in the Builder.
+
+### 4.7 Strengths and evidence portfolio
+
+**What it is.** A student-owned space collecting their best work, improvements and non-test achievements (a drawing, a project, a helpful peer comment), with a short note on what it shows.
+
+**Why.** It addresses "grades aren't the only thing that matters" directly. It gives a reluctant student something that school culture often doesn't: a record of what they did well that isn't a number.
+
+**Design details.**
+- Student chooses what goes in. This preserves autonomy. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+- Works for non-academic strengths: teamwork, creativity, persistence.
+- Exportable for applications or conversations at home.
+
+**Risk.** It can feel childish or performative to older students. Give it a clean, adult look, and make it low-effort to add items.
+
+### 4.8 "Why grades still matter" bridge, used lightly
+
+**What it is.** A short, honest explanation, offered at relevant moments and never forced, that links grades to real outcomes: they open options (courses, programmes, scholarships), and they are one input among many. Pair it with a path: "Here's what moves this grade most."
+
+**Why.** For a student who hates school, hearing "grades don't matter" rings false, because school systems still use them. Hearing "grades are a key, not who you are" is more credible. The evidence also says grades do improve achievement. [tandfonline](https://www.tandfonline.com/doi/abs/10.1080/01443410.2019.1659939)
+
+**Design details.**
+- A "What's the most efficient way to raise this?" view that surfaces the highest-leverage criterion. This is practical, not preachy.
+- No guilt messaging.
+- Teachers can edit the language to suit their school context.
+
+### 4.9 Subtle, behaviour-based support (replacing anxiety ratings)
+
+**What it is.** Papertrail watches patterns that suggest difficulty, such as repeated rephrasing, long idle time on a question, or abandoned drafts. It then quietly offers actions: "Want a simpler explanation?" "Try a smaller step?" "Look at an example?"
+
+**Why.** It gives the student support without making them label or disclose emotion. It honours your note that rating anxiety doesn't help and that you need more subtlety.
+
+**Design details.**
+- Offers are optional and dismissible; dismissing is remembered, so they don't nag.
+- No labels such as "struggling student" are ever shown to the student, and any teacher-facing signal should be framed as "may benefit from a check-in," not as a diagnosis.
+- Don't infer or record mental-health conditions from behaviour.
+- Be transparent about what is observed, in plain language, and allow switching it off.
+
+### 4.10 Relatedness: teacher-student connection, not just scoring
+
+**What it is.** Short, human touchpoints: a teacher can leave a one-line audio or text note on an item, with a "this is what I noticed about you" prompt. AI can suggest, but the teacher sends.
+
+**Why.** Relatedness is one of the three SDT needs. Students also need to feel connected to teachers and peers, and emotionally safe. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+**Design details.**
+- A "noticed" shortcut: one tap to send a positive, specific note.
+- AI proposes a note from the work; the teacher edits and sends.
+- Limit frequency so it stays meaningful.
+
+### 4.11 Choice in how to show learning
+
+**What it is.** For some assignments, give students a choice: write, record, diagram or present, with the same criteria applied.
+
+**Why.** Choice is a lever for managing the grading paradox  and supports autonomy. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+**Design details.** The Builder should let teachers define the criteria once and offer multiple formats. AI grading must handle each format with human review, in line with your earlier principle that AI prepares a draft and the teacher decides.
+
+### 4.12 A teacher-side "grading health" view
+
+**What it is.** A dashboard that tells the teacher how their grading is working for students, not only how students are performing. For example: how many students revised after feedback, how long between feedback and next attempt, which criteria most students miss, and which items produced unusually low scores.
+
+**Why.** It turns assessment data into teaching insight, and makes the teacher's feedback visible as a lever. It also surfaces unfairness, such as an AI-graded item with inconsistent scoring.
+
+**Design details.**
+- Keep it to a handful of indicators, not a data wall.
+- Link each indicator to an action: reteach, adjust the rubric, offer practice.
+
+***
+
+## 5. Grades done well: making them useful
+
+You said grades can help. Here's how Papertrail can make them useful rather than merely visible.
+
+### 5.1 Use grades as signals with a purpose
+
+A grade is useful when it answers a question the student actually has. Typical questions: Where do I stand? What should I do next? What will this mean for my options? Design each grade display to answer one of these.
+
+- **Where do I stand:** criterion-level breakdown.
+- **What next:** highest-leverage next step.
+- **What it means:** link to course or pathway implications, shown only when relevant and accurate.
+
+### 5.2 Reduce threat in the display
+
+Design choices that reduce the sense of threat without hiding information:
+
+- Avoid red as the default colour for low scores. Use neutral colours and clear labels.
+- Avoid public leaderboards and class rank. [selfdeterminationtheory](https://selfdeterminationtheory.org/wp-content/uploads/2020/04/2020_RyanDeci_CEP_PrePrint.pdf)
+- Show trend and best attempt in addition to the latest score.
+- Use language like "not yet" for unmet criteria. Frame them as the next target, not a failure.
+- Offer a retry path wherever possible. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC11974534/)
+
+### 5.3 Teach grade literacy
+
+A short, optional "How grades work in this course" explanation: what counts, how revisions are handled, how the final grade is calculated. Reluctant students often feel the system is opaque, and opacity feeds powerlessness, which research links to performance-avoidance. Transparency restores some control. [serval.unil](https://serval.unil.ch/resource/serval:BIB_F48003927A2A.P001/REF.pdf)
+
+### 5.4 Let grades unlock, not just judge
+
+A grade can open something: access to an advanced task, a stretch challenge, or a conversation with the teacher about next steps. Making grades unlock opportunities, rather than only closing the book on a unit, gives them a forward-looking role.
+
+***
+
+## 6. AI's role, and its guardrails
+
+You're building AI-assisted grading and paper creation with per-task model selection. Pairing that with this pedagogy needs some rules.
+
+### 6.1 AI drafts, teachers decide
+
+Keep the stance from your Teacher Portal design: AI prepares a draft score and feedback; the teacher makes the final decision. For grading, require human review by default, log the model and rubric version, and don't substitute models silently for final grades. In a platform that tries to rebuild trust in grades, an unexplained AI score would undo the work.
+
+### 6.2 Feedback quality is the product
+
+If AI feedback is generic ("Good job, but add more detail"), the feedback-first sequence fails. Use the rubric and the student's actual text to generate specific, quotable observations. Offer teachers a "specificity check" that flags vague comments before sending.
+
+### 6.3 Consistency and fairness checks
+
+Run periodic consistency checks: re-grade a sample with a second approved model and flag large disagreements for teacher review. Your Teacher Portal model-routing design supports this, since different models can be assigned to different tasks and compared. Document which models were used for which grades so students and parents can ask how a grade was produced.
+
+### 6.4 Privacy
+
+Student work and behaviour signals are sensitive. Send only the minimum data to models, avoid personally identifying details where possible, keep retention clear, and don't build hidden profiles of students' emotional states.
+
+### 6.5 Avoid manipulation
+
+Behaviour-based nudges must help the student, not just boost engagement metrics. Don't use streaks, guilt or social comparison to push usage. That would reintroduce the extrinsic pressure the product is trying to reduce. [eprints.lse.ac](http://eprints.lse.ac.uk/65983/7/_lse.ac.uk_storage_LIBRARY_Secondary_libfile_shared_repository_Content_Dobrow_Riza_S_MANAGING_THE_GRADING_PARADOX_Dobrow_MANAGING_THE_GRADING_PARADOX_2_7.pdf)
+
+***
+
+## 7. Interaction design: what the student actually sees
+
+### 7.1 Returned-work flow
+
+1. **Notification, neutral wording.** "Your teacher returned your essay." Not "Your grade is ready."
+2. **Strengths first.** Two or three specific observations.
+3. **One next step.** A single, clear suggestion, with an optional "show me how."
+4. **Your prediction, if given.** A quick compare.
+5. **Grade on request, or after a short step.** Criterion breakdown, then the overall score, with the "what this means" line.
+6. **Paths forward.** Revise, practise the skill, or ask the teacher.
+
+Each step is skippable. A student who wants the number first can tap straight to it. Autonomy matters more than the specific order. [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/)
+
+### 7.2 Home screen
+
+- Top: "Next up," one or two tasks, with a quick start.
+- Middle: skill map with trend.
+- Lower: recent feedback and revisions.
+- Grades available but not the headline. A small "grades" tab or summary.
+
+### 7.3 Language
+
+| Avoid | Prefer |
+|---|---|
+| You failed | Not yet met |
+| Low score | Here's where to focus |
+| Struggling | May want a different approach |
+| How anxious are you? | Want a simpler explanation? |
+| Class average | Your progress |
+| Grade posted | Feedback ready |
+
+### 7.4 Tone for reluctant students
+
+The student who hates school is often reacting to repeated experiences of failing publicly. Aim for a tone that is respectful, brief and a little wry, not cheerleading. Short sentences. No exclamation marks. No "Great job!" without a reason attached.
+
+***
+
+## 8. Teacher Portal: configuration for this philosophy
+
+Extend the Teacher Portal design from earlier in the conversation with an **Assessment Philosophy** section. It lets teachers dial in the approach without having to understand the research.
+
+| Setting | Options | Default |
+|---|---|---|
+| Grade reveal | Immediately / after feedback / after set time | After feedback |
+| Show class comparison | Off / on | Off |
+| Revision | None / one revision / unlimited within a window | One revision |
+| How revised grades count | Best / latest / average | Best |
+| Practice mode | Off / available / suggested before graded work | Suggested |
+| Self-assessment prompt | Off / optional / on | Optional |
+| Feedback specificity check | Off / on | On |
+| AI grading | Off / draft with review required | Draft with review |
+| Behaviour-based help offers | Off / on | On, with student opt-out |
+
+Three presets make this easy for busy teachers: **Traditional** (immediate grades, no revision), **Balanced** (feedback first, one revision), and **Growth-focused** (delayed grades, unlimited revision, practice mode on). Teachers can pick a preset and adjust, which keeps the interface light.
+
+School administrators can lock certain settings, such as always showing grades by a date for reporting requirements. That respects the real constraint that schools must produce grades.
+
+***
+
+## 9. Handling edge cases
+
+### 9.1 The student who ignores everything
+
+Some students won't engage with feedback, practice or the skill map. Don't escalate nagging. Instead, shorten the path: one-tap "just show me what to do," and give teachers a quiet flag for a human conversation. A human check-in works better than a notification.
+
+### 9.2 The high achiever who is grade-obsessed
+
+For this student, grades are the whole game, and removing them would feel threatening. Offer the same tools in a form that fits: revision to push mastery, stretch tasks, and skill depth. Show growth in skills and challenge level, not just score.
+
+### 9.3 Parent pressure
+
+Parents often ask for grades first. A parent view should show the grade and trajectory plainly, with a line on how to help ("ask about the evidence in their essay"). Hiding grades from parents will cause friction and may push families away from the platform.
+
+### 9.4 High-stakes exams
+
+For summative assessments, the sequence should shift: results, then feedback, because the stakes are real. Use the philosophy settings to differentiate formative and summative work. It's honest to say, "this one counts."
+
+### 9.5 Cheating and integrity
+
+If a student believes grades are the only thing that matters, they may cut corners. Reduce the incentive through revision, practice and lower-stakes cycles, which lower the cost of honest failure. Keep integrity tools proportionate and transparent. This is general design reasoning; I haven't reviewed integrity-tool research in this pass.
+
+***
+
+## 10. Measuring whether it works
+
+Measure outcomes the philosophy aims at, not just usage.
+
+| Measure | What it indicates |
+|---|---|
+| Revision rate and improvement between attempts | Whether grades lead to action  [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC11974534/) |
+| Practice-mode usage before graded work | Whether students use safe spaces  [arxiv](https://arxiv.org/pdf/2512.23004.pdf) |
+| Time from feedback to next action | Whether feedback is usable |
+| Self-assessment accuracy over time | Growing judgement |
+| Skill-level progression | Mastery, not just scores |
+| Share of students who open feedback before the grade | Whether sequencing is working  [journals.sagepub](https://journals.sagepub.com/doi/full/10.1177/1469787418819728) |
+| Teacher-reported edit rate on AI feedback | Quality of AI drafts |
+| Grade outcomes, tracked alongside engagement | That motivation gains don't cost achievement  [selfdeterminationtheory](https://selfdeterminationtheory.org/wp-content/uploads/2020/04/2020_RyanDeci_CEP_PrePrint.pdf) |
+| Opt-out rate for help offers | Whether nudges feel intrusive |
+| Short, optional pulse questions on "feeling capable" | Competence, in SDT terms  [ecampus.oregonstate](https://ecampus.oregonstate.edu/faculty/inspire/2020/02/03/self-determination-theory-and-online-education-thinking-about-grades/) |
+
+Run A/B tests where possible: immediate grade versus feedback-first, with and without class comparison. The research gives directions, but your students and context decide the size of the effect.
+
+Be careful with any metric that might be gamed or that rewards pressure. A rising revision count isn't always good if students feel forced.
+
+***
+
+## 11. Rollout plan
+
+### Phase 1: Quick wins
+
+- Feedback-first return flow with a skip option.
+- "What this grade means" line and criterion breakdown.
+- Class comparison off by default.
+- One revision window.
+
+### Phase 2: Core differentiators
+
+- Skill map home screen.
+- Practice mode.
+- Predict-then-compare self-assessment.
+- Assessment Philosophy settings and presets in the Teacher Portal.
+
+### Phase 3: Depth
+
+- Evidence portfolio.
+- Behaviour-based help offers, with transparency and opt-out.
+- Teacher "noticed" notes.
+- Grading health dashboard.
+- Choice of response format.
+
+### Phase 4: Evaluation and iteration
+
+- Pilot with a few teachers across subject areas and ages.
+- Compare to a control group using standard grade reveal.
+- Interview reluctant students, as their reaction is the real test.
+- Adjust defaults based on results.
+
+***
+
+## 12. Risks and open questions
+
+- **Evidence limits.** The evidence base mixes ages and subjects, including higher-education and physical-education studies. The school-age meta-analysis supports the main trade-off, but effects in your target group need testing. [tandfonline](https://www.tandfonline.com/doi/abs/10.1080/01443410.2019.1659939)
+- **Competitor claims.** The platform feature descriptions come from roundup articles, not audits of each product. A hands-on teardown of Canvas, Gradescope, Formative and others, focused on student-facing screens, would sharpen the comparison. [getcosmiq](https://getcosmiq.app/blog/20-rubric-and-assignment-management-apps-to-consider)
+- **Teacher workload.** More feedback and revision can overload teachers. The AI draft-then-review model is the intended relief, and it only works if drafts are good.
+- **Institutional constraints.** Schools need grades for reporting. Don't promise "gradeless" outcomes to a system that requires them.
+- **Over-engineering.** Your brief says don't overburden users. Ship a small set of features well, and let presets hide the rest. A student who sees a skill map, a feedback card and one next step has enough.
+- **The honesty problem.** If a student is genuinely failing, the product must say so clearly while offering a way forward. Softening reality to protect feelings would defeat the purpose.
+
+***
+
+## 13. The design in one picture
+
+A student opens Papertrail after a hard week. They see one task and a short note from their teacher about something they did well. They open last week's essay and read two specific observations, then one suggestion. They tap "See my score," and find 64%, broken into criteria. They see that "evidence" was strong and "structure" needs work, and that a revision could move the total meaningfully. They spend ten minutes in practice mode on structure, ungraded and private. They resubmit. The history shows 64% → 74%, and a skill marker moves from "Building" to "Confident."
+
+At no point were they asked how anxious they were, ranked against classmates, or told grades don't matter. They were shown that grades are information, that they can act on it, and that there's more to them than the number. That is the experience the evidence supports, and it's the one existing platforms mostly leave for teachers to improvise. [tandfonline](https://www.tandfonline.com/doi/abs/10.1080/01443410.2019.1659939)
+
+If you share what Papertrail already includes, such as its current student dashboard and grading flow, I can mark which features above are new, which are tweaks, and what the smallest viable first release would be.

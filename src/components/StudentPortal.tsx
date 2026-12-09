@@ -55,7 +55,7 @@ import {
   Zap,
   ZoomIn,
 } from 'lucide-react';
-import { ExamMessageRecord, WorkspaceClient } from '../lib/cloudClient';
+import { ExamMessageRecord, WorkspaceClient, getCloudHeaders } from '../lib/cloudClient';
 import { invokeLearningAI, translateStudyText } from '../lib/geminiClient';
 import { PROOF_JUSTIFICATIONS } from '../lib/mathFormat';
 import {
@@ -121,6 +121,16 @@ import {
 } from '../lib/studyPlans';
 import { PapertrailLogo } from './PapertrailBrand';
 import { SubjectTrendsWidget } from './SubjectTrendsWidget';
+import { SebDiagnosticTable, SebDiagnosticPayload } from './SebDiagnosticTable';
+import { FocusCheckInWidget } from './FocusCheckInWidget';
+import { MyTrailPanel } from './MyTrailPanel';
+import {
+  type StudentSelfPrediction,
+  buildReturnFlowModel,
+  comparePredictionWithRatio,
+  loadAssessmentPhilosophy,
+} from '../lib/growthCompanion';
+import { useSebViewport } from '../hooks/useSebViewport';
 import {
   DISPLAY_DEFAULTS,
   activeAttemptKey,
@@ -204,6 +214,7 @@ export function StudentPortal({
   onQuotaExceeded?: () => void;
 }) {
   const inSeb = Boolean(sebKioskMode) || isRunningInSeb();
+  const sebViewport = useSebViewport();
   const allowedTabs = inSeb
     ? ['home']
     : ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
@@ -419,36 +430,49 @@ export function StudentPortal({
             </section>
           </div>
         ) : (
-          <div className="seb-only-terminal">
-            <div className="seb-only-terminal-head">
-              <PapertrailLogo size={22} />
-              <span>Tests-only kiosk · Past attempts, study tools, and AI are disabled</span>
+          <div
+            className="seb-terminal-grid-wrap"
+            data-seb-tier={sebViewport.tier}
+            style={
+              {
+                '--seb-pad-x': `${sebViewport.paddingX}px`,
+                '--seb-pad-y': `${sebViewport.paddingY}px`,
+                '--seb-min-w': `${sebViewport.containerMinWidth}px`,
+                '--seb-max-w': `${sebViewport.containerMaxWidth}px`,
+              } as React.CSSProperties
+            }
+          >
+            <div className="seb-only-terminal pt-animate-in">
+              <div className="seb-only-terminal-head">
+                <PapertrailLogo size={22} />
+                <span>Tests-only kiosk · Past attempts, study tools, and AI are disabled</span>
+              </div>
+              {activeAttempt && !attemptSubmitted && (
+                <section className="resume-banner" style={{ marginBottom: 16 }}>
+                  <div>
+                    <strong>Active examination in progress</strong>
+                    <span>Your answers are saved. Resume immediately to continue.</span>
+                  </div>
+                  <Button onClick={() => setExamOpen(true)}>
+                    Resume examination <ArrowRight size={15} />
+                  </Button>
+                </section>
+              )}
+              <StudentHome
+                workspace={workspace}
+                profileId={profile.id}
+                studentName={profile.display_name}
+                studentEmail={profile.email || ''}
+                studentCode={profile.student_code || ''}
+                onStart={openAttempt}
+                onResults={() => {}}
+                teacherMode={false}
+                inSebKiosk
+                autoStartSeb={autoStartSeb && !activeAttempt}
+                initialAssessment={initialAssessment}
+                refreshTrigger={attemptsVersion}
+              />
             </div>
-            {activeAttempt && !attemptSubmitted && (
-              <section className="resume-banner" style={{ marginBottom: 16 }}>
-                <div>
-                  <strong>Active examination in progress</strong>
-                  <span>Your answers are saved. Resume immediately to continue.</span>
-                </div>
-                <Button onClick={() => setExamOpen(true)}>
-                  Resume examination <ArrowRight size={15} />
-                </Button>
-              </section>
-            )}
-            <StudentHome
-              workspace={workspace}
-              profileId={profile.id}
-              studentName={profile.display_name}
-              studentEmail={profile.email || ''}
-              studentCode={profile.student_code || ''}
-              onStart={openAttempt}
-              onResults={() => {}}
-              teacherMode={false}
-              inSebKiosk
-              autoStartSeb={autoStartSeb && !activeAttempt}
-              initialAssessment={initialAssessment}
-              refreshTrigger={attemptsVersion}
-            />
           </div>
         )}
       </div>
@@ -540,6 +564,15 @@ export function StudentPortal({
                     studentCode={profile.student_code || ''}
                     onStart={openAttempt}
                     onResults={setResultsAttempt}
+                    onRequestTutorHint={onRequestTutorHint}
+                    onOpenPractice={
+                      !teacherMode
+                        ? () => {
+                            setVisitedTabs((current) => new Set([...current, 'practice']));
+                            setTab('practice');
+                          }
+                        : undefined
+                    }
                     teacherMode={teacherMode}
                     initialAssessment={initialAssessment}
                     refreshTrigger={attemptsVersion}
@@ -1737,6 +1770,8 @@ function StudentHome({
   studentCode = '',
   onStart,
   onResults,
+  onRequestTutorHint,
+  onOpenPractice,
   teacherMode = false,
   inSebKiosk = false,
   autoStartSeb = false,
@@ -1750,6 +1785,8 @@ function StudentHome({
   studentCode?: string;
   onStart: (attempt: any) => void;
   onResults: (attempt: any) => void;
+  onRequestTutorHint?: (payload: { prompt: string; contextOverride: string }) => void;
+  onOpenPractice?: () => void;
   teacherMode?: boolean;
   inSebKiosk?: boolean;
   autoStartSeb?: boolean;
@@ -1763,18 +1800,7 @@ function StudentHome({
     code: string;
     sebConfigUrl: string;
     reason?: string;
-    debug?: {
-      code?: string;
-      reconstructedUrl?: string;
-      expectedHashPrefix?: string;
-      receivedRequestHashPrefix?: string;
-      receivedConfigHashPrefix?: string;
-      requireHash?: boolean;
-      hasSebUserAgent?: boolean;
-      hasSebReferer?: boolean;
-      hasSebClientHeader?: boolean;
-      hint?: string;
-    };
+    debug?: SebDiagnosticPayload;
   } | null>(null);
   const [sebTestingBypass, setSebTestingBypass] = useState(false);
   const [sebTicketInfo, setSebTicketInfo] = useState<{
@@ -2079,6 +2105,17 @@ function StudentHome({
           </Button>
         </Notice>
       )}
+      {!inSebKiosk && (
+        <MyTrailPanel
+          studentId={profileId}
+          attempts={attempts}
+          onOpenCodeLobby={openCodeLobby}
+          onResumeAttempt={onStart}
+          onOpenResults={onResults}
+          onOpenPractice={onOpenPractice}
+          onTriggerTutorPrompt={onRequestTutorHint}
+        />
+      )}
       <div className="student-home-grid">
         <section className={'section-card code-entry-card ' + (teacherMode ? 'practice-entry-card' : '')}>
           {!displayPreview ? (
@@ -2207,64 +2244,48 @@ function StudentHome({
                 )}
               </div>
 
-              {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+              {notice && !sebBlockedInfo && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
 
               {sebBlockedInfo && (
-                <div className="seb-recovery-card" role="alert">
-                  <div className="eyebrow">
-                    <ShieldAlert size={13} />{' '}
-                    {sebBlockedInfo.debug || sebBlockedInfo.reason
-                      ? `SEB VALIDATION ERROR · ${sebBlockedInfo.debug?.code || 'SEB_FORBIDDEN'}`
-                      : 'SAFE EXAM BROWSER LAUNCH'}
-                  </div>
-                  {sebBlockedInfo.reason ? (
-                    <div className="seb-debug-banner">
-                      <p className="seb-debug-reason">
-                        <strong>Reason:</strong> {sebBlockedInfo.reason}
-                      </p>
-                      {sebBlockedInfo.debug && (
-                        <dl className="seb-debug-meta">
-                          {sebBlockedInfo.debug.reconstructedUrl && (
-                            <div>
-                              <dt>Verified URL</dt>
-                              <dd><code>{sebBlockedInfo.debug.reconstructedUrl}</code></dd>
-                            </div>
-                          )}
-                          {sebBlockedInfo.debug.expectedHashPrefix && (
-                            <div>
-                              <dt>Expected vs Received</dt>
-                              <dd>
-                                <code>{sebBlockedInfo.debug.expectedHashPrefix}</code> vs{' '}
-                                <code>
-                                  {sebBlockedInfo.debug.receivedRequestHashPrefix ||
-                                    sebBlockedInfo.debug.receivedConfigHashPrefix ||
-                                    'missing'}
-                                </code>
-                              </dd>
-                            </div>
-                          )}
-                          <div>
-                            <dt>Client signals</dt>
-                            <dd>
-                              UA:{sebBlockedInfo.debug.hasSebUserAgent ? 'yes' : 'no'} · Bridge:
-                              {sebBlockedInfo.debug.hasSebClientHeader ? 'yes' : 'no'} · Referer:
-                              {sebBlockedInfo.debug.hasSebReferer ? 'yes' : 'no'} · StrictHash:
-                              {sebBlockedInfo.debug.requireHash ? 'on' : 'off'}
-                            </dd>
-                          </div>
-                        </dl>
-                      )}
-                      {sebBlockedInfo.debug?.hint && (
-                        <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
-                          {sebBlockedInfo.debug.hint}
-                        </p>
-                      )}
-                    </div>
+                <div className="seb-recovery-card pt-animate-in" role="alert">
+                  {sebBlockedInfo.reason || sebBlockedInfo.debug ? (
+                    <SebDiagnosticTable
+                      assessmentCode={sebBlockedInfo.code}
+                      reason={sebBlockedInfo.reason}
+                      configPath={sebBlockedInfo.sebConfigUrl}
+                      debug={sebBlockedInfo.debug}
+                      canEnableTestingBypass={Boolean(teacherMode)}
+                      onEnableTestingBypass={async () => {
+                        let headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                        try {
+                          headers = await getCloudHeaders();
+                        } catch {}
+                        const resp = await fetch('/api/seb/testing-bypass', {
+                          method: 'POST',
+                          headers,
+                          body: JSON.stringify({ code: sebBlockedInfo.code, enabled: true }),
+                        });
+                        if (!resp.ok) {
+                          const err = await resp.json().catch(() => ({}));
+                          setNotice(err?.error || 'Could not enable Teacher Bypass. Toggle it from Teacher Settings.');
+                          return;
+                        }
+                        setSebTestingBypass(true);
+                        setSebBlockedInfo(null);
+                        setNotice('');
+                        await start(false);
+                      }}
+                    />
                   ) : (
-                    <p>
-                      Launching Safe Exam Browser with auto-saved student &amp; test codes. If SEB did not open
-                      automatically, download the exam <code>.seb</code> file below and open it.
-                    </p>
+                    <>
+                      <div className="eyebrow">
+                        <ShieldAlert size={13} /> SAFE EXAM BROWSER LAUNCH
+                      </div>
+                      <p>
+                        Launching Safe Exam Browser with auto-saved student &amp; test codes. If SEB did not open
+                        automatically, download the exam <code>.seb</code> file below and open it.
+                      </p>
+                    </>
                   )}
                   {!insideSebSession && (
                     <div className="seb-actions">
@@ -2524,6 +2545,17 @@ function StudentHome({
             })}
           </div>
         </section>
+      )}
+
+      {!inSebKiosk && (
+        <FocusCheckInWidget
+          studentId={profileId}
+          onTriggerAiPrompt={
+            onRequestTutorHint
+              ? (prompt, contextOverride) => onRequestTutorHint({ prompt, contextOverride })
+              : undefined
+          }
+        />
       )}
 
       {!inSebKiosk && <SubjectTrendsWidget attempts={attempts} studentId={profileId} />}
@@ -5489,6 +5521,11 @@ function PublishedResults({
   const [activePlanId, setActivePlanId] = useState<string>('');
   const [cardsSaved, setCardsSaved] = useState(false);
   const [cleanStudentPrint, setCleanStudentPrint] = useState(true);
+  const [philosophy] = useState(() => loadAssessmentPhilosophy());
+  const [gradeRevealed, setGradeRevealed] = useState(
+    () => loadAssessmentPhilosophy().gradeRevealMode === 'immediate',
+  );
+  const [selfPrediction, setSelfPrediction] = useState<StudentSelfPrediction | null>(null);
 
   const studyPlan = useMemo(
     () => savedPlans.find((p) => p.id === activePlanId) || savedPlans[0] || null,
@@ -5658,6 +5695,20 @@ function PublishedResults({
     : /cbse|ncert/i.test(String(results.assessment.ib_programme || ''))
       ? 'CBSE'
       : 'IB';
+  const displayedTotal = practiceReview ? autoScore : total;
+  const displayedMax = practiceReview ? autoMaximum : max;
+  const returnFlow = buildReturnFlowModel({
+    total: displayedTotal,
+    max: displayedMax,
+    items: gradableItems,
+    criterionTotals,
+  });
+  const scoreShown =
+    gradeRevealed ||
+    practiceReview ||
+    philosophy.gradeRevealMode === 'immediate' ||
+    !results.assessment.reveal_marks;
+  const scoreRatio = displayedMax > 0 ? displayedTotal / displayedMax : 0;
 
   return (
     <div className={'page-stack results-page ' + (cleanStudentPrint ? 'student-print-mode print-no-grades' : '')}>
@@ -5667,7 +5718,13 @@ function PublishedResults({
       <div className="page-heading">
         <div>
           <div className="eyebrow">
-            {practiceReview ? 'PRACTICE REVIEW' : peerPublishedOnly ? 'PEER REVIEW FEEDBACK' : 'PUBLISHED RESULTS'}
+            {practiceReview
+              ? 'PRACTICE REVIEW'
+              : peerPublishedOnly
+                ? 'PEER REVIEW FEEDBACK'
+                : scoreShown
+                  ? 'FEEDBACK & RESULTS'
+                  : 'FEEDBACK READY'}
           </div>
           <h1>{results.assessment.title}</h1>
           <p>
@@ -5686,22 +5743,107 @@ function PublishedResults({
           ) : null
         ) : (
           !peerPublishedOnly &&
-          results.assessment.reveal_marks && (
+          results.assessment.reveal_marks &&
+          (scoreShown ? (
             <div className="result-score">
               <strong>
                 {total} / {max}
               </strong>
               <span>{max ? Math.round((total / max) * 100) : 0}%</span>
             </div>
-          )
+          ) : (
+            <Button type="button" variant="secondary" onClick={() => setGradeRevealed(true)}>
+              See score <ArrowRight size={14} />
+            </Button>
+          ))
         )}
       </div>
+
+      {/* Feedback-first sequence card: strengths & 1 next step before the number */}
+      {!practiceReview && !peerPublishedOnly && results.assessment.reveal_marks && (
+        <section className="section-card feedback-first-card" aria-label="Feedback before score">
+          <div className="feedback-first-grid">
+            <div>
+              <div className="eyebrow">WHAT WORKED</div>
+              <ul className="feedback-first-list">
+                {returnFlow.observations.map((obs, idx) => (
+                  <li key={idx}>{obs}</li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <div className="eyebrow">ONE NEXT STEP</div>
+              <p className="feedback-first-next">{returnFlow.oneNextStep}</p>
+              {philosophy.selfAssessmentPrompt !== 'off' && (
+                <div className="predict-compare-strip">
+                  <span>Optional check — before or alongside score, how did this attempt feel?</span>
+                  <div className="predict-btn-row" role="group" aria-label="Self-read estimate">
+                    {(
+                      [
+                        ['met_standard', 'Met standard'],
+                        ['close', 'Close'],
+                        ['still_building', 'Still building'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`button small ${selfPrediction === id ? 'primary' : 'secondary'}`}
+                        onClick={() => setSelfPrediction(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {selfPrediction && scoreShown && (
+                    <small className="muted" style={{ display: 'block', marginTop: 6 }}>
+                      {comparePredictionWithRatio(selfPrediction, scoreRatio)}
+                    </small>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {scoreShown ? (
+            <div className="what-grade-means-box">
+              <div className="what-grade-means-copy">
+                <strong>What this grade means:</strong>{' '}
+                <span>{returnFlow.whatThisGradeMeans}</span>
+                {returnFlow.highestLeverageCriterion && (
+                  <span className="muted" style={{ display: 'block', marginTop: 4, fontSize: 12.5 }}>
+                    Highest-leverage area: <strong>{returnFlow.highestLeverageCriterion.name}</strong> ({returnFlow.highestLeverageCriterion.statusText} — {returnFlow.highestLeverageCriterion.awarded}/{returnFlow.highestLeverageCriterion.max}).
+                  </span>
+                )}
+                {returnFlow.stopHereNote && (
+                  <span className="trail-standard-met" style={{ display: 'block', marginTop: 4, fontSize: 12.5 }}>
+                    {returnFlow.stopHereNote}
+                  </span>
+                )}
+              </div>
+              <Button type="button" variant="quiet" onClick={onBack}>
+                Done for now
+              </Button>
+            </div>
+          ) : (
+            <div className="feedback-reveal-footer">
+              <span className="muted">
+                Read the notes above first if helpful — or view your score anytime.
+              </span>
+              <Button type="button" onClick={() => setGradeRevealed(true)}>
+                See score ({max} pts max) <ArrowRight size={14} />
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+
       {notice && (
         <Notice tone={noticeTone} onClose={() => setNotice('')}>
           {notice}
         </Notice>
       )}
-      {comebackRoadmap.totalMax > 0 && (practiceReview || results.assessment.reveal_marks) && (
+      {scoreShown && comebackRoadmap.totalMax > 0 && (practiceReview || results.assessment.reveal_marks) && (
         <section className="section-card comeback-coach-card" aria-label="Adaptive Comeback Coach">
           <div className="section-heading">
             <div>

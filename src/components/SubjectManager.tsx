@@ -26,6 +26,7 @@ import {
   getSubjectAncestry,
 } from '../lib/subjectHierarchy';
 import { Button, ConfirmDialog, Empty, Field, Notice } from './UI';
+import { SubjectResourceVault } from './SubjectResourceVault';
 
 function levelBadgeLabel(level?: SubjectNodeLevel | string | null): string {
   if (level === 'sub_subject') return 'Sub-subject';
@@ -38,11 +39,13 @@ export function SubjectManager({
   subjects,
   criteria,
   onChanged,
+  onOpenAiStudio,
 }: {
   workspace: WorkspaceClient;
   subjects: SubjectEntity[];
   criteria: any[];
   onChanged: () => void;
+  onOpenAiStudio?: () => void;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [criteriaSources, setCriteriaSources] = useState<Array<{ title: string; uri: string }>>([]);
@@ -748,6 +751,13 @@ export function SubjectManager({
                   <div className="simple-empty">Add the first criterion above or auto-populate with AI.</div>
                 )}
               </div>
+
+              <SubjectResourceVault
+                workspace={workspace}
+                subjectId={selectedNode.id}
+                subjectName={selectedNode.name}
+                onOpenAiStudio={onOpenAiStudio}
+              />
             </>
           ) : (
             <Empty

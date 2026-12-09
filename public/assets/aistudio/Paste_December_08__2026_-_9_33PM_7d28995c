@@ -1,0 +1,616 @@
+## Investigating Papertrail’s claim
+
+The claim is plausible but **not yet proven**. AI Studio says it fixed the raw 503 error, added local palette generation, created a four-step Quick Start tour, added a Sync Status indicator, and introduced a psychology-aware learning layer. Those are the right feature directions—but the claim does not establish that they are implemented correctly, reliably, or in a way that survives real failures.
+
+The central question is no longer “Does the feature exist?” It is:
+
+> **Does the app remain coherent, trustworthy, and useful when the network fails, the AI provider returns 503, the user loses progress, or the learner is emotionally overloaded?**
+
+The answer must be yes across all four cases.
+
+## What the claim gets right
+
+The claimed changes address several real product failures.
+
+| Claimed feature | Underlying user problem | Correct product intent |
+|---|---|---|
+| Local palette generation during 503 or offline | AI dependency makes a basic creative feature unusable | Local-first generation with cloud refinement |
+| Calm notice instead of raw error JSON | Technical errors become user-facing failures | Actionable, humane error recovery |
+| Four-step Quick Start tour | New users face a dead end | Immediate value before configuration |
+| Replayable 60-second tour | Users forget how features work | Discoverable guidance |
+| Sync Status indicator | Users cannot tell whether work is saved | Transparent persistence state |
+| Pacing companion | Learners feel overwhelmed or pressured | Optional emotional adaptation |
+| Calm Mode | Interfaces can amplify stress | Reduce cognitive and visual load |
+| Concept-weaving prompts | Learning feels fragmented | Help learners connect ideas |
+| Privacy controls | Personalization can feel invasive | User-owned adaptation |
+| Class Insight card | Teachers need evidence, not labels | Diagnostic, non-reductive insight |
+
+These are not superficial additions. They attack the product’s core trust problem: **the user must believe that Papertrail works even when AI, connectivity, or motivation fails.**
+
+## What the claim does not prove
+
+The claim uses reassuring language but leaves critical implementation questions unanswered.
+
+| Claim | Missing proof |
+|---|---|
+| “Automatically generates three accessible, WCAG-verified palettes locally” | Does it verify contrast for every text, icon, button, focus ring, chart, and state? |
+| “Calm notice instead of raw error JSON” | Does it explain the cause, fallback, recovery, and next action? |
+| “Quick Start opens on first login” | Does it work for returning users, guest users, and users who skip it? |
+| “Real-time Sync Status indicator” | Does it distinguish saved, saving, pending, failed, offline, and conflicted states? |
+| “Local AI readiness” | Does it show model size, download state, storage availability, and capability limits? |
+| “Optional pacing companion” | Is it truly optional, private, and non-manipulative? |
+| “Evidence-based Class Insight” | Does it distinguish evidence quality from AI speculation? |
+| “Background synchronization” | Does it queue failed requests, retry safely, resolve conflicts, and prevent duplicate submissions? |
+
+A feature can exist in the UI and still fail in production. The product needs a **verification matrix**, not a feature announcement.
+
+## Sync Status: the real logic
+
+The Sync Status indicator must not merely display “Online” or “Offline.” It must communicate the app’s actual ability to preserve work and complete tasks.
+
+### Required states
+
+| State | Meaning | User-facing message |
+|---|---|---|
+| `local_ready` | Local storage and local AI are available | “Ready offline” |
+| `syncing` | Local changes are being uploaded | “Saving…” |
+| `synced` | All local changes are safely stored remotely | “All changes saved” |
+| `pending` | Changes are saved locally but not yet uploaded | “3 changes waiting to sync” |
+| `offline` | No network connection | “Offline — work is saved locally” |
+| `degraded` | Network exists, but AI provider is unavailable | “Cloud AI unavailable — using local AI” |
+| `provider_error` | A provider returned an error such as 503 | “Cloud AI busy — queued for retry” |
+| `queued` | A failed request is waiting for retry | “1 AI task queued” |
+| `retrying` | The system is retrying a queued task | “Retrying…” |
+| `sync_failed` | A sync attempt failed after retries | “Sync issue — your work is safe locally” |
+| `conflict` | Local and remote versions differ | “Review changes” |
+| `storage_low` | Local storage is nearly full | “Low storage — free space needed” |
+| `model_downloading` | Local AI model is downloading | “Downloading local AI — 42%” |
+| `model_ready` | Local AI model is available | “Local AI ready” |
+| `model_unavailable` | Local AI cannot run | “Local AI unavailable” |
+
+### Status indicator UI
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Papertrail            Library  Builder  Grading  Insights      ● Ready offline │
+│                                                                        [Details]│
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+Clicking **Details** should open a diagnostic panel:
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  SYNC STATUS                                                                  │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Network: Offline                                                             │
+│  Local storage: Ready                                                         │
+│  Local AI: Ready                                                              │
+│  Cloud AI: Unavailable                                                        │
+│  Pending uploads: 3                                                           │
+│  Queued AI tasks: 1                                                           │
+│  Last successful sync: 2 minutes ago                                          │
+│                                                                              │
+│  Your current work is saved locally.                                          │
+│  It will sync automatically when you reconnect.                               │
+│                                                                              │
+│  [Sync now]   [View queued tasks]   [Run diagnostics]                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The indicator must never claim “All changes saved” unless both local persistence and remote synchronization have actually succeeded.
+
+## Local-first capability detection
+
+The app must determine whether it can perform a task locally before attempting a cloud request.
+
+### Capability matrix
+
+| Task | Local deterministic | Local AI | Cloud AI | Offline behavior |
+|---|---:|---:|---:|---|
+| Open app | Yes | Yes | No | Fully available |
+| View saved assessments | Yes | Yes | No | Fully available |
+| Edit questions | Yes | Yes | No | Fully available |
+| Save draft | Yes | Yes | No | Fully available |
+| Export JSON | Yes | Yes | No | Fully available |
+| Export PDF | Yes | Yes | No | Fully available |
+| Search local library | Yes | Yes | No | Fully available |
+| Generate palette from hex | Yes | Optional | Optional | Fully available |
+| Generate palette from image | Yes | Optional | Optional | Fully available |
+| Generate simple quiz | Template | Yes | Yes | Local AI or template |
+| Grade objective answer | Yes | Yes | Yes | Fully available |
+| Grade short answer | Rubric-assisted | Yes | Yes | Local feedback with confidence label |
+| Generate 72-mark paper | No | Reduced quality | Yes | Queue or manual workflow |
+| Analyze diagram | No | Limited | Yes | Queue or manual workflow |
+| Transcribe video | No | Limited | Yes | Queue |
+| Web search | No | No | Yes | Unavailable |
+| YouTube ingestion | No | No | Yes | Queue |
+
+### Local-first decision engine
+
+```text
+User request
+      ↓
+Is deterministic logic sufficient?
+      ├── Yes → Run locally
+      └── No ↓
+Is local AI capable and ready?
+      ├── Yes → Run local AI
+      └── No ↓
+Is cloud AI available?
+      ├── Yes → Call provider gateway
+      └── No ↓
+Can the task be queued?
+      ├── Yes → Queue for background sync
+      └── No → Offer manual workflow
+```
+
+The engine must classify every request into one of four modes:
+
+- `local_only`
+- `local_preferred`
+- `cloud_preferred`
+- `cloud_required`
+
+For example, palette generation should be `local_preferred`, not `cloud_required`. A 72-mark blueprint may be `cloud_preferred`, but it must still have a meaningful local fallback or queue path.
+
+## Fixing the 503 error properly
+
+A 503 means the service is temporarily unavailable or overloaded. It is not a user mistake. The app must not show raw JSON, nor should it simply say “AI failed.”
+
+### Correct 503 handling
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  CLOUD AI IS BUSY                                                             │
+│                                                                              │
+│  Papertrail could not reach the selected AI provider.                         │
+│  Your request has been saved and queued for retry.                            │
+│                                                                              │
+│  Meanwhile, you can:                                                          │
+│  • Use the local AI model                                                     │
+│  • Create a palette locally                                                   │
+│  • Continue editing your assessment                                           │
+│  • Export your current draft                                                  │
+│                                                                              │
+│  [Use local AI]   [Queue for later]   [Retry now]                             │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Error taxonomy
+
+| Error | Meaning | User action | System action |
+|---|---|---|---|
+| 503 | Provider busy or unavailable | Wait or use fallback | Queue and retry |
+| 429 | Rate limit exceeded | Wait or reduce usage | Backoff and queue |
+| 401 | Authentication issue | Reconnect account | Block request, show repair action |
+| 403 | Permission denied | Check access | Show permission guidance |
+| 408 | Request timeout | Retry | Retry with smaller context |
+| 400 | Invalid request | Review input | Show validation issue |
+| 413 | Payload too large | Reduce input | Chunk request |
+| 500 | Provider server error | Retry later | Queue and fallback |
+| Network offline | No connection | Continue locally | Queue for sync |
+| Model not loaded | Local model unavailable | Download or use cloud | Show model status |
+
+### Retry policy
+
+Use exponential backoff with jitter:
+
+```text
+Attempt 1: immediate
+Attempt 2: 2 seconds + jitter
+Attempt 3: 5 seconds + jitter
+Attempt 4: 15 seconds + jitter
+Attempt 5: 45 seconds + jitter
+Attempt 6: queue for background sync
+```
+
+Do not retry indefinitely. Do not retry destructive actions automatically. Do not retry a request that failed because of invalid input.
+
+## Background synchronization
+
+When a 503 occurs, Papertrail should queue the request and retry it when connectivity or provider availability returns.
+
+### Queue model
+
+Store each queued task in IndexedDB with enough metadata to retry safely.
+
+```json
+{
+  "task_id": "task_8f21",
+  "type": "palette_refine",
+  "status": "queued",
+  "created_at": "2026-12-08T14:22:31Z",
+  "attempts": 2,
+  "next_retry_at": "2026-12-08T14:23:12Z",
+  "priority": "normal",
+  "privacy_level": "private",
+  "provider_preference": ["local", "anthropic", "google", "openai"],
+  "request": {
+    "base_color": "#1E3A5F",
+    "mood": "calm_academic",
+    "constraints": {
+      "contrast_minimum": 4.5,
+      "avoid": ["neon", "pure_black"]
+    }
+  },
+  "result": null,
+  "error": {
+    "code": 503,
+    "provider": "google",
+    "message": "Service unavailable"
+  }
+}
+```
+
+IndexedDB is designed for persistent browser storage and supports rich queries regardless of network availability, making it suitable for offline-first applications. [developer.mozilla](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Using_IndexedDB)
+
+### Background Sync behavior
+
+When a service worker detects that a network request failed, it can register for a `sync` event and retry the request when the browser believes connectivity has returned. Workbox Background Sync stores failed requests in IndexedDB and automatically retries them when the sync event fires. [developer.chrome](https://developer.chrome.com/docs/workbox/modules/workbox-background-sync)
+
+The queue should support:
+
+- Priority levels.
+- Retry limits.
+- Exponential backoff.
+- Jitter.
+- Idempotency keys.
+- Task cancellation.
+- Partial success.
+- Conflict detection.
+- User notification.
+- Privacy classification.
+- Provider fallback.
+- Expiration.
+- Manual retry.
+
+### Queue UI
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  QUEUED TASKS                                                                 │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Palette refinement                                                  Queued   │
+│  Will retry when connection returns                                           │
+│  [Retry now] [Cancel]                                                         │
+│                                                                              │
+│  Diagram analysis                                                    Queued   │
+│  Requires cloud AI                                                            │
+│  [Retry now] [Cancel]                                                         │
+│                                                                              │
+│  72-mark blueprint                                                   Queued   │
+│  Local draft available                                                        │
+│  [Open local draft] [Retry now]                                               │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Offline grading fallback
+
+Basic grading must work without calling an API. The app should never become useless because a cloud provider is unavailable.
+
+### What can be graded offline
+
+| Assessment type | Offline grading capability |
+|---|---|
+| Multiple choice | Fully automatic |
+| True/false | Fully automatic |
+| Matching | Fully automatic |
+| Numeric answer | Fully automatic |
+| Fill-in-the-blank with exact answer | Fully automatic |
+| Formula-based answer | Fully automatic |
+| Short answer | Rubric-assisted local feedback |
+| Extended writing | Rubric-assisted local feedback |
+| Diagram labeling | Partially automatic |
+| Practical response | Teacher review required |
+| Open-ended creative response | Teacher review required |
+
+### Offline grading result
+
+The result must clearly distinguish between:
+
+- **Definitive score:** Objective answer verified locally.
+- **Provisional score:** Local AI or rubric-based estimate.
+- **Pending review:** Teacher or cloud AI must evaluate.
+- **Insufficient evidence:** Cannot grade reliably offline.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  OFFLINE GRADING RESULT                                                        │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Question 1 — Multiple choice                                     2 / 2       │
+│  Definitive score                                                             │
+│                                                                              │
+│  Question 2 — Short answer                                        Provisional │
+│  Local rubric suggests 4 / 6                                                  │
+│  Confidence: Medium                                                           │
+│  Reason: Response identifies osmosis but does not explain                     │
+│  the water-potential gradient.                                                │
+│                                                                              │
+│  Question 3 — Extended response                                   Pending     │
+│  Requires teacher review or cloud AI.                                         │
+│                                                                              │
+│  Total: 6 / 10 provisional                                                    │
+│  Achievement level: Not finalized                                             │
+│                                                                              │
+│  [Review answers]   [Queue cloud grading]   [Export provisional report]       │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Grading fallback rules
+
+The offline grader must:
+
+- Use deterministic rules first.
+- Use local AI only when necessary.
+- Show confidence and evidence.
+- Never present a provisional score as final.
+- Preserve the original response.
+- Queue cloud grading for later.
+- Allow teacher override.
+- Separate raw points from achievement levels.
+- Avoid converting points directly into a grade.
+- Explain what evidence is missing.
+
+## Psychology layer: what is good and what is missing
+
+The claimed pacing companion is a strong direction, but it must avoid becoming another manipulative engagement system.
+
+### Pacing companion
+
+The five options are useful:
+
+- Feels like a lot
+- Steady & settled
+- Feels easy — check me
+- A bit tense
+- Feels repetitive
+
+They give the learner language for their state without forcing a diagnosis.
+
+### Required behavior
+
+| Selection | System response |
+|---|---|
+| Feels like a lot | Reduce visible tasks, offer one small action, allow postponement |
+| Steady & settled | Offer a meaningful challenge or connection task |
+| Feels easy — check me | Offer retrieval or transfer question |
+| A bit tense | Remove timer pressure, offer reassurance and choice |
+| Feels repetitive | Offer variation, real-world context, or different format |
+
+### What must not happen
+
+The system must not:
+
+- Diagnose anxiety or burnout.
+- Infer mental-health conditions.
+- Use facial expression analysis without explicit consent.
+- Shame the learner for taking a break.
+- Use streak loss as punishment.
+- Send manipulative notifications.
+- Publicly compare learners.
+- Turn emotional check-ins into engagement metrics.
+- Assume that a single bad session reflects ability.
+
+### Calm Mode
+
+Calm Mode should reduce:
+
+- Notifications.
+- Visible metrics.
+- Color intensity.
+- Motion.
+- Number of choices.
+- Countdown pressure.
+- Social comparison.
+- AI suggestions.
+
+It should preserve:
+
+- Saved progress.
+- Core learning task.
+- Clear next action.
+- User control.
+- Accessibility.
+
+### Concept weaving
+
+Concept weaving should not be a generic “connect these topics” prompt. It should identify a meaningful bridge based on evidence.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  CONNECTION OPPORTUNITY                                                        │
+│                                                                              │
+│  You have practiced water potential and graph interpretation.                 │
+│  You recently succeeded at interpreting a concentration graph.                 │
+│                                                                              │
+│  These ideas connect: water moves according to water-potential differences,   │
+│  and graphs show how that movement changes with concentration.                │
+│                                                                              │
+│  [See a short explanation]   [Try a connecting question]                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Teacher Insight: evidence, not labels
+
+The Class Insight card is valuable only if it distinguishes between evidence, inference, and uncertainty.
+
+### Required categories
+
+| Category | Meaning | Required evidence |
+|---|---|---|
+| Shared misconception | Many learners repeat the same error | Error pattern across multiple responses |
+| Wildcard profile | Performance varies by context | Different results across question types |
+| Temporary dip | Recent performance differs from established pattern | Time-series comparison |
+| Potentially ambiguous question | The question may be unclear or unfair | Low success plus qualitative feedback |
+| Insufficient evidence | The system cannot make a reliable judgment | Too few responses or contradictory data |
+| Strong transfer | Learner succeeds in unfamiliar contexts | Performance on transfer questions |
+| Recognition without retrieval | Learner recognizes but cannot explain | Confidence-performance mismatch |
+
+### Teacher card
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  CLASS INSIGHT — BIOLOGY · UNIT 3                                              │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Shared misconception                                                          │
+│  Many students identify osmosis but do not explain the water-potential         │
+│  gradient.                                                                     │
+│  Evidence: 18/26 similar explanation gaps.                                     │
+│                                                                              │
+│  Wildcard profile                                                              │
+│  Some students perform well on tables but struggle with graphs.                │
+│  Evidence: Mixed results across question formats.                              │
+│                                                                              │
+│  Temporary dip                                                                 │
+│  Recent performance is lower than the established pattern for 4 students.       │
+│  Evidence: Three assessments compared over time.                               │
+│                                                                              │
+│  Potentially ambiguous question                                                │
+│  Question 7 has low success and several wording complaints.                    │
+│  Evidence: 9/26 selected the same incorrect option.                            │
+│                                                                              │
+│  Insufficient evidence                                                         │
+│  Two students have completed too few tasks for a reliable judgment.             │
+│                                                                              │
+│  [Create targeted practice]   [Review question]   [Dismiss]                    │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The card must never say:
+
+- “Weak students.”
+- “Low ability.”
+- “Lazy learners.”
+- “Bad at Biology.”
+- “Not college material.”
+
+It must say:
+
+- “Needs more evidence.”
+- “Inconsistent across contexts.”
+- “Temporary performance dip.”
+- “Shared misconception detected.”
+- “Question may need review.”
+
+## Accessibility verification
+
+“WCAG-verified palette” is a strong claim. It must be tested, not merely asserted.
+
+### Required checks
+
+| Element | Requirement |
+|---|---|
+| Body text | At least 4.5:1 contrast |
+| Large text | At least 3:1 contrast |
+| Icons | At least 3:1 contrast |
+| Button boundaries | At least 3:1 contrast |
+| Input borders | At least 3:1 contrast |
+| Focus indicators | At least 3:1 contrast |
+| Charts and graphs | At least 3:1 contrast |
+| Error states | Color plus icon plus text |
+| Success states | Color plus icon plus text |
+| Dark mode | Independently verified |
+| High-contrast mode | Independently verified |
+
+WCAG requires at least 4.5:1 contrast for normal text and 3:1 for large text; non-text UI components and graphical objects also require at least 3:1 contrast. [w3](https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum)
+
+### Palette validation report
+
+```json
+{
+  "palette_id": "palette_8f21",
+  "accessibility": {
+    "body_text": 7.8,
+    "large_text": 5.2,
+    "button_text": 6.1,
+    "icon": 4.4,
+    "focus_ring": 4.9,
+    "chart_line": 3.6,
+    "dark_mode": true,
+    "high_contrast_mode": true,
+    "color_blind_safe": true,
+    "status": "passed"
+  },
+  "warnings": [],
+  "validated_at": "2026-12-08T14:22:31Z"
+}
+```
+
+If a palette fails, the system must offer an automatic correction, not merely a warning.
+
+## Verification test plan
+
+The claim should be tested with these scenarios.
+
+| Test | Expected result |
+|---|---|
+| Disconnect network and open Palette Studio | Local palette generation works |
+| Trigger 503 from cloud provider | Calm error appears; task queues |
+| Restore network after 503 | Queued task retries automatically |
+| Refresh during offline editing | Draft remains intact |
+| Close browser during offline editing | Draft remains intact |
+| Reopen app after lost session | Exact journey or assessment state restores |
+| Grade multiple-choice offline | Definitive score appears |
+| Grade short answer offline | Provisional feedback with confidence appears |
+| Grade extended response offline | Marked pending review |
+| Enable Calm Mode | Notifications and visual load reduce |
+| Select “Feels like a lot” | One small action appears; no guilt |
+| Select “Feels easy — check me” | Retrieval or transfer question appears |
+| Teacher views Class Insight | Evidence and uncertainty are visible |
+| Generate inaccessible palette | System offers correction, not raw failure |
+| Check palette contrast | All required ratios pass |
+
+## Implementation priority
+
+### Phase 1: Make persistence trustworthy
+
+- Build Sync Status state machine.
+- Implement local autosave.
+- Implement cloud save.
+- Add pending, failed, and conflict states.
+- Add recovery screen.
+- Add teleport to last checkpoint.
+
+### Phase 2: Make offline real
+
+- Build local capability matrix.
+- Implement local palette engine.
+- Implement local grading rules.
+- Add provisional grading labels.
+- Add queue for cloud-dependent tasks.
+- Add background sync.
+
+### Phase 3: Make errors humane
+
+- Replace raw JSON with structured error cards.
+- Add provider, cause, fallback, and next action.
+- Add retry with backoff.
+- Add manual retry and cancellation.
+- Add diagnostics panel.
+
+### Phase 4: Make psychology safe
+
+- Add optional pacing companion.
+- Add Calm Mode.
+- Add concept-weaving prompts.
+- Add privacy controls.
+- Add evidence-based teacher insights.
+- Add uncertainty labels.
+
+## Final judgment
+
+The claim is directionally correct, but it is currently a **product promise**, not yet a **reliability guarantee**.
+
+Papertrail becomes credible when it can demonstrate:
+
+- A palette generated locally during a 503.
+- A queued AI task that retries after reconnection.
+- A draft that survives refresh, offline use, and browser closure.
+- A grading result that clearly distinguishes definitive, provisional, and pending status.
+- A Sync Status indicator that reflects actual persistence state.
+- A psychology layer that offers choice without diagnosis, shame, or manipulation.
+- A teacher insight that distinguishes evidence from inference.
+- A palette that passes accessibility checks before it is applied.
+
+The real success test is simple: turn off the network, trigger a 503, refresh the page, reopen the app, and continue exactly where the user left off. If that works, Papertrail has moved from an AI-dependent prototype to a resilient learning studio.

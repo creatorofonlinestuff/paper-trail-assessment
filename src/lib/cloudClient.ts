@@ -111,7 +111,7 @@ export interface IntegrityAuditResult {
   oral_verification_questions: string[];
 }
 
-async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, string>> {
+export async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, string>> {
   const sebHeaders: Record<string, string> = isRunningInSeb() ? { 'X-SEB-Client': '1' } : {};
   if (mode === 'credentials' || mode === 'guest' || (!auth.currentUser && activeInMemorySession?.token)) {
     const token = activeInMemorySession?.token;

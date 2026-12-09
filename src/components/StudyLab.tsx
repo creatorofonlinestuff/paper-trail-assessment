@@ -11,12 +11,14 @@ import {
   ExternalLink,
   Gamepad2,
   Globe,
+  GraduationCap,
   Headphones,
   Image,
   Languages,
   MapPin,
   MessageCircle,
   Mic,
+  PlayCircle,
   Plus,
   RotateCcw,
   Search,
@@ -38,6 +40,8 @@ import { LiveTranslatorWidget } from './LiveTranslatorWidget';
 import { LiveVoiceCoach } from './LiveVoiceCoach';
 import { MathText } from './MathText';
 import { Button, Empty, Field, Notice, SpeechButton } from './UI';
+import { TeachTheAiLab } from './TeachTheAiLab';
+import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
 
 export function StudyLibrary({
   profile,
@@ -50,10 +54,12 @@ export function StudyLibrary({
   onQuotaExceeded?: () => void;
   presetResourceIds?: string[];
 }) {
-  const [section, setSection] = useState<'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena'>('sources');
+  const [section, setSection] = useState<
+    'sources' | 'cards' | 'debate' | 'teach' | 'studio' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena'
+  >('sources');
   const sections: Array<
     [
-      'sources' | 'cards' | 'debate' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena',
+      'sources' | 'cards' | 'debate' | 'teach' | 'studio' | 'diagrams' | 'map' | 'voice' | 'translator' | 'arena',
       string,
       React.ComponentType<{ size?: number }>,
     ]
@@ -61,6 +67,8 @@ export function StudyLibrary({
     ['sources', 'Find evidence', Search],
     ['cards', 'Flashcards', BookMarked],
     ['debate', 'Debate lab', MessageCircle],
+    ['teach', 'Teach the AI', GraduationCap],
+    ['studio', 'YouTube & Adaptive', PlayCircle],
     ['diagrams', 'Concept visuals', Image],
     ['map', 'Fieldwork map', MapPin],
     ['voice', 'Voice coach', Mic],
@@ -107,6 +115,12 @@ export function StudyLibrary({
       </div>
       <div hidden={section !== 'debate'}>
         <DebateLab workspace={workspace} />
+      </div>
+      <div hidden={section !== 'teach'}>
+        <TeachTheAiLab />
+      </div>
+      <div hidden={section !== 'studio'}>
+        <AdaptiveIntelligenceHub userId={profile.id} role="student" />
       </div>
       <div hidden={section !== 'diagrams'}>
         <DiagramStudio />

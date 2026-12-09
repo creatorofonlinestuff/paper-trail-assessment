@@ -1,0 +1,654 @@
+## Grading engine and AI orchestration: deeper architecture
+
+The remaining failures are not cosmetic. They come from letting a language model make decisions that should be made by a **deterministic grading and planning engine**. Papertrail must separate three concerns: the AI interprets intent and drafts content; the specification engine enforces structure; and the grading engine resolves evidence, marks, achievement levels, and discrepancies before anything is saved.
+
+A user should be able to write a detailed instruction such as:
+
+> “Create a 72-mark Biology Paper 2 based on my uploaded syllabus, 2022–2024 past papers, and class notes. Allocate 30% to data response, include one 12-mark evaluation question, do not exceed 90 minutes, and ensure every question maps to an assessment objective.”
+
+The backend should understand that instruction, turn it into a validated plan, generate the paper, and only then show the user a complete draft. The user should not need to construct sections, assign point values, or repair inconsistent totals.
+
+## Grading logic: metadata-first validation
+
+The grading engine must validate **before applying scores**, not afterward. It should treat every assessment as a set of machine-readable rules and every submission as a set of evidence-linked responses.
+
+### Assessment metadata model
+
+Every assessment needs a canonical metadata record:
+
+```json
+{
+  "assessment_id": "bio_paper2_2026_v3",
+  "title": "Biology Paper 2 — Cells and Transport",
+  "subject": "Biology",
+  "level": "IGCSE",
+  "paper_type": "Paper 2",
+  "total_marks": 72,
+  "duration_minutes": 90,
+  "mark_scheme_version": "ms-v4",
+  "achievement_scale": {
+    "type": "criterion_based",
+    "levels": ["Emerging", "Developing", "Secure", "Advanced"]
+  },
+  "grade_boundaries": {
+    "A*": 64,
+    "A": 57,
+    "B": 48,
+    "C": 39
+  },
+  "assessment_objectives": [
+    {"id": "AO1", "weight": 0.33, "marks": 24},
+    {"id": "AO2", "weight": 0.39, "marks": 28},
+    {"id": "AO3", "weight": 0.28, "marks": 20}
+  ],
+  "questions": [
+    {
+      "id": "Q7",
+      "marks": 6,
+      "type": "data_response",
+      "command_word": "Explain",
+      "objectives": ["AO2"],
+      "criteria": ["C_DATA_INTERPRETATION"],
+      "source_resource_ids": ["res_482", "res_511"]
+    }
+  ]
+}
+```
+
+This metadata is the **single source of truth**. The UI, PDF exporter, grading engine, analytics, and AI generator must all read from it.
+
+### Pre-grading validation
+
+Before a score is applied, the engine must run a validation pass:
+
+| Validation | Rule | Failure handling |
+|---|---|---|
+| Total marks | Sum of question marks equals `total_marks` | Block grading; show exact discrepancy |
+| Question marks | Each question’s maximum mark matches metadata | Correct metadata or regenerate question |
+| Mark-scheme marks | Awardable marks equal question maximum | Block grading |
+| Objective totals | AO marks sum to assessment total | Recalculate or flag blueprint |
+| Criterion coverage | Every criterion has at least one linked question | Warn or require revision |
+| Duplicate question IDs | IDs are unique | Reject import or generation |
+| Missing responses | Required questions have a response or explicit “not attempted” | Mark as incomplete |
+| Out-of-range scores | Awarded marks do not exceed maximum | Reject score entry |
+| Fractional marks | Only permitted where metadata allows | Normalize or reject |
+| Achievement mapping | Points fall within a valid, non-overlapping band | Require corrected boundaries |
+| Grade boundaries | Boundaries are monotonic and within total marks | Block grade calculation |
+| Resource linkage | Evidence-based criteria reference valid resources | Mark as unverified |
+| Version consistency | Responses, mark scheme, and rubric use the same version | Require regrading or version migration |
+
+A schema can enforce structure, but it cannot enforce every business rule. Structured-output features constrain model responses to a supplied JSON Schema, yet applications must still validate business rules that the schema does not express. [developers.openai](https://developers.openai.com/api/docs/guides/structured-outputs.md)
+
+### Discrepancy resolution
+
+If the system detects a mismatch, it should not silently adjust the score. It should present a **resolution console**:
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  GRADING DISCREPANCY RESOLVER                                                 │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  Assessment metadata says: 72 marks                                          │
+│  Question marks currently total: 68 marks                                    │
+│  Difference: -4 marks                                                        │
+│                                                                              │
+│  Likely cause: Q9 was edited from 10 to 6 marks after the mark scheme        │
+│  was generated.                                                              │
+│                                                                              │
+│  RESOLUTION OPTIONS                                                           │
+│  ○ Restore Q9 to 10 marks                                                    │
+│  ○ Increase Q11 from 12 to 16 marks                                          │
+│  ○ Add a new 4-mark question                                                 │
+│  ○ Change assessment total to 68 marks                                       │
+│  ○ Open advanced reconciliation                                              │
+│                                                                              │
+│  IMPACT PREVIEW                                                              │
+│  AO1: 24 → 24        AO2: 28 → 24        AO3: 20 → 20                       │
+│  Achievement bands will be recalculated.                                    │
+│  Existing submissions: 3 responses will require regrading.                  │
+│                                                                              │
+│  [ Cancel ]   [ Apply selected resolution ]   [ Regenerate missing section ] │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The resolver should distinguish between:
+
+- **Metadata error:** The assessment specification is wrong.
+- **Mark-scheme error:** The rubric does not match the question.
+- **Response error:** A submitted score is invalid.
+- **Version error:** The user changed the paper after submissions began.
+- **AI generation error:** The generated content violates the requested specification.
+
+It should never choose a resolution silently. It should recommend the least disruptive option and show the consequences.
+
+### Points, levels, and grades
+
+The engine must preserve the distinction between raw points, achievement levels, and final grades.
+
+```text
+Raw points:              34 / 72
+Percentage:              47.2%
+Achievement level:       Developing
+Overall grade:           C
+
+Why:
+- 34 raw points were awarded across 12 questions.
+- The criterion-based rubric produced “Developing” because
+  application and analysis evidence was incomplete.
+- The C boundary is 39 points, so the provisional grade is
+  “below C” unless moderated or adjusted by an authorized user.
+```
+
+The grading engine should support:
+
+- Raw marks and weighted marks.
+- Criterion-referenced achievement levels.
+- Norm-referenced or boundary-based grades.
+- Teacher moderation and override history.
+- Partial credit rules.
+- Negative marking, where explicitly configured.
+- Multiple mark schemes for different paper versions.
+- Recalculation when metadata changes.
+- Audit logs for every score change.
+
+## Modular API gateway
+
+Papertrail needs a modular AI gateway between the product and model providers. The application should call Papertrail’s own internal AI API, while the gateway decides which provider executes the request.
+
+### Gateway architecture
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                         PAPERTRAIL APPLICATION                                │
+│  Exam Builder · Grading Engine · Palette Studio · Resource Library            │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                            PAPERTRAIL AI GATEWAY                              │
+│                                                                              │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐ │
+│  │ Task router  │  │ Policy engine│  │ Quota manager│  │ Observability    │ │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────────┘ │
+│                                                                              │
+│  ┌──────────────────────────────────────────────────────────────────────────┐│
+│  │ Provider adapters                                                        ││
+│  │  Gemini adapter · Anthropic adapter · OpenAI adapter · Local adapter     ││
+│  └──────────────────────────────────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────────┘
+       │                 │                    │                  │
+       ▼                 ▼                    ▼                  ▼
+   Gemini API       Anthropic API         OpenAI API        Local models
+```
+
+This architecture prevents vendor lock-in. An abstraction layer decouples application code from provider-specific SDKs, response formats, and error semantics; routing and fallback logic can then direct requests based on capability, cost, latency, and availability. 
+
+### Internal API surface
+
+The product should call stable internal endpoints:
+
+```text
+POST /ai/assessment/blueprint
+POST /ai/assessment/questions
+POST /ai/assessment/mark-scheme
+POST /ai/grading/evaluate-response
+POST /ai/resource/extract
+POST /ai/resource/batch-import
+POST /ai/image/analyze-diagram
+POST /ai/palette/generate
+POST /ai/palette/refine
+POST /ai/coach/debate
+POST /ai/coach/audio
+```
+
+Each endpoint accepts a task-specific request and returns a validated, versioned response. The gateway handles provider selection, retries, fallback, rate limits, caching, and telemetry.
+
+### Provider adapters
+
+Each adapter translates Papertrail’s canonical request into the provider’s format.
+
+| Adapter | Responsibilities |
+|---|---|
+| Gemini adapter | Google GenAI SDK calls, multimodal inputs, structured output, tool use |
+| Anthropic adapter | Messages API, tool use, JSON-schema output, long-context document analysis |
+| OpenAI adapter | Chat completions or Responses-style calls, structured outputs, function calling |
+| Local adapter | Open-weight models, embeddings, OCR, classification, offline fallback |
+| OCR adapter | Dedicated OCR service or local OCR for scanned papers |
+| Translation adapter | Dedicated translation model or multilingual LLM |
+
+Gemini’s current developer documentation identifies `google-genai` as the canonical SDK and notes that `generateContent` remains supported but is considered legacy; the Interactions API is presented as the default workflow.  Gemini supports structured outputs and function calling, which are essential for returning validated JSON rather than free-form text. [ai.google](https://ai.google.dev/gemini-api/docs/llms.txt)
+
+Anthropic’s Messages API supports JSON-schema output formatting and tools for client-side functions or structured JSON workflows.  OpenAI supports structured outputs and function calling, including strict schema enforcement for supported configurations. [developers.openai](https://developers.openai.com/api/docs/guides/structured-outputs.md)
+
+### Dynamic model selection
+
+The gateway should maintain a model registry:
+
+```json
+{
+  "tasks": {
+    "assessment_blueprint": {
+      "primary": "anthropic:claude-opus-4-5",
+      "fallbacks": [
+        "openai:gpt-6.2-astra",
+        "google:gemini-3-pro"
+      ],
+      "max_latency_ms": 30000,
+      "requires_structured_output": true
+    },
+    "question_generation": {
+      "primary": "google:gemini-3-pro",
+      "fallbacks": [
+        "anthropic:claude-sonnet-4-5",
+        "openai:gpt-6.2-astra"
+      ],
+      "requires_resource_grounding": true
+    },
+    "diagram_analysis": {
+      "primary": "google:gemini-3-pro",
+      "fallbacks": [
+        "openai:gpt-6.2-astra",
+        "local:qwen-vl"
+      ],
+      "requires_vision": true
+    },
+    "palette_refinement": {
+      "primary": "local:palette-engine",
+      "fallbacks": [
+        "openai:gpt-6.2-mini",
+        "google:gemini-3-flash"
+      ],
+      "ai_required": false
+    }
+  }
+}
+```
+
+Model names should be stored in configuration, not hardcoded throughout the codebase. When a new model is released, the team updates the registry and evaluation results rather than rewriting product logic.
+
+### Availability and performance switching
+
+The gateway should switch providers when:
+
+- The primary provider returns repeated 5xx errors.
+- The provider rate-limits the account.
+- Latency exceeds the task’s service-level objective.
+- The model fails schema validation repeatedly.
+- The model produces low-quality output according to evaluation scores.
+- The task requires a capability the selected model lacks, such as vision or long context.
+- Privacy policy requires a local or regional provider.
+
+A robust gateway uses an abstraction layer, policy-based routing, and resilience logic with fallback chains when a provider fails or exceeds latency thresholds. 
+
+### Error handling for Gemini 2.5 Flash
+
+The “2.5 Flash” error likely reflects one or more of these issues:
+
+- The application is calling a deprecated or unsupported model identifier.
+- The installed SDK is outdated or uses a deprecated package.
+- The request exceeds the model’s context, image, token, or request-size limit.
+- The provider returns a rate-limit, quota, safety-block, or malformed-response error.
+- The prompt asks for a large exam in one response, exceeding practical output limits.
+- The response is not being parsed as structured JSON.
+
+The fix is not merely to “use a newer model.” The system needs:
+
+- A current model registry with health checks.
+- SDK version pinning and upgrade tests.
+- Explicit error mapping by provider and error code.
+- Request chunking for long assessments.
+- Streaming or incremental generation for long papers.
+- Structured-output schemas and strict validation.
+- Automatic retry with backoff for transient errors.
+- Fallback to another provider when appropriate.
+- A user-facing explanation that does not expose raw provider errors.
+
+For example, instead of showing “Gemini 2.5 Flash error,” the UI should say:
+
+> “The selected model could not complete the 72-mark paper in one request. Papertrail split it into four validated sections and used the configured fallback model for Section 3.”
+
+## Modern model integration
+
+The product should support current flagship and efficient models from each provider, selected through configuration rather than hardcoded references.
+
+| Provider | Model role | Recommended use |
+|---|---|---|
+| Google Gemini | Advanced multimodal reasoning | Diagram analysis, resource extraction, question generation |
+| Google Gemini Flash | Fast, lower-cost generation | Classification, summaries, simple drafting |
+| Anthropic Claude | Long-context reasoning and careful writing | Syllabus analysis, rubrics, extended-response generation |
+| Anthropic Claude Sonnet | Balanced quality and speed | General assessment drafting |
+| OpenAI flagship model | Strong general reasoning and structured output | Blueprint reasoning, instruction interpretation |
+| OpenAI efficient model | Fast drafting and classification | Palette refinement, metadata extraction |
+| Local open-weight model | Privacy and offline resilience | Embeddings, OCR, classification, basic generation |
+
+Do not hardcode a model name in the frontend or business logic. Store it in a model registry and expose an admin interface for safe model upgrades.
+
+## One-click paper creation
+
+The current experience fails because it asks the user to become an exam designer. The correct experience is a **briefing-to-draft** workflow.
+
+### Conversation-style brief
+
+The user should be able to type naturally:
+
+> “Make a 72-mark IGCSE Biology Paper 2 on transport in cells. Use my uploaded syllabus and the 2022–2024 past papers. Include data response, practical skills, and one extended evaluation question. Keep it under 90 minutes. Do not include genetics. Make it challenging but accessible.”
+
+The system should parse this into structured intent:
+
+```json
+{
+  "target_total_marks": 72,
+  "duration_minutes": 90,
+  "subject": "Biology",
+  "level": "IGCSE",
+  "paper_type": "Paper 2",
+  "topics": ["transport in cells"],
+  "excluded_topics": ["genetics"],
+  "required_question_types": [
+    "data_response",
+    "practical_skills",
+    "extended_evaluation"
+  ],
+  "resource_scope": [
+    "syllabus.pdf",
+    "past_papers_2022_2024",
+    "class_notes"
+  ],
+  "difficulty": "challenging_but_accessible",
+  "layout_preference": "auto"
+}
+```
+
+Then it asks only for missing essentials:
+
+```text
+I can build this as a 72-mark, 90-minute Paper 2.
+
+I found:
+- 6 relevant syllabus objectives
+- 3 past papers
+- 2 mark schemes
+- 4 class-note documents
+- 1 relevant video
+
+Proposed structure:
+- Section A: Data response and practical skills — 26 marks
+- Section B: Structured application — 26 marks
+- Section C: Extended evaluation — 20 marks
+
+Shall I generate the full paper and mark scheme?
+```
+
+The user clicks **Generate full paper**. No manual section editing is required.
+
+### Autonomous layout engine
+
+The backend should decide:
+
+- Number of sections.
+- Section names.
+- Question order.
+- Marks per question.
+- Question formats.
+- Command words.
+- Space for answers.
+- Page breaks.
+- Instructions.
+- Formula or data sheets.
+- Mark-scheme layout.
+- Rubric layout.
+- PDF export layout.
+
+The user can later adjust the layout, but the first output should already be complete and coherent.
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  ONE-CLICK PAPER GENERATOR                                                    │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  YOUR BRIEF                                                                   │
+│  “Make a 72-mark Biology Paper 2 using my uploaded resources. Include        │
+│   data response and one extended evaluation question.”                       │
+│                                                                              │
+│  UNDERSTOOD PLAN                                                              │
+│  • Total: 72 marks ✔                                                         │
+│  • Duration: 90 minutes ✔                                                    │
+│  • Scope: Transport in cells ✔                                               │
+│  • Excluded: Genetics ✔                                                      │
+│  • Data response included ✔                                                  │
+│  • Extended evaluation included ✔                                            │
+│  • Resource evidence: 9 sources ✔                                            │
+│                                                                              │
+│  AUTO LAYOUT                                                                  │
+│  Section A — Data response and practical skills       26 marks / 32 min       │
+│  Section B — Structured application and explanation   26 marks / 33 min       │
+│  Section C — Extended evaluation                      20 marks / 25 min       │
+│                                                                              │
+│  [ Generate full paper ]   [ Change brief ]   [ Show evidence ]               │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Iterative refinement
+
+After generation, the user should be able to speak or type naturally:
+
+> “Make Section B harder, add one graph question, reduce the final question to 15 marks, and keep the total at 72.”
+
+The system should apply the change and automatically rebalance the paper. It should show a diff:
+
+```text
+Changes applied:
+- Section B difficulty: Medium → Challenging
+- Added Q8: Graph interpretation, 6 marks
+- Q11: 20 marks → 15 marks
+- Added Q12: Short synthesis, 5 marks
+- Total remains: 72 marks
+- AO2 coverage increased by 6 marks
+- Duration remains: 90 minutes
+```
+
+This is the experience the user expects: not a form-filling tool, but an assessment copilot that understands the entire context and maintains global consistency.
+
+## Resource-aware generation
+
+The model must receive the right context, but context alone is not enough. It needs retrieval, citation, and validation.
+
+### Retrieval pipeline
+
+1. **Ingest:** Parse uploaded syllabi, notes, past papers, mark schemes, videos, and worksheets.
+2. **Chunk:** Split documents into meaningful semantic sections.
+3. **Embed:** Create vector embeddings for semantic search.
+4. **Index:** Store metadata, keywords, topics, objectives, and resource relationships.
+5. **Retrieve:** Select only relevant chunks for each question-generation task.
+6. **Cite:** Attach source IDs and page or timestamp references.
+7. **Validate:** Check whether the generated question is supported by the cited evidence.
+8. **Review:** Flag unsupported or low-confidence content.
+
+A question should never be labeled “based on your resources” unless it has a traceable source. If the AI introduces a valid but unsourced fact, it should be marked: “General subject knowledge—review before use.”
+
+## Diagram analysis implementation
+
+The **Auto-Analyze Diagram** button should be tightly integrated with the question editor and grading engine.
+
+### Analysis workflow
+
+```text
+Upload image
+      ↓
+Preprocess image
+      ↓
+Detect document type
+      ↓
+Run OCR and visual extraction
+      ↓
+Generate structured analysis
+      ↓
+Validate extracted values
+      ↓
+Show editable analysis
+      ↓
+Create linked question and mark scheme
+      ↓
+Store evidence relationship
+```
+
+The output should include:
+
+- Caption.
+- Alt text.
+- Diagram type.
+- Axis labels and units.
+- Extracted data points.
+- Key trends.
+- Variables and constants.
+- Formula recognition.
+- Diagram components.
+- Possible misconceptions.
+- Suggested questions.
+- Suggested mark scheme.
+- Confidence score.
+- Source citation.
+- Human-review requirement.
+
+Vision-language models support captioning, visual question answering, OCR, chart and diagram understanding, and visual grounding. 
+
+### Editing experience
+
+The user should be able to:
+
+- Correct an extracted axis label.
+- Change a data point.
+- Reject an inferred trend.
+- Add a formula.
+- Change the question type.
+- Change marks.
+- Regenerate only the question.
+- Save the corrected analysis as a teaching example.
+- Mark the diagram as verified.
+
+The corrected output should feed back into the evaluation dataset, improving future extraction quality without silently training on private content.
+
+## Batch import implementation
+
+The Resource Library batch importer should be more than a file uploader. It should create an organized, searchable, criteria-linked library.
+
+### Import UX
+
+The user drags in a ZIP archive or selects a folder. Papertrail immediately shows:
+
+- Archive name.
+- File count.
+- Total size.
+- Detected file types.
+- Duplicate candidates.
+- Missing mark schemes.
+- Files that need OCR.
+- Files with unclear titles.
+- Proposed subject and topic structure.
+
+The user can accept the proposed structure or adjust it before import.
+
+### Metadata extraction
+
+For each file, the system should infer:
+
+```json
+{
+  "file_name": "2023_Paper_2.pdf",
+  "detected_title": "Biology Paper 2 — May/June 2023",
+  "subject": "Biology",
+  "level": "IGCSE",
+  "year": 2023,
+  "resource_type": "past_paper",
+  "topics": ["transport in cells", "osmosis", "active transport"],
+  "linked_mark_scheme": "2023_Paper_2_MS.pdf",
+  "extracted_questions": 11,
+  "total_marks": 72,
+  "confidence": 0.91,
+  "needs_review": false
+}
+```
+
+The importer should propose, not impose. A teacher should be able to correct “Biology” to “Combined Science,” change the year, merge duplicate files, or detach an incorrectly linked mark scheme.
+
+### Bulk actions
+
+Provide bulk operations:
+
+- Change subject for 20 files.
+- Assign a topic to 12 files.
+- Link all `*_MS.pdf` files to matching question papers.
+- Extract questions from all past papers.
+- Generate transcripts for all videos.
+- Mark all low-resolution scans for OCR.
+- Exclude duplicate files.
+- Approve or reject AI classifications in bulk.
+
+## Quality evaluation system
+
+The AI gateway needs an evaluation system, otherwise “dynamic switching” becomes guesswork.
+
+### Evaluation suite
+
+Create automated test cases:
+
+| Test | Example | Pass condition |
+|---|---|---|
+| Mark-total compliance | Request 72 marks | Output totals exactly 72 |
+| Instruction compliance | “No genetics” | No genetics content appears |
+| Resource grounding | Question cites resource | Citation resolves to a real source |
+| Mark-scheme consistency | 6-mark question | Mark scheme awards exactly 6 marks |
+| Command-word alignment | “Evaluate” | Question requires judgment and evidence |
+| Difficulty distribution | 25% easy, 50% medium, 25% hard | Distribution within tolerance |
+| Diagram extraction | Graph with known values | Extracted values within tolerance |
+| Palette accessibility | User-selected base color | All required pairs meet contrast thresholds |
+| Multilingual output | Spanish exam request | Correct language and terminology |
+| Provider failover | Primary API unavailable | Fallback completes the task |
+
+### Quality scoring
+
+Each model should receive a rolling score:
+
+```text
+Quality score =
+  0.30 × instruction compliance
++ 0.25 × factual/resource grounding
++ 0.20 × rubric and mark consistency
++ 0.10 × clarity and readability
++ 0.10 × user acceptance rate
++ 0.05 × latency performance
+```
+
+The gateway can use these scores to route future requests. If Gemini performs best for diagram analysis but Anthropic performs best for long syllabus reasoning, Papertrail can route each task accordingly.
+
+## Security and governance
+
+The gateway must enforce security at every layer.
+
+- Store provider API keys in a secrets manager, never in the frontend or repository.
+- Use separate keys per environment and per provider.
+- Apply per-user, per-role, and per-task quotas.
+- Log every AI request with a correlation ID.
+- Redact sensitive data before sending it to external providers where possible.
+- Allow administrators to choose providers based on data-residency and privacy requirements.
+- Prevent guests from accessing private library resources.
+- Require approval for high-quota accounts.
+- Maintain immutable audit logs for grading changes and AI-generated content.
+- Provide data export and deletion controls.
+
+## Revised user experience
+
+The ideal flow becomes:
+
+1. Upload a syllabus, past papers, notes, videos, and diagrams.
+2. Papertrail parses and organizes them automatically.
+3. The user writes one natural-language brief.
+4. The system asks only for missing information.
+5. It builds a validated blueprint.
+6. It generates the full paper, mark scheme, rubric, and PDF.
+7. The user reviews the draft and can refine it conversationally.
+8. The grading engine validates all metadata before applying scores.
+9. The system explains every discrepancy and offers safe resolutions.
+10. The AI gateway selects the best available provider for each task.
+
+This transforms Papertrail from a collection of AI features into a coherent assessment operating system: one where the user’s intent is understood, the resources are genuinely used, the constraints are enforced, and the output can be trusted.

@@ -1703,6 +1703,19 @@ async function startServer() {
   });
 
   /* ---------- SEB Binary Inspector & Config Server Endpoints ---------- */
+  const app = express();
+
+async function startServer() {
+  try {
+    await ensureDatabaseSchema();
+  } catch (err) {
+    console.error('Database schema initialization failed:', err);
+    throw err;
+  }
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '30mb' }));
+  app.use(aiQuotaEnforcementMiddleware());
+
 
   app.post('/api/seb/session-token', requireAuth, async (req: AuthedRequest, res) => {
     try {

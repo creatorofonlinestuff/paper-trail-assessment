@@ -1,3 +1,11 @@
-import app from '../server.js';
+import app, { startServer } from '../server.js';
 
-export default app;
+let initialized = false;
+
+export default async function handler(req, res) {
+  if (!initialized) {
+    await startServer();
+    initialized = true;
+  }
+  return app(req, res);
+}

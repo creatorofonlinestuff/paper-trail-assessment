@@ -6355,17 +6355,11 @@ async function startServer() {
     });
   });
 
-   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Papertrail server listening on http://localhost:${PORT}`);
-  });
-}
-
   if (process.env.NODE_ENV !== 'production') {
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`Papertrail server listening on http://localhost:${PORT}`);
     });
   }
-  return app;
 }
 
 if (process.env.NODE_ENV !== 'production') {
@@ -6374,4 +6368,5 @@ if (process.env.NODE_ENV !== 'production') {
 
 export { startServer };
 export default app;
+
 

@@ -1,0 +1,366 @@
+# Exam Timer Chip, Quick-Timer Picker, Collapsible Sidebar and Smarter AI
+
+**What to build.** The assessment header gets four pieces: a timer chip that stays calm until 5 minutes remain and then pulses in a warning colour, a one-tap duration picker (15, 30, 45, Custom, No limit), a hamburger button that collapses the sidebar to a narrow icon rail, and an AI "suggest and explain" layer that never changes the time on its own.
+
+Four decisions shape everything below:
+
+1. **Treat 0 as "No time limit," not "zero minutes."** Setting a live exam to zero minutes would end it for everyone instantly, which nobody wants.
+2. **Keep the timer visible, calm and honest.** Research on children shows a visible timer lowered anxiety and kept performance up, and an invisible timer made performance worse. Other work shows countdowns can still cause stress and even panic for some students. The chip should inform without shouting. [orbi.uliege](https://orbi.uliege.be/handle/2268/335096)
+3. **Never use colour or motion alone.** Add an icon and words, and respect reduced-motion settings.
+4. **The server owns the clock.** Browser clocks drift and tabs sleep, so every student's remaining time must come from a server-side end time.
+
+***
+
+## 1. The timer chip
+
+### 1.1 States
+
+The chip has five states. Only one changes how it moves.
+
+| State | When | Look | Motion |
+|---|---|---|---|
+| No limit | Duration is 0 | Neutral grey, "No time limit" | None |
+| Normal | More than 5 min left | Neutral or brand colour, `MM:SS` | None |
+| Warning | 5 min down to 1 min | Amber, clock icon, "4 min left" | Slow pulse |
+| Urgent | Under 1 min | Red, stronger icon, "Under 1 min" | Slightly faster, bigger pulse |
+| Ended | 0:00 | Solid dark red, "Time's up" | None |
+
+Add **Paused** (grey, pause icon, "Paused") for when a teacher pauses the class, because a frozen number with no explanation looks like a bug.
+
+### 1.2 Smooth pulse without harm
+
+Smooth means GPU-friendly and slow. Animate `opacity` and `transform` on a pseudo-element ring, not `box-shadow` size or layout properties, which cause repaints.
+
+```css
+.timer-chip { position: relative; display: inline-flex; gap: .5rem; align-items: center;
+  padding: .4rem .8rem; border-radius: 999px; font-variant-numeric: tabular-nums;
+  background: var(--chip-bg); color: var(--chip-fg); transition: background-color .4s, color .4s; }
+
+.timer-chip[data-state="warning"] { --chip-bg:#FFF3CD; --chip-fg:#5C3B00; }
+.timer-chip[data-state="urgent"]  { --chip-bg:#FDE2E1; --chip-fg:#7A1010; }
+
+.timer-chip[data-state="warning"]::after,
+.timer-chip[data-state="urgent"]::after {
+  content:""; position:absolute; inset:0; border-radius:inherit;
+  border:2px solid currentColor; opacity:0; pointer-events:none;
+  animation: chip-pulse 2.4s ease-in-out infinite;
+}
+.timer-chip[data-state="urgent"]::after { animation-duration: 1.6s; }
+
+@keyframes chip-pulse {
+  0%   { opacity:.0; transform:scale(1); }
+  50%  { opacity:.55; transform:scale(1.08); }
+  100% { opacity:0; transform:scale(1.16); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timer-chip::after { animation: none !important; opacity:.5; transform:none; } /* static ring instead */
+}
+```
+
+Design notes:
+- `tabular-nums` stops the digits from jittering as they change.
+- A 2.4 s period is well under one flash per second, far below the three-flashes-per-second threshold in the WCAG flashing criterion (background knowledge). The urgent state at 1.6 s is still under that limit.
+- With reduced motion on, the pulse becomes a static ring, so the warning survives without movement.
+- Check the pulse against WCAG 2.2.2 (pause, stop, hide for moving content that runs more than five seconds). I haven't retrieved that criterion, so confirm it. The safe route is a student setting called **Calm timer**, which turns the pulse off and keeps the colour and text.
+- Check contrast of text on the amber and red backgrounds at 4.5:1 or better.
+
+### 1.3 Make the chip kind, not frightening
+
+The research is mixed in a useful way. A digital timer improved awareness of performance but created moderate stress, while no timer reduced stress but left students uncertain about remaining time. Online exam interface research found that the time constraint is the second most reported stressor, and a timer can act as a cognitive distractor if not implemented carefully. So: [www-alt.medien.ifi.lmu](http://www-alt.medien.ifi.lmu.de/pubdb/publications/pub/cherif2025stress/cherif2025stress.pdf)
+
+- **Don't show seconds until the last minute.** "27 min" is enough early on. Seconds tick the eye. Show `MM:SS` only below 5 minutes.
+- **Prefer a shrinking bar beside the number.** A visual timer reduced anticipatory anxiety in 7–9 year olds. A thin progress bar under the chip gives the same "time as a quantity" feel. [pubmed.ncbi.nlm.nih](https://pubmed.ncbi.nlm.nih.gov/41440149/)
+- **Use warm, plain wording.** "5 min left" beats "WARNING". Never use exclamation marks or flashing red banners.
+- **Don't increase size or movement in the final minute beyond the chip.** No full-screen overlays.
+- **Place it consistently,** top right of the header, always in the same spot.
+
+### 1.4 Accessibility for the timer
+
+The guidance from accessibility sources is consistent:
+
+- Give the digits `role="timer"` and leave them silent, since the timer role is not announced automatically. [completefrontend](https://completefrontend.com/system-design/problems/countdown-timer)
+- Announce only milestones, such as 5 minutes and 1 minute, in a separate visually hidden `aria-live="polite"` region that exists from first render. [completefrontend](https://completefrontend.com/system-design/problems/countdown-timer)
+- WCAG 2.2.1 says users must be able to turn off, adjust or extend time limits, with an exception where the limit is essential, such as a timed exam. A timed exam can qualify for that exception, but the same sources note students often qualify for extra time, commonly 1.5x or 2x, and a system should support different limits for different students. Build per-student extension in from the start. [dash.uga](https://dash.uga.edu/accessibility-techniques/time-limits/)
+
+```tsx
+<div className="timer-chip" data-state={state} aria-label={`Time remaining`}>
+  <Icon name={icon} aria-hidden />
+  <span role="timer" aria-live="off">{display}</span>
+  <span className="chip-label">{label}</span>
+</div>
+<div className="sr-only" aria-live="polite">{milestoneMessage}</div>
+```
+
+### 1.5 Correct timing logic
+
+```ts
+// server sends: endsAt (epoch ms), serverNow at response time
+const offset = serverNow - Date.now();            // measured once, re-synced every 30–60 s
+const remainingMs = () => endsAt - (Date.now() + offset);
+
+function chipState(remaining: number, limitMin: number, paused: boolean) {
+  if (limitMin === 0) return "none";
+  if (paused) return "paused";
+  if (remaining <= 0) return "ended";
+  if (remaining < 60_000) return "urgent";
+  if (remaining < 300_000) return "warning";
+  return "normal";
+}
+```
+
+Use `requestAnimationFrame` or a 1 s interval that recomputes from `endsAt`, never one that decrements a counter. Counters drift and stall in background tabs. Re-sync on tab visibility change and on reconnect. Auto-submit at zero should come from the **server**, so a student who closes the laptop lid still gets a consistent result.
+
+***
+
+## 2. The quick-timer picker in the assessment header
+
+### 2.1 Layout
+
+The picker lives in the header of the active assessment, right beside the chip, and is visible only to teachers.
+
+```
+[ ☰ ]  Algebra Quiz        ⏱ 27 min   [ 15 ] [ 30 ] [ 45 ] [ Custom ▾ ] [ No limit ]   [ + 5 ]
+```
+
+- Preset chips: **15, 30, 45**. Add 60 if your school uses hour-long papers. Let the teacher pin their own presets once.
+- **Custom** opens a small popover with a big number field, stepper buttons (− and +), and a Set button.
+- **No limit** is the explicit way to choose 0. Typing 0 in Custom shows "0 = no time limit" under the field.
+- **+5 / +10** are quick-add buttons for extending a running exam.
+- The currently active choice is highlighted and labelled "Current."
+
+### 2.2 What "set 15 minutes" means
+
+This is where confusion hides. Offer two plain meanings and default to the safer one.
+
+| Action | Meaning | When to use |
+|---|---|---|
+| **Set total time** | Total allowed time becomes X minutes from the start | Before or at the start of an assessment |
+| **Add time** | Adds X minutes to what each student has left | During the assessment |
+
+In an assessment that has not started, presets set the total. In one that is running, the picker defaults to **Set total** but shows a one-line preview before applying: "Everyone will have 8 min left (15 total, 7 used)." If someone clicks Custom during a running exam and enters a number smaller than elapsed time, the preview warns instead of ending the exam silently.
+
+### 2.3 The zero case
+
+- **0 means no time limit.** Label it "No time limit," show a grey chip, and remove the countdown.
+- **Switching from a limit to 0 mid-assessment** removes the clock for students. Confirm with one line: "Remove the time limit for everyone?"
+- **Switching from no limit to a limit mid-exam** is the risky one. Preview it: "Students have already used 22 min. A 15 min limit would end the exam for 18 students." Offer "Set 15 min from now" as an alternative, which gives everyone a fresh 15 minutes.
+- **Never treat an empty field as 0.** Empty means "no change."
+
+### 2.4 Easy for anyone, first time
+
+Design for a teacher who has never seen the screen and is standing in front of 30 students.
+
+- **One tap for the common case.** Preset chips apply immediately for not-yet-started assessments, with an **Undo** toast for 10 seconds. Undo is safer and quicker than a confirmation dialog for reversible changes.
+- **Confirmation only for risky changes:** shortening a running exam, removing a limit, applying to everyone after students have started. Use plain wording and two clear buttons: "Apply to everyone" and "Cancel."
+- **Big targets.** At least 44 px tall chips with clear spacing.
+- **No jargon.** "Time limit," not "duration policy." "Add 5 min," not "extend session TTL."
+- **Show the result in words.** "Time limit: 30 min. Ends at 11:45." The end clock time reduces arithmetic.
+- **Keyboard and screen reader ready.** The presets are a radio-group-like set of buttons, with the current choice announced.
+- **Mobile friendly.** On small screens the presets scroll horizontally, and Custom opens a bottom sheet.
+- **Forgiving input.** Accept "45", "45m", "0:45" in Custom, clamp to a sensible maximum (for example 300 minutes), and show an example under the field.
+
+### 2.5 Per-student time
+
+The sources recommend supporting different limits for different students, and exam-clock tools do this with percentage extras and mid-exam changes. Add a small **"Applies to: Everyone ▾"** selector beside Set: [dash.uga](https://dash.uga.edu/accessibility-techniques/time-limits/)
+
+- Everyone
+- Selected students
+- Students with extra time (uses saved accommodations such as +25%, +50%)
+
+Accommodations are stored privately on the student profile and shown to the teacher as "+25%," never to classmates. A student's chip shows only their own time.
+
+### 2.6 Data model and rules
+
+```ts
+interface Assessment {
+  id: string;
+  baseLimitMin: number;            // 0 = no limit
+  startedAt?: number;
+  pausedAt?: number; pausedTotalMs: number;
+  overrides: Record<StudentId, { extraPct?: number; extraMin?: number; limitMin?: number }>;
+  version: number;                 // increments on every timing change
+}
+interface TimingChange {
+  assessmentId: string; at: number; by: TeacherId;
+  scope: "all"|"selected"|"accommodated"; studentIds?: StudentId[];
+  mode: "set_total"|"add"; valueMin: number;
+  before: number; after: number; reason?: string;
+}
+```
+
+- **Every change is logged** with who, when, scope and before/after, so a parent or administrator can later see what happened.
+- **The server computes** `endsAt` per student: `startedAt + limit + extras + pausedTotalMs`.
+- **Changes push live** to students over a realtime channel. The chip eases to the new value, and a small message appears: "Your teacher added 5 minutes." Avoid silent jumps in the clock.
+- **Cap total extensions** (for example, add at most 10 times, matching WCAG's "at least ten" idea for extend mechanisms ) only if you want a guard. A teacher-driven product rarely needs a cap, but a log and a visible banner help. [w3](https://www.w3.org/TR/WCAG22/)
+- **Reconnect safety.** If a student is offline when a change is pushed, they receive the latest `version` on reconnect.
+
+***
+
+## 3. The hamburger button: wide to narrow sidebar
+
+### 3.1 The pattern
+
+The three-line button toggles the sidebar between **expanded** (labels and icons) and a **collapsed rail** (icons only). This is a common pattern. Sources describe the collapsed rail at roughly 48–72 px, and show it expanding on hover, focus or toggle. [stellae](https://www.stellae.design/components/sidebar)
+
+| Screen width | Behaviour |
+|---|---|
+| Wide (above ~1024 px) | Expanded by default; button collapses to a rail; remembers choice |
+| Medium (768–1024 px) | Rail by default; button expands it, either pushing or overlaying content |
+| Small (below 768 px) | Hidden; hamburger opens an overlay drawer. Collapsing hides the panel instead of showing a rail  [designsystem.tech.gov](https://www.designsystem.tech.gov.sg/components/sidebar) |
+
+**During an active assessment, start collapsed.** Question space matters more than navigation, and fewer visible items means fewer distractions for students and a calmer screen.
+
+### 3.2 Layout and animation
+
+Use CSS grid so the main content reflows smoothly.
+
+```css
+.app { display:grid; grid-template-columns: var(--sidebar-w) 1fr; transition: grid-template-columns .2s ease; }
+.app[data-sidebar="expanded"]  { --sidebar-w: 256px; }
+.app[data-sidebar="collapsed"] { --sidebar-w: 64px; }
+
+.sidebar .label { opacity:1; transition: opacity .15s; white-space:nowrap; }
+.app[data-sidebar="collapsed"] .sidebar .label { opacity:0; pointer-events:none; width:0; overflow:hidden; }
+
+@media (max-width: 767px) {
+  .app { grid-template-columns: 1fr; }
+  .sidebar { position:fixed; inset:0 auto 0 0; width:280px; transform:translateX(-100%); transition:transform .2s; }
+  .app[data-sidebar="open"] .sidebar { transform:none; }
+}
+@media (prefers-reduced-motion: reduce) { .app, .sidebar, .sidebar .label { transition:none; } }
+```
+
+Animating `grid-template-columns` can trigger layout work each frame. If content is heavy (long question pages), animate only the sidebar's `transform` and switch the width with a short fade, or disable animation inside assessments.
+
+### 3.3 Details that make it feel right
+
+- **Tooltips for icons in the rail.** An icon-only rail without labels is an accessibility problem, so show a label on hover and focus. [uiuxatlas](https://uiuxatlas.com/lessons/information-architecture/navigation-patterns-and-components/)
+- **Toggle semantics.** The button gets `aria-expanded` and `aria-controls` pointing to the sidebar. Without them, screen readers can't tell whether it is open. Label it "Collapse sidebar" or "Expand sidebar". [stellae](https://www.stellae.design/components/sidebar)
+- **Keep focus.** After toggling, focus stays on the button. In the drawer on mobile, trap focus while open and return it to the button on close, with Escape to close.
+- **Persist the choice** per user and per context (for example, "assessment mode" versus "dashboard"), in local storage and synced to the account.
+- **Shortcut.** `[` toggles the sidebar (check it doesn't collide with other shortcuts), and show it in the tooltip.
+- **Click targets.** Rail icons at least 44 px tall even though the rail is narrow.
+- **Active item.** Use `aria-current="page"` and a visible highlight. [estudy247](https://estudy247.com/courses/ui-ux/lessons/ui-ux-design-navigation-design-best-practices/)
+- **Hover-to-peek (optional).** On wide screens the rail can expand temporarily on hover or focus over the content, then retract. Skip it during assessments to prevent accidental overlays.
+- **No layout shift for the chip.** The header and chip should not move when the sidebar toggles.
+
+```tsx
+<button aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        aria-expanded={!collapsed} aria-controls="app-sidebar" onClick={toggle}>
+  <MenuIcon aria-hidden />
+</button>
+<nav id="app-sidebar" aria-label="Main">…</nav>
+```
+
+***
+
+## 4. More sophisticated AI integration, without losing the plot
+
+The earlier principle holds: **deterministic code decides, the LLM explains.** Timing is a high-trust area. A wrong time change in a live exam directly affects students' results. So the AI suggests and explains, and the teacher approves.
+
+### 4.1 Suggest a time limit
+
+When a teacher creates or opens an assessment, show a quiet suggestion chip: **"Suggested: 35 min."**
+
+- **How the number is computed (deterministic):** from item count, item types and difficulty, and past completion-time data for similar items. With history, use the class's median finish time plus a margin, for example the 80th–90th percentile of finishers. Without history, use a transparent formula such as per-item baselines (the adaptive engine already tracks `timeBaselineSec`) summed and padded by 20%.
+- **How it's explained (LLM, optional):** one plain sentence: "20 questions, mostly multi-step. Last class's median was 27 min, so 35 gives most students time to check their work." The explanation is generated from the structured facts, and a template is the fallback when the model is unavailable.
+- **One tap to accept,** which just fills the picker. The teacher can change it.
+
+Note that this time is *how long the assessment takes students*, not how long the system thinks students should be pressured. The suggestion should lean generous. Research on speeded versus unspeeded tests shows time pressure changes response processes and can create stress, and a visible counter may push students to hurry more than needed. If the aim is to measure understanding and not speed, a generous limit is the better default. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC10299616/)
+
+### 4.2 Live pace insight for the teacher
+
+During a running assessment, a small, optional **Pace** panel shows the class as a whole:
+
+- "22 of 28 students are on pace. 6 are behind by more than 3 questions."
+- A click reveals names, framed neutrally: "May need more time," never "slow" or "struggling."
+- Derived deterministically: questions answered versus questions expected at this elapsed fraction, from class history or a linear baseline. Account for items that take longer.
+
+Teacher actions beside it: **Add 5 min for everyone**, **Add time for these students**, or **Dismiss**. This turns the AI-ish insight into a one-tap action. Make **Dismiss** teach the system, so repeated dismissals reduce how often the suggestion appears.
+
+### 4.3 Smart extension prompts
+
+When the system sees a pattern that suggests the time limit is the problem, it proposes an extension and explains why:
+
+| Trigger (deterministic) | Suggestion |
+|---|---|
+| More than 30% of students are behind pace at the 70% mark | "Many students are behind. Add 10 minutes?" |
+| A connectivity outage affected N students | "12 students lost connection for a few minutes. Give them back that time?" |
+| A student with a saved accommodation is not yet on their extended clock | "Apply Aarav's +25% extra time?" |
+| A student reconnects after a long drop | "Restore the time lost while offline?" |
+
+The AI never applies these itself. They appear as a single banner with **Apply** and **No thanks**, and every applied change goes in the timing log. Keep the language calm, and show the exact effect: "Adds 10 min for 28 students. New end time 11:55."
+
+### 4.4 Student-side pacing, in a calm, optional form
+
+Based on the earlier SDT and anxiety-aware principles, a student can opt in to a **pace hint**, off by default:
+
+- "Question 8 of 20, 12 min left. About on track."
+- Computed from counts and time only, with no emotional wording.
+- If the student turns on **Calm timer**, the pulse is removed and the chip shows minutes only until the last 5 minutes.
+
+Don't use LLM-written pacing messages in the middle of a test. Keep them templated, short and non-distracting. Don't ask students how they feel. Remember the evidence is mixed: visible timers can reduce anxiety for some children, but a distracting or stressful timer can hurt. Giving students control of the display is a better answer than guessing. [orbi.uliege](https://orbi.uliege.be/handle/2268/335096)
+
+### 4.5 AI inside the assessment: keep it off
+
+The AI levels from the earlier design apply directly. For a timed assessment, the default is **AI off** for student help. The timer UI and AI model don't need to interact beyond the teacher-facing suggestions above. If a teacher enables hints during an exam, show a small label "Hints on" and log usage.
+
+### 4.6 Model routing for these features
+
+| Feature | Decision logic | LLM use | Model tier |
+|---|---|---|---|
+| Time suggestion | Code (formula plus history) | One-sentence explanation | Small, fast |
+| Pace panel | Code | Optional summary sentence | Small, fast, or template |
+| Extension prompts | Code (rules) | Wording only | Small, fast, or template |
+| Per-student accommodations | Code (stored values) | None | None |
+
+Because these calls are tiny, a small or free-tier model is enough for development. For real student data, use the production arrangement from the previous turn: pseudonymised inputs, paid or self-hosted models with no training on prompts, and a no-AI template as the fallback. Free tiers commonly log or train on prompts , so keep them to synthetic data.
+
+***
+
+## 5. Build checklist, tests and a prompt for AI Studio
+
+### 5.1 Edge cases to handle
+
+- **Tab sleeps or laptop closes.** Recompute from `endsAt` on wake.
+- **Clock skew.** Re-sync with the server regularly.
+- **Teacher changes time while a student is mid-answer.** Don't interrupt typing. Update the chip and show a small message.
+- **Pause and resume.** Pausing freezes everyone's `endsAt` offset. Show "Paused by your teacher."
+- **Zero and no limit transitions.** Covered in 2.3.
+- **Auto-submit.** At zero, the server submits saved answers. Show a calm "Time's up. Your answers are saved."
+- **Grace period.** Optionally accept answers submitted in the final few seconds due to network delay, and log it.
+- **Late joiners.** Their clock starts from their join time or the shared end time, depending on teacher policy. Make that a visible setting.
+- **Sidebar and timer overlap.** The chip must stay visible when the sidebar is open on small screens (drawer overlays content but not the header).
+- **Multiple teachers or co-teachers** changing time at once. Use the `version` field and last-write-wins with a notice.
+- **Offline.** Cache the end time, and show "Reconnecting…" without altering the clock.
+
+### 5.2 Tests
+
+| Test | Pass condition |
+|---|---|
+| State thresholds | Chip is normal at 5:01, warning at 4:59, urgent at 0:59, ended at 0:00 |
+| Zero handling | 0 shows "No time limit" and never ends the exam |
+| Preview math | Shortening to below elapsed time shows the count of affected students |
+| Undo | Undo restores the previous limit and the log records both changes |
+| Reduced motion | No animation runs when `prefers-reduced-motion` is set |
+| Screen reader | Digits are silent; announcements fire at 5 min and 1 min only |
+| Keyboard | Presets, Custom, Set, Undo and sidebar toggle are all reachable and operable without a mouse |
+| Contrast | Warning and urgent text meet 4.5:1 |
+| Sidebar | `aria-expanded` matches state; focus is retained; tooltips appear on focus |
+| Persistence | Sidebar choice persists after reload |
+| Server authority | Changing the device clock does not change remaining time |
+| AI fallback | With the model disabled, suggestions still appear with template text |
+
+### 5.3 Prompt to give AI Studio
+
+> Build four components with TypeScript and React. (1) `TimerChip`: derives state from `endsAt` and server offset; states none, normal, warning (<5 min), urgent (<1 min), paused, ended; shows `MM:SS` only under 5 minutes; pulse implemented on a `::after` ring using opacity and transform only; disabled under `prefers-reduced-motion` and when `calmTimer` is true; the number has `role="timer"` and is not announced; milestone announcements at 5 and 1 minutes go through a separate polite live region. (2) `QuickTimerPicker` in the assessment header with chips 15, 30, 45, Custom, No limit (0 means no time limit) and +5; changes before start apply immediately with a 10-second Undo toast; changes during a running assessment show a preview of the effect, including how many students would be ended; support scope Everyone, Selected or Accommodated; every change writes a `TimingChange` log entry. (3) `SidebarToggle` using a hamburger button with `aria-expanded` and `aria-controls`, grid-based expanded (256px) and collapsed (64px) states, tooltips in the rail, overlay drawer under 768px, persisted preference, collapsed by default during assessments, and no animation under reduced motion. (4) `suggestTimeLimit()` and `paceSummary()` as pure functions with unit tests; an optional LLM call may only rewrite the explanation sentence from structured facts and must fall back to a template. The AI must never change a time limit. The server owns time: never decrement a client counter.
+
+### 5.4 What I could and couldn't confirm
+
+- The accessibility requirements (timing adjustable, silent timer role, milestone announcements, collapsible-sidebar semantics) are well supported by the sources above, though several are guides and design-system pages and not the formal standard text. The WCAG 2.2.1 wording itself is quoted in the W3C material. [w3c.github](https://w3c.github.io/wcag/understanding/timing-adjustable.html)
+- The research on timers and anxiety is mostly in 7–9 year olds, university students and small samples, so test with your own age group. Preferences differ, which is why Calm timer is optional. [orbi.uliege](https://orbi.uliege.be/handle/2268/335096)
+- The pulse timing numbers, the 5 min and 1 min thresholds, rail widths and the suggestion margins are starting values to tune with real users, not research-derived constants.
+- The WCAG 2.2.2 and flashing-threshold points come from my background knowledge, and I haven't retrieved those criteria here.
+
+If you tell me whether this is in React or plain HTML and what the assessment header currently looks like, I can write the exact component code to match your file structure.

@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
+  Check,
   ExternalLink,
   FilePlus2,
   Globe,
+  Pencil,
   Send,
   Sparkles,
   Trash2,
@@ -15,6 +18,11 @@ import {
   type SessionModelChoice,
   type StudentHelpStyle,
 } from '../lib/modelCatalog';
+import { buildPlainAiBusyMessage, sanitizeUserMessageForRole } from '../lib/aiRetryPolicy';
+import {
+  assembleStudentPromptContext,
+  type StudentGuidanceOutput,
+} from '../lib/vaguePromptEngine';
 import { messageOf } from '../lib/storageUtils';
 import { SessionModelPicker } from './SessionModelPicker';
 import { Button, Notice } from './UI';
@@ -34,6 +42,7 @@ export interface QueuedChatbotPrompt {
   prompt: string;
   mode?: ChatMode;
   contextOverride?: string;
+  studentContext?: Record<string, unknown>;
 }
 
 const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; starters: string[] }> = [
@@ -76,7 +85,7 @@ const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; star
   {
     id: 'search_stats',
     label: 'Real Stats',
-    promptHint: 'Ask for live Google Search statistics & factual figures to cite…',
+    promptHint: 'Ask for live web statistics & factual figures to cite…',
     starters: [
       'Find recent World Bank or UN statistics on global freshwater stress (2022–2025).',
       'What are current verified statistics on renewable energy share in the EU and Asia?',
@@ -85,10 +94,10 @@ const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; star
   {
     id: 'study_tips',
     label: 'Study Tips',
-    promptHint: 'Ask for command-term tips, timing strategy, or active recall help…',
+    promptHint: 'Ask anything — even a quick phrase like "help with this criterion"…',
     starters: [
       'How should I budget time on a 45-minute source analysis paper?',
-      'What is the difference between Explain and Evaluate in MYP?',
+      'What is the difference between Explain and Evaluate?',
     ],
   },
   {
@@ -110,11 +119,21 @@ const MODE_LABELS: Array<{ id: ChatMode; label: string; promptHint: string; star
   },
 ];
 
+type VaguePromptMeta = Omit<
+  StudentGuidanceOutput,
+  'reply' | 'leakedFinalAnswer' | 'followupChips' | 'qualityNudge'
+> & {
+  followupChips?: string[];
+  qualityNudge?: StudentGuidanceOutput['qualityNudge'];
+};
+
 interface DisplayMessage extends ChatMessageRecord {
   draftedQuestions?: any[] | null;
   sources?: WebSourceLink[];
   modelLabel?: string;
   fallbackNotice?: string;
+  vaguePromptMeta?: VaguePromptMeta;
+  originalPrompt?: string;
 }
 
 export function AIChatbot({
@@ -149,8 +168,25 @@ export function AIChatbot({
   const [busy, setBusy] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [notice, setNotice] = useState('');
+  const [studentContext, setStudentContext] = useState<Record<string, unknown>>({});
+  const [editingAssumptionIdx, setEditingAssumptionIdx] = useState<number | null>(null);
+  const [editSubjectDraft, setEditSubjectDraft] = useState('');
+  const [editCriterionDraft, setEditCriterionDraft] = useState('');
+  const [editTopicDraft, setEditTopicDraft] = useState('');
+  const [editQuestionDraft, setEditQuestionDraft] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
   const lastQueuedNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    const onStudentContext = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail && typeof detail === 'object') {
+        setStudentContext((prev) => ({ ...prev, ...detail }));
+      }
+    };
+    window.addEventListener('papertrail:student-ai-context', onStudentContext);
+    return () => window.removeEventListener('papertrail:student-ai-context', onStudentContext);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -177,16 +213,33 @@ export function AIChatbot({
     }
   }, [messages, open]);
 
-  const send = async (textToSend = input, overrideMode?: ChatMode, overrideContext?: string) => {
+  const send = async (
+    textToSend = input,
+    overrideMode?: ChatMode,
+    overrideContext?: string,
+    overrideStudentContext?: Record<string, unknown>,
+  ) => {
     const clean = textToSend.trim();
     if (!clean || busy) return;
     const activeMode = overrideMode || mode;
     setBusy(true);
     setNotice('');
+    setEditingAssumptionIdx(null);
     const userTurn: DisplayMessage = { role: 'user', mode: activeMode, content: clean };
     const nextHistory = [...messages, userTurn];
     setMessages(nextHistory);
     setInput('');
+
+    const mergedStudentCtx =
+      role === 'student'
+        ? {
+            ...studentContext,
+            ...(overrideStudentContext || {}),
+          }
+        : undefined;
+    if (overrideStudentContext && role === 'student') {
+      setStudentContext((prev) => ({ ...prev, ...overrideStudentContext }));
+    }
 
     const enableSearch =
       activeMode !== 'study_tips' &&
@@ -203,29 +256,37 @@ export function AIChatbot({
         provider: modelChoice.kind === 'specific' ? modelChoice.provider : 'auto',
         preset: modelChoice.kind === 'preset' ? modelChoice.preset : undefined,
         helpStyle: role === 'student' ? helpStyle : undefined,
+        studentContext: mergedStudentCtx,
         role,
         context: overrideContext ? `${workspaceContext || ''}\n${overrideContext}`.trim() : workspaceContext,
         useSearch: enableSearch,
         history: messages.slice(-16).map((m) => ({ role: m.role, content: m.content })),
       });
+      const safeNotice = res.fallbackNotice
+        ? role === 'student'
+          ? buildPlainAiBusyMessage('chat', 'student')
+          : sanitizeUserMessageForRole(res.fallbackNotice, role)
+        : undefined;
       const assistantTurn: DisplayMessage = {
         role: 'assistant',
-        mode,
+        mode: activeMode,
         content: res.reply,
         modelLabel: res.displayName || res.model,
-        fallbackNotice: res.fallbackNotice,
+        fallbackNotice: safeNotice,
         draftedQuestions: res.draftedQuestions || extractDraftsFromText(res.reply),
         sources: Array.isArray(res.sources) ? res.sources : [],
+        vaguePromptMeta: res.vaguePromptMeta,
+        originalPrompt: clean,
       };
       setMessages([...nextHistory, assistantTurn]);
       workspace
         .appendChatMessages([
-          { role: 'user', mode, content: clean },
-          { role: 'assistant', mode, content: res.reply },
+          { role: 'user', mode: activeMode, content: clean },
+          { role: 'assistant', mode: activeMode, content: res.reply },
         ])
         .catch(() => {});
     } catch (err) {
-      setNotice(messageOf(err));
+      setNotice(sanitizeUserMessageForRole(messageOf(err), role));
     } finally {
       setBusy(false);
     }
@@ -237,7 +298,7 @@ export function AIChatbot({
     lastQueuedNonceRef.current = queuedPrompt.nonce;
     const nextMode: ChatMode = queuedPrompt.mode || 'study_tips';
     setMode(nextMode);
-    void send(queuedPrompt.prompt, nextMode, queuedPrompt.contextOverride);
+    void send(queuedPrompt.prompt, nextMode, queuedPrompt.contextOverride, queuedPrompt.studentContext);
     onConsumeQueuedPrompt?.();
   }, [open, queuedPrompt, busy, loadingHistory]);
 
@@ -245,11 +306,13 @@ export function AIChatbot({
     await workspace.clearChatMessages().catch(() => {});
     setMessages([]);
     setNotice('');
+    setEditingAssumptionIdx(null);
   };
 
   if (!open) return null;
 
   const activeMeta = MODE_LABELS.find((m) => m.id === mode) || MODE_LABELS[0];
+  const assembledPreview = role === 'student' ? assembleStudentPromptContext(studentContext) : null;
 
   return (
     <div className="chatbot-backdrop" role="presentation" onClick={onClose}>
@@ -267,7 +330,7 @@ export function AIChatbot({
             </div>
             <div>
               <strong>Papertrail AI</strong>
-              <span>Standout arguments, live stats &amp; grading</span>
+              <span>Standout arguments, live stats &amp; coaching</span>
             </div>
           </div>
           <div className="chatbot-head-actions">
@@ -338,6 +401,14 @@ export function AIChatbot({
                   compact
                 />
               )}
+              {(assembledPreview?.hasSubject || assembledPreview?.hasCriterion) && (
+                <div className="chatbot-context-banner" data-testid="chatbot-active-context">
+                  <span>
+                    Active task: <strong>{assembledPreview.subject}</strong>
+                    {assembledPreview.hasCriterion ? ` · ${assembledPreview.criterion}` : ''}
+                  </span>
+                </div>
+              )}
             </div>
           ) : (
             <SessionModelPicker
@@ -363,7 +434,7 @@ export function AIChatbot({
               onChange={(e) => setUseSearch(e.target.checked)}
             />
             <Globe size={13} />
-            <span>Ground with live Google Search statistics &amp; sources</span>
+            <span>Ground with live web statistics &amp; sources</span>
           </label>
         </div>
 
@@ -376,8 +447,8 @@ export function AIChatbot({
             <div className="chatbot-empty">
               <strong>Start in {activeMeta.label} mode</strong>
               <p>
-                Explore original standout arguments, verified Google Search statistics, exam drafting, or natural teacher
-                feedback.
+                Ask naturally—even a quick phrase like “help with this criterion” works automatically with your current
+                subject and rubric.
               </p>
               <div className="chatbot-starters">
                 {activeMeta.starters.map((starter) => (
@@ -388,83 +459,204 @@ export function AIChatbot({
               </div>
             </div>
           ) : (
-            messages.map((msg, idx) => (
-              <article key={msg.id || idx} className={`chatbot-msg ${msg.role}`}>
-                <div className="chatbot-msg-meta">
-                  <span>{msg.role === 'user' ? 'You' : 'Papertrail AI'}</span>
-                  {msg.role === 'assistant' && msg.modelLabel && role === 'teacher' && (
-                    <small className="chatbot-msg-model">{msg.modelLabel}</small>
-                  )}
-                </div>
-                {msg.role === 'assistant' && msg.fallbackNotice && (
-                  <div className="chatbot-fallback-note">{msg.fallbackNotice}</div>
-                )}
-                <div className="chatbot-msg-body">{stripJsonBlock(msg.content)}</div>
-                {msg.role === 'assistant' && msg.sources && msg.sources.length > 0 && (
-                  <div className="web-sources-list">
-                    <small>Verified Web Sources (Google Search)</small>
-                    {msg.sources.map((src, sIdx) => (
-                      <a key={sIdx} href={src.uri} target="_blank" rel="noreferrer">
-                        <ExternalLink size={12} />
-                        <span>{src.title}</span>
-                      </a>
-                    ))}
-                  </div>
-                )}
-                {msg.role === 'assistant' && msg.draftedQuestions && msg.draftedQuestions.length > 0 && (
-                  <div className="chatbot-draft-box">
-                    <span>{msg.draftedQuestions.length} structured questions ready</span>
-                    {onInsertDraftQuestions && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => {
-                          onInsertDraftQuestions(msg.draftedQuestions!);
-                          onClose();
-                        }}
-                      >
-                        <FilePlus2 size={14} /> Insert drafted questions into Builder
-                      </Button>
+            messages.map((msg, idx) => {
+              const vMeta = msg.role === 'assistant' ? msg.vaguePromptMeta : undefined;
+              const isEditingThis = editingAssumptionIdx === idx;
+              const optionButtons = [
+                ...(vMeta?.clarifyingOptions || []),
+                ...(vMeta?.alternativeOptions || []),
+              ];
+              return (
+                <article key={msg.id || idx} className={`chatbot-msg ${msg.role}`}>
+                  <div className="chatbot-msg-meta">
+                    <span>{msg.role === 'user' ? 'You' : 'Papertrail AI'}</span>
+                    {msg.role === 'assistant' && msg.modelLabel && role === 'teacher' && (
+                      <small className="chatbot-msg-model">{msg.modelLabel}</small>
                     )}
                   </div>
-                )}
-                {msg.role === 'assistant' && idx === messages.length - 1 && !busy && (
-                  <div className="chatbot-followup-chips" aria-label="Quick follow-up actions">
-                    <button
-                      type="button"
-                      onClick={() => send('Explain that again more simply with one concrete example.')}
-                    >
-                      Explain simply
-                    </button>
-                    {role === 'teacher' ? (
-                      <>
+
+                  {msg.role === 'assistant' && vMeta?.understoodSummary && (
+                    <div className="chatbot-understood-bar" data-testid="chatbot-understood-bar">
+                      <div className="chatbot-understood-row">
+                        <span className="chatbot-understood-text">{vMeta.understoodSummary}</span>
                         <button
                           type="button"
-                          onClick={() =>
-                            send('Turn this into a structured exam question with marks and answer key.')
-                          }
+                          className="chatbot-edit-assumption-btn"
+                          onClick={() => {
+                            if (isEditingThis) {
+                              setEditingAssumptionIdx(null);
+                              return;
+                            }
+                            setEditSubjectDraft(String(studentContext.subject || ''));
+                            setEditCriterionDraft(String(studentContext.criterion || ''));
+                            setEditTopicDraft(String(studentContext.topic || ''));
+                            setEditQuestionDraft(msg.originalPrompt || '');
+                            setEditingAssumptionIdx(idx);
+                          }}
                         >
-                          Make exam question
+                          <Pencil size={11} /> Edit
                         </button>
-                        <button
+                      </div>
+                      {vMeta.phrasingTip && (
+                        <small className="chatbot-phrasing-tip">{vMeta.phrasingTip}</small>
+                      )}
+                      {isEditingThis && (
+                        <form
+                          className="chatbot-understood-edit-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const nextCtx = {
+                              ...studentContext,
+                              subject: editSubjectDraft.trim(),
+                              criterion: editCriterionDraft.trim(),
+                              topic: editTopicDraft.trim(),
+                            };
+                            void send(editQuestionDraft.trim() || msg.originalPrompt || 'Help me with this criterion', undefined, undefined, nextCtx);
+                          }}
+                        >
+                          <div className="chatbot-edit-grid">
+                            <input
+                              type="text"
+                              value={editSubjectDraft}
+                              onChange={(e) => setEditSubjectDraft(e.target.value)}
+                              placeholder="Subject (e.g. Biology, Math)"
+                              aria-label="Edit subject"
+                            />
+                            <input
+                              type="text"
+                              value={editCriterionDraft}
+                              onChange={(e) => setEditCriterionDraft(e.target.value)}
+                              placeholder="Criterion (e.g. Criterion B)"
+                              aria-label="Edit criterion"
+                            />
+                            <input
+                              type="text"
+                              value={editTopicDraft}
+                              onChange={(e) => setEditTopicDraft(e.target.value)}
+                              placeholder="Topic (optional)"
+                              aria-label="Edit topic"
+                            />
+                            <input
+                              type="text"
+                              value={editQuestionDraft}
+                              onChange={(e) => setEditQuestionDraft(e.target.value)}
+                              placeholder="What you want help with"
+                              aria-label="Edit prompt"
+                            />
+                          </div>
+                          <div className="chatbot-edit-actions">
+                            <Button type="button" variant="secondary" onClick={() => setEditingAssumptionIdx(null)}>
+                              Cancel
+                            </Button>
+                            <Button type="submit" disabled={busy}>
+                              <Check size={13} /> Update &amp; ask again
+                            </Button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.role === 'assistant' && msg.fallbackNotice && (
+                    <div className="chatbot-fallback-note">{msg.fallbackNotice}</div>
+                  )}
+                  <div className="chatbot-msg-body">{stripJsonBlock(msg.content)}</div>
+
+                  {msg.role === 'assistant' && optionButtons.length > 0 && idx === messages.length - 1 && !busy && (
+                    <div className="chatbot-option-chips" aria-label="Clarifying directions">
+                      {optionButtons.map((opt) => (
+                        <button key={opt.label} type="button" onClick={() => send(opt.prompt)}>
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.role === 'assistant' && msg.sources && msg.sources.length > 0 && (
+                    <div className="web-sources-list">
+                      <small>Verified Web Sources</small>
+                      {msg.sources.map((src, sIdx) => (
+                        <a key={sIdx} href={src.uri} target="_blank" rel="noreferrer">
+                          <ExternalLink size={12} />
+                          <span>{src.title}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                  {msg.role === 'assistant' && msg.draftedQuestions && msg.draftedQuestions.length > 0 && (
+                    <div className="chatbot-draft-box">
+                      <span>{msg.draftedQuestions.length} structured questions ready</span>
+                      {onInsertDraftQuestions && (
+                        <Button
                           type="button"
-                          onClick={() => send('Add a concise marking rubric breakdown for this.')}
+                          variant="secondary"
+                          onClick={() => {
+                            onInsertDraftQuestions(msg.draftedQuestions!);
+                            onClose();
+                          }}
                         >
-                          Add mark scheme
-                        </button>
-                      </>
-                    ) : (
+                          <FilePlus2 size={14} /> Insert drafted questions into Builder
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.role === 'assistant' && vMeta?.qualityNudge && idx === messages.length - 1 && !busy && (
+                    <div className="chatbot-quality-nudge" data-testid="chatbot-quality-nudge">
+                      <div className="chatbot-quality-copy">
+                        <strong>{vMeta.qualityNudge.currentBandHint}</strong>
+                        <span>{vMeta.qualityNudge.upgradeHint}</span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => send('Give me one short practice question on this with a hint.')}
+                        className="chatbot-push-higher-btn"
+                        onClick={() => send(vMeta.qualityNudge?.pushPrompt || 'Push me higher')}
                       >
-                        Practice question
+                        <ArrowUpRight size={13} /> {vMeta.qualityNudge?.ctaLabel || 'Push me higher'}
                       </button>
-                    )}
-                  </div>
-                )}
-              </article>
-            ))
+                    </div>
+                  )}
+
+                  {msg.role === 'assistant' && idx === messages.length - 1 && !busy && (
+                    <div className="chatbot-followup-chips" aria-label="Quick follow-up actions">
+                      {role === 'teacher' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => send('Explain that again more simply with one concrete example.')}
+                          >
+                            Explain simply
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              send('Turn this into a structured exam question with marks and answer key.')
+                            }
+                          >
+                            Make exam question
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => send('Add a concise marking rubric breakdown for this.')}
+                          >
+                            Add mark scheme
+                          </button>
+                        </>
+                      ) : (
+                        (vMeta?.followupChips?.length
+                          ? vMeta.followupChips
+                          : ['Show a harder version', 'Check my draft', 'Give me a hint instead']
+                        ).map((chipLabel) => (
+                          <button key={chipLabel} type="button" onClick={() => send(chipLabel)}>
+                            {chipLabel}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })
           )}
           {busy && (
             <div className="chatbot-msg assistant pt-animate-in">

@@ -31,6 +31,12 @@ import {
   type ManagedTaskId,
   type TaskRoutingPolicy,
 } from '../lib/modelCatalog.ts';
+import {
+  extractHttpStatusCode,
+  isModelDeprecatedOrMissing,
+  isTransientRetryableError,
+  runModelRetryLoop,
+} from '../lib/aiRetryPolicy.ts';
 
 export type AiProviderId =
   | 'gemini'
@@ -148,9 +154,9 @@ export function getModelRegistry(): Record<Exclude<AiProviderId, 'local'>, Provi
     gemini: {
       label: 'Google Gemini',
       envVar: 'GEMINI_API_KEY',
-      models: envModelList('GEMINI_MODEL', ['gemini-4-hydrogen']),
+      models: envModelList('GEMINI_MODEL', ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']),
       vision: true,
-      role: 'Flagship multimodal, diagram & structured synthesis',
+      role: 'Fast multimodal, diagram & structured synthesis',
       baseQualityWeight: 0.96,
     },
     anthropic: {
@@ -204,7 +210,32 @@ interface InternalMetric {
 }
 
 const providerMetrics = new Map<AiProviderId, InternalMetric>();
+const modelCooldowns = new Map<string, number>();
 const telemetryLog: GatewayTelemetryEntry[] = [];
+
+function modelCooldownKey(provider: string, model: string): string {
+  return `${provider}:${model}`;
+}
+
+function isModelCooling(provider: string, model: string): boolean {
+  const until = modelCooldowns.get(modelCooldownKey(provider, model)) ?? 0;
+  return until > Date.now();
+}
+
+function markModelCooldown(provider: string, model: string, durationMs = 45_000) {
+  modelCooldowns.set(modelCooldownKey(provider, model), Date.now() + durationMs);
+}
+
+function clearModelCooldown(provider: string, model: string) {
+  modelCooldowns.delete(modelCooldownKey(provider, model));
+}
+
+function orderModelsWithCooldowns(provider: string, models: string[]): string[] {
+  const deduped = Array.from(new Set(models.filter(Boolean)));
+  const active = deduped.filter((m) => !isModelCooling(provider, m));
+  const cooling = deduped.filter((m) => isModelCooling(provider, m));
+  return [...active, ...cooling];
+}
 
 let activeRoutingPolicy: {
   strategy: GatewayRoutingStrategy;
@@ -606,6 +637,45 @@ export function getGatewayStatus(): {
   };
 }
 
+export function isGemini4Model(model: string): boolean {
+  return /^gemini-4-/i.test(String(model || '').trim());
+}
+
+export function buildGeminiCallConfig(model: string, req: Pick<GatewayJsonRequest, 'task' | 'temperature' | 'geminiSchema'>): Record<string, any> {
+  const config: Record<string, any> = {
+    responseMimeType: 'application/json',
+  };
+  if (isGemini4Model(model)) {
+    // Gemini 4 defaults to HIGH thinking if omitted (causing 40-70s latency on tiny JSON calls)
+    // and forbids passing temperature / topP / topK.
+    const needsMediumThinking =
+      req.task === 'autonomous_blueprint' ||
+      req.task === 'exam_generation' ||
+      req.task === 'grading_evaluation';
+    config.thinkingConfig = {
+      thinkingLevel: needsMediumThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    };
+  } else if (typeof req.temperature === 'number') {
+    config.temperature = req.temperature;
+  }
+  if (req.geminiSchema) config.responseSchema = req.geminiSchema;
+  return config;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`TimeoutError: ${label} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function callGemini(
   model: string,
   req: GatewayJsonRequest,
@@ -613,25 +683,47 @@ async function callGemini(
 ): Promise<string> {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
   const parts: any[] = [];
   if (img) {
     parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
   }
   parts.push({ text: req.systemPrompt ? `${req.systemPrompt}\n\n${req.prompt}` : req.prompt });
 
-  const config: Record<string, any> = {
-    responseMimeType: 'application/json',
-  };
-  if (typeof req.temperature === 'number') config.temperature = req.temperature;
-  if (req.geminiSchema) config.responseSchema = req.geminiSchema;
+  const config = buildGeminiCallConfig(model, req);
+  const timeoutMs =
+    req.task === 'autonomous_blueprint' ||
+    req.task === 'exam_generation' ||
+    req.task === 'grading_evaluation'
+      ? isGemini4Model(model)
+        ? 42_000
+        : 55_000
+      : isGemini4Model(model)
+        ? 28_000
+        : 35_000;
 
-  const resp = await ai.models.generateContent({
-    model,
-    contents: [{ role: 'user', parts }],
-    config,
-  });
-  return String(resp.text || '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`TimeoutError: Gemini (${model}) timed out after ${timeoutMs}ms`)), timeoutMs);
+  try {
+    const resp = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts }],
+        config: {
+          ...config,
+          abortSignal: controller.signal,
+        },
+      }),
+      timeoutMs + 500,
+      `Gemini (${model})`,
+    );
+    return String(resp.text || '');
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function callOpenAiCompatible(
@@ -851,50 +943,79 @@ export async function completeJsonWithFallback<T = any>(
     const pinnedMatchesProvider =
       effectivePreferredModel &&
       findCatalogModel(effectivePreferredModel)?.provider === provider;
-    const modelsToTry = pinnedMatchesProvider
-      ? Array.from(new Set([effectivePreferredModel!, ...meta.models]))
+    const rawModels = pinnedMatchesProvider
+      ? [effectivePreferredModel!, ...meta.models]
       : meta.models;
+    const modelsToTry = orderModelsWithCooldowns(provider, rawModels);
 
     for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
       const model = modelsToTry[mIdx];
+      const hasNextCandidate = mIdx < modelsToTry.length - 1 || i < chain.length - 1;
       const start = Date.now();
       try {
-        let rawText = '';
-        if (provider === 'gemini') {
-          rawText = await callGemini(model, req, img);
-        } else if (provider === 'openai') {
-          rawText = await callOpenAiCompatible(
-            'https://api.openai.com/v1/chat/completions',
-            String(process.env.OPENAI_API_KEY || '').trim(),
-            model,
-            req,
-            img,
-          );
-        } else if (provider === 'mistral') {
-          rawText = await callOpenAiCompatible(
-            'https://api.mistral.ai/v1/chat/completions',
-            String(process.env.MISTRAL_API_KEY || '').trim(),
-            model,
-            req,
-            null,
-          );
-        } else if (provider === 'openrouter') {
-          rawText = await callOpenAiCompatible(
-            'https://openrouter.ai/api/v1/chat/completions',
-            String(process.env.OPENROUTER_API_KEY || '').trim(),
-            model,
-            req,
-            img,
-            { 'X-Title': 'Papertrail Assessment Studio' },
-          );
-        } else if (provider === 'anthropic') {
-          rawText = await callAnthropic(model, req, img);
-        }
+        const rawText = await runModelRetryLoop({
+          provider,
+          model,
+          maxAttempts: hasNextCandidate ? 1 : 3,
+          invoke: async () => {
+            if (provider === 'gemini') {
+              return await callGemini(model, req, img);
+            }
+            if (provider === 'openai') {
+              return await callOpenAiCompatible(
+                'https://api.openai.com/v1/chat/completions',
+                String(process.env.OPENAI_API_KEY || '').trim(),
+                model,
+                req,
+                img,
+              );
+            }
+            if (provider === 'mistral') {
+              return await callOpenAiCompatible(
+                'https://api.mistral.ai/v1/chat/completions',
+                String(process.env.MISTRAL_API_KEY || '').trim(),
+                model,
+                req,
+                null,
+              );
+            }
+            if (provider === 'openrouter') {
+              return await callOpenAiCompatible(
+                'https://openrouter.ai/api/v1/chat/completions',
+                String(process.env.OPENROUTER_API_KEY || '').trim(),
+                model,
+                req,
+                img,
+                { 'X-Title': 'Papertrail Assessment Studio' },
+              );
+            }
+            return await callAnthropic(model, req, img);
+          },
+          onAttemptFailed: (log) => {
+            if (log.transient && log.delayMs > 0) {
+              pushTelemetry({
+                id: `gw-retry-${Date.now()}-${i}-${mIdx}-${log.attempt}`,
+                correlationId,
+                timestampIso: new Date().toISOString(),
+                task: req.task,
+                inputHash,
+                providerUsed: provider,
+                model,
+                attemptedProviders: [...attempted],
+                fallbackTriggered: false,
+                latencyMs: Date.now() - start,
+                ok: false,
+                errorCategory: `HTTP ${log.statusCode ?? 503} retry ${log.attempt}/3 (${log.delayMs}ms)`,
+              });
+            }
+          },
+        });
 
         const data = extractJsonFromText(rawText) as T;
         const latencyMs = Date.now() - start;
+        clearModelCooldown(provider, model);
         recordMetric(provider, true, latencyMs, true);
-        const fallbackTriggered = i > 0 || mIdx > 0;
+        const fallbackTriggered = i > 0 || (Boolean(pinnedMatchesProvider) && mIdx > 0);
         pushTelemetry({
           id: `gw-${Date.now()}-${i}-${mIdx}`,
           correlationId,
@@ -925,14 +1046,21 @@ export async function completeJsonWithFallback<T = any>(
       } catch (err: any) {
         const latencyMs = Date.now() - start;
         const rawMsg = String(err?.message || 'Provider error');
+        const statusCode = extractHttpStatusCode(err);
         const friendly = formatFriendlyProviderError(meta.label, rawMsg);
-        recordMetric(provider, false, latencyMs, false, friendly);
 
-        // If 404 / deprecated model slug and another model exists for this provider, try it before leaving provider
-        const isModelUnavailable = /404|no longer available|not found|deprecated|no provider serves/i.test(rawMsg);
-        if (isModelUnavailable && mIdx < meta.models.length - 1) {
+        // Auth / billing failure applies to the whole provider — skip remaining models on this provider
+        if (statusCode === 401 || statusCode === 402 || statusCode === 403) {
+          recordMetric(provider, false, latencyMs, false, `[HTTP ${statusCode}] ${friendly}`);
+          friendlyErrors.push(friendly);
+          break;
+        }
+        // Cool down only the failing model so sibling models (e.g. gemini-3.5-flash-lite) stay immediately usable
+        markModelCooldown(provider, model);
+        if (mIdx < modelsToTry.length - 1) {
           continue;
         }
+        recordMetric(provider, false, latencyMs, false, statusCode ? `[HTTP ${statusCode}] ${friendly}` : friendly);
         friendlyErrors.push(friendly);
         break;
       }
@@ -1020,118 +1148,150 @@ export async function completeChatTextWithFallback(params: {
       provider === resolved.provider && resolved.modelId !== 'papertrail-constraints-v3'
         ? resolved.modelId
         : meta.models[0];
-    const modelsToTry = Array.from(new Set([primaryModel, ...meta.models]));
+    const rawModels = [primaryModel, ...meta.models];
+    const modelsToTry = orderModelsWithCooldowns(provider, rawModels);
 
     for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
       const model = modelsToTry[mIdx];
+      const hasNextCandidate = mIdx < modelsToTry.length - 1 || i < chain.length - 1;
       const start = Date.now();
       try {
-        let reply = '';
-        let sources: Array<{ title: string; uri: string }> = [];
+        const { reply, sources } = await runModelRetryLoop({
+          provider,
+          model,
+          maxAttempts: hasNextCandidate ? 1 : 3,
+          invoke: async () => {
+            let outReply = '';
+            let outSources: Array<{ title: string; uri: string }> = [];
 
-        if (provider === 'gemini') {
-          const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-          const ai = new GoogleGenAI({ apiKey });
-          const geminiHistory = params.history.slice(-24).map((item) => ({
-            role: item.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: item.content.slice(0, 6000) }],
-          }));
-          const canSearch = Boolean(params.useSearch) && model !== 'gemini-3.1-flash-lite';
-          const chat = ai.chats.create({
-            model,
-            history: geminiHistory,
-            config: {
-              systemInstruction: params.systemInstruction,
-              ...(canSearch ? { tools: [{ googleSearch: {} }] } : {}),
-              ...(model === 'gemini-4-hydrogen'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : {}),
-            },
-          });
-          const resp: any = await chat.sendMessage({ message: params.message.slice(0, 8000) });
-          reply = String(resp?.text || '').trim();
-          const chunks = resp?.candidates?.[0]?.groundingMetadata?.groundingChunks;
-          if (Array.isArray(chunks)) {
-            const seen = new Set<string>();
-            for (const c of chunks) {
-              const uri = String(c?.web?.uri || '').trim();
-              if (!uri || seen.has(uri)) continue;
-              seen.add(uri);
-              sources.push({ title: String(c?.web?.title || uri), uri });
+            if (provider === 'gemini') {
+              const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+              const ai = new GoogleGenAI({
+                apiKey,
+                httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+              });
+              const geminiHistory = params.history.slice(-24).map((item) => ({
+                role: item.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: item.content.slice(0, 6000) }],
+              }));
+              const canSearch = Boolean(params.useSearch) && model !== 'gemini-3.5-flash-lite';
+              const chatTimeoutMs = isGemini4Model(model) ? 26_000 : 32_000;
+              const controller = new AbortController();
+              const timer = setTimeout(
+                () => controller.abort(new Error(`TimeoutError: Gemini chat (${model}) timed out`)),
+                chatTimeoutMs,
+              );
+              try {
+                const chat = ai.chats.create({
+                  model,
+                  history: geminiHistory,
+                  config: {
+                    systemInstruction: params.systemInstruction,
+                    abortSignal: controller.signal,
+                    ...(canSearch ? { tools: [{ googleSearch: {} }] } : {}),
+                    ...(isGemini4Model(model)
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                      : {}),
+                  },
+                });
+                const resp: any = await withTimeout(
+                  chat.sendMessage({ message: params.message.slice(0, 8000) }),
+                  chatTimeoutMs + 500,
+                  `Gemini chat (${model})`,
+                );
+                outReply = String(resp?.text || '').trim();
+                const chunks = resp?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+                if (Array.isArray(chunks)) {
+                  const seen = new Set<string>();
+                  for (const c of chunks) {
+                    const uri = String(c?.web?.uri || '').trim();
+                    if (!uri || seen.has(uri)) continue;
+                    seen.add(uri);
+                    outSources.push({ title: String(c?.web?.title || uri), uri });
+                  }
+                }
+              } finally {
+                clearTimeout(timer);
+              }
+            } else if (provider === 'anthropic') {
+              const apiKey = String(process.env.ANTHROPIC_API_KEY || '').trim();
+              const msgs = [
+                ...params.history.slice(-16).map((h) => ({
+                  role: h.role === 'assistant' ? 'assistant' : 'user',
+                  content: h.content.slice(0, 6000),
+                })),
+                { role: 'user', content: params.message.slice(0, 8000) },
+              ];
+              const resp = await fetch('https://api.anthropic.com/v1/messages', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-api-key': apiKey,
+                  'anthropic-version': '2023-06-01',
+                },
+                body: JSON.stringify({
+                  model,
+                  max_tokens: 2048,
+                  system: params.systemInstruction,
+                  messages: msgs,
+                }),
+                signal: AbortSignal.timeout(45_000),
+              });
+              if (!resp.ok) {
+                const body = await resp.text().catch(() => '');
+                throw new Error(`HTTP ${resp.status}: ${body.slice(0, 180)}`);
+              }
+              const json: any = await resp.json();
+              outReply = String(json?.content?.find((b: any) => b?.type === 'text')?.text || '').trim();
+            } else {
+              const url =
+                provider === 'openai'
+                  ? 'https://api.openai.com/v1/chat/completions'
+                  : provider === 'mistral'
+                    ? 'https://api.mistral.ai/v1/chat/completions'
+                    : 'https://openrouter.ai/api/v1/chat/completions';
+              const apiKey = String(process.env[meta.envVar] || '').trim();
+              const msgs = [
+                { role: 'system', content: params.systemInstruction },
+                ...params.history.slice(-16).map((h) => ({
+                  role: h.role === 'assistant' ? 'assistant' : 'user',
+                  content: h.content.slice(0, 6000),
+                })),
+                { role: 'user', content: params.message.slice(0, 8000) },
+              ];
+              const resp = await fetch(url, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${apiKey}`,
+                  ...(provider === 'openrouter' ? { 'X-Title': 'Papertrail Assessment Studio' } : {}),
+                },
+                body: JSON.stringify({
+                  model,
+                  messages: msgs,
+                  max_tokens: 2048,
+                }),
+                signal: AbortSignal.timeout(45_000),
+              });
+              if (!resp.ok) {
+                const body = await resp.text().catch(() => '');
+                throw new Error(`HTTP ${resp.status}: ${body.slice(0, 180)}`);
+              }
+              const json: any = await resp.json();
+              outReply = String(json?.choices?.[0]?.message?.content || '').trim();
             }
-          }
-        } else if (provider === 'anthropic') {
-          const apiKey = String(process.env.ANTHROPIC_API_KEY || '').trim();
-          const msgs = [
-            ...params.history.slice(-16).map((h) => ({
-              role: h.role === 'assistant' ? 'assistant' : 'user',
-              content: h.content.slice(0, 6000),
-            })),
-            { role: 'user', content: params.message.slice(0, 8000) },
-          ];
-          const resp = await fetch('https://api.anthropic.com/v1/messages', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': apiKey,
-              'anthropic-version': '2023-06-01',
-            },
-            body: JSON.stringify({
-              model,
-              max_tokens: 2048,
-              system: params.systemInstruction,
-              messages: msgs,
-            }),
-            signal: AbortSignal.timeout(45_000),
-          });
-          if (!resp.ok) {
-            const body = await resp.text().catch(() => '');
-            throw new Error(`HTTP ${resp.status}: ${body.slice(0, 180)}`);
-          }
-          const json: any = await resp.json();
-          reply = String(json?.content?.find((b: any) => b?.type === 'text')?.text || '').trim();
-        } else {
-          const url =
-            provider === 'openai'
-              ? 'https://api.openai.com/v1/chat/completions'
-              : provider === 'mistral'
-                ? 'https://api.mistral.ai/v1/chat/completions'
-                : 'https://openrouter.ai/api/v1/chat/completions';
-          const apiKey = String(process.env[meta.envVar] || '').trim();
-          const msgs = [
-            { role: 'system', content: params.systemInstruction },
-            ...params.history.slice(-16).map((h) => ({
-              role: h.role === 'assistant' ? 'assistant' : 'user',
-              content: h.content.slice(0, 6000),
-            })),
-            { role: 'user', content: params.message.slice(0, 8000) },
-          ];
-          const resp = await fetch(url, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-              ...(provider === 'openrouter' ? { 'X-Title': 'Papertrail Assessment Studio' } : {}),
-            },
-            body: JSON.stringify({
-              model,
-              messages: msgs,
-              max_tokens: 2048,
-            }),
-            signal: AbortSignal.timeout(45_000),
-          });
-          if (!resp.ok) {
-            const body = await resp.text().catch(() => '');
-            throw new Error(`HTTP ${resp.status}: ${body.slice(0, 180)}`);
-          }
-          const json: any = await resp.json();
-          reply = String(json?.choices?.[0]?.message?.content || '').trim();
-        }
 
-        if (!reply) throw new Error('Empty model response');
+            if (!outReply) throw new Error('Empty model response');
+            return { reply: outReply, sources: outSources };
+          },
+        });
+
+        clearModelCooldown(provider, model);
         recordMetric(provider, true, Date.now() - start, true);
         const catalogMeta = findCatalogModel(model);
-        const fallbackTriggered = i > 0 || mIdx > 0 || resolved.usedFallback;
+        const switchedProvider = i > 0 || (resolved.provider !== 'local' && resolved.provider !== provider);
+        const switchedExplicitModel = Boolean(params.preferredModel && params.preferredModel !== 'auto' && params.preferredModel !== model);
+        const fallbackTriggered = switchedProvider || switchedExplicitModel || resolved.usedFallback;
         return {
           reply,
           provider,
@@ -1139,15 +1299,22 @@ export async function completeChatTextWithFallback(params: {
           displayName: catalogMeta?.displayName || `${meta.label} (${model})`,
           fallbackTriggered,
           fallbackNotice: fallbackTriggered
-            ? `Used ${catalogMeta?.displayName || model} because your preferred option was unavailable.`
+            ? `Answered via ${catalogMeta?.displayName || model}.`
             : undefined,
           sources,
         };
       } catch (err: any) {
         const rawMsg = String(err?.message || 'Chat request failed');
+        const statusCode = extractHttpStatusCode(err);
         const friendly = formatFriendlyProviderError(meta.label, rawMsg);
-        recordMetric(provider, false, Date.now() - start, false, friendly);
+        if (statusCode === 401 || statusCode === 402 || statusCode === 403) {
+          recordMetric(provider, false, Date.now() - start, false, `[HTTP ${statusCode}] ${friendly}`);
+          friendlyErrors.push(friendly);
+          break;
+        }
+        markModelCooldown(provider, model);
         if (mIdx < modelsToTry.length - 1) continue;
+        recordMetric(provider, false, Date.now() - start, false, statusCode ? `[HTTP ${statusCode}] ${friendly}` : friendly);
         friendlyErrors.push(friendly);
         break;
       }

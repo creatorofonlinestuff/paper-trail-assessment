@@ -25,6 +25,7 @@ import {
   saveTaskRoutingPolicies,
   testAiProviderConnection,
 } from '../lib/geminiClient';
+import { AnimatedCheckBadge } from './AnimatedCheckBadge';
 import { Button, Notice } from './UI';
 
 const STORAGE_KEY = 'papertrail:teaching-ai-policies:v1';
@@ -43,7 +44,7 @@ const QUICK_PROVIDER_TOGGLES: Array<{
   defaultModel: string;
 }> = [
   { id: 'auto', label: 'Auto', defaultModel: 'auto' },
-  { id: 'gemini', label: 'Gemini', defaultModel: 'gemini-4-hydrogen' },
+  { id: 'gemini', label: 'Gemini', defaultModel: 'gemini-3.5-flash-lite' },
   { id: 'anthropic', label: 'Claude', defaultModel: 'claude-sonnet-4-5' },
   { id: 'openai', label: 'GPT', defaultModel: 'gpt-4.1' },
 ];
@@ -116,6 +117,38 @@ export function TeachingAiConfigPanel() {
     provider?: string;
     model?: string;
   } | null>(null);
+
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagData, setDiagData] = useState<{
+    telemetry: Array<{
+      id: string;
+      timestampIso: string;
+      task: string;
+      providerUsed: string;
+      model: string;
+      latencyMs: number;
+      ok: boolean;
+      errorCategory?: string;
+    }>;
+  } | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+
+  const loadDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const resp = await fetch('/api/ai/gateway/status');
+      if (resp.ok) {
+        const json = await resp.json();
+        const rows = Array.isArray(json?.recentTelemetry)
+          ? json.recentTelemetry
+          : Array.isArray(json?.telemetry)
+            ? json.telemetry
+            : [];
+        setDiagData({ telemetry: rows.slice(0, 12) });
+      }
+    } catch {}
+    setDiagBusy(false);
+  };
 
   const runLiveAiTest = async () => {
     setTestingAi(true);
@@ -517,7 +550,7 @@ export function TeachingAiConfigPanel() {
           <div className="tai-hero-actions">
             {savedBanner && (
               <span className="tai-saved-chip pt-animate-in" role="status">
-                <Check size={13} /> {savedBanner}
+                <AnimatedCheckBadge variant="completion" size={13} label={savedBanner} />
               </span>
             )}
             <Button
@@ -541,7 +574,11 @@ export function TeachingAiConfigPanel() {
             className={`tai-test-result pt-animate-in mode-${testResult.mode}`}
             role="status"
           >
-            <span className="tai-test-dot" aria-hidden="true" />
+            {testResult.mode === 'cloud' ? (
+              <AnimatedCheckBadge variant="verified" size={16} />
+            ) : (
+              <span className="tai-test-dot" aria-hidden="true" />
+            )}
             <div>
               <strong>
                 {testResult.mode === 'cloud'
@@ -615,6 +652,56 @@ export function TeachingAiConfigPanel() {
       {/* Balanced 2x2 grid for Paper Generation, Feedback, Chat & Diagram Analysis */}
       <div className="tai-task-grid">
         {TASK_ORDER.map((taskId, i) => renderTaskCard(taskId, false, i + 2))}
+      </div>
+
+      {/* Collapsible Teacher/Admin Diagnostics (status codes like 503/429 & retry traces stay strictly here) */}
+      <div className="section-card tai-diag-card">
+        <div className="tai-diag-head">
+          <div>
+            <strong>Teacher &amp; Admin AI Diagnostics</strong>
+            <small>
+              Technical HTTP status codes (such as 503/429 retries) and fallback logs are kept here
+              for staff and never shown to students.
+            </small>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              const next = !diagOpen;
+              setDiagOpen(next);
+              if (next) void loadDiagnostics();
+            }}
+            data-testid="toggle-ai-diagnostics-btn"
+          >
+            {diagOpen ? 'Hide diagnostics' : 'Show diagnostics'}
+          </Button>
+        </div>
+        {diagOpen && (
+          <div className="tai-diag-body pt-animate-in">
+            {diagBusy ? (
+              <p className="tai-helper">Loading recent gateway events…</p>
+            ) : !diagData?.telemetry?.length ? (
+              <p className="tai-helper">
+                No gateway retry events recorded in this server session yet.
+              </p>
+            ) : (
+              <ul className="tai-diag-list">
+                {diagData.telemetry.map((ev) => (
+                  <li key={ev.id} className={ev.ok ? 'is-ok' : 'is-err'}>
+                    <strong>
+                      {ev.providerUsed} · {ev.model}
+                    </strong>
+                    <span>{ev.task}</span>
+                    <span>
+                      {ev.ok ? `OK (${ev.latencyMs}ms)` : ev.errorCategory || 'Transient error'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

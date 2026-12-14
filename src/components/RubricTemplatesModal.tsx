@@ -51,6 +51,7 @@ interface RubricTemplatesModalProps {
   onApplyToAnswerKey: (template: RubricTemplate, syncMarks: boolean) => void;
   onInsertRubricBlock: (template: RubricTemplate) => void;
   onInsertIntoPrompt: (template: RubricTemplate) => void;
+  onImportCriteriaToPaper?: (template: RubricTemplate) => void;
   onExportSuccess?: (message: string) => void;
 }
 
@@ -133,6 +134,7 @@ export function RubricTemplatesModal({
   onApplyToAnswerKey,
   onInsertRubricBlock,
   onInsertIntoPrompt,
+  onImportCriteriaToPaper,
   onExportSuccess,
 }: RubricTemplatesModalProps) {
   const teacherAvatar = useTeacherAvatar();
@@ -1164,6 +1166,18 @@ export function RubricTemplatesModal({
                     >
                       <FilePlus2 size={14} /> Add Rubric Block
                     </Button>
+                    {onImportCriteriaToPaper && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => {
+                          onImportCriteriaToPaper(selectedTemplate);
+                          onClose();
+                        }}
+                      >
+                        <Plus size={14} /> Import Criteria to Paper
+                      </Button>
+                    )}
                     {hasActiveQuestion && (
                       <>
                         <Button

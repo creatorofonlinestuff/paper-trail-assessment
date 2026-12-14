@@ -6,7 +6,9 @@ import {
   ScanSearch,
   ShieldCheck,
 } from 'lucide-react';
+import { getOptionalAuthHeader } from '../lib/geminiClient';
 import { Button } from './UI';
+import { AnimatedCheckBadge } from './AnimatedCheckBadge';
 
 export interface StructuredDiagramAnalysis {
   caption: string;
@@ -73,9 +75,10 @@ export function AutoAnalyzeDiagramCard({
     setAppliedMsg('');
     setVerifiedByHuman(false);
     try {
+      const authHeader = await getOptionalAuthHeader();
       const resp = await fetch('/api/ai/analyze-diagram', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeader },
         body: JSON.stringify({
           imageDataUrl,
           subject,
@@ -354,7 +357,11 @@ export function AutoAnalyzeDiagramCard({
               checked={verifiedByHuman}
               onChange={(e) => setVerifiedByHuman(e.target.checked)}
             />
-            <ShieldCheck size={14} />
+            {verifiedByHuman ? (
+              <AnimatedCheckBadge variant="verified" size={15} />
+            ) : (
+              <ShieldCheck size={14} />
+            )}
             <span>I reviewed and verified extracted labels/values for accuracy (required for answer keys).</span>
           </label>
 

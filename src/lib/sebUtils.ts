@@ -107,6 +107,78 @@ export function isRunningInSeb(opts?: { userAgent?: string; search?: string; has
   return false;
 }
 
+const SEB_VERIFIED_RUNTIME_KEY = 'papertrail:seb-verified-runtime';
+
+/**
+ * Stricter SEB runtime detector for API security headers (`X-SEB-Client`):
+ * only returns true when inside actual Safe Exam Browser (native UA or JS bridge)
+ * or a signed server-issued `seb_ticket=pt_...` / `seb_token=pt_...` handoff,
+ * preventing plain standard-browser visits to `/?seb=1` from spoofing SEB headers.
+ */
+export function isVerifiedSebRuntime(opts?: { userAgent?: string; search?: string; hasBridge?: boolean }): boolean {
+  const isPureTestCall =
+    opts?.userAgent !== undefined || opts?.search !== undefined || opts?.hasBridge !== undefined;
+  const ua =
+    opts?.userAgent !== undefined
+      ? opts.userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  const search =
+    opts?.search !== undefined
+      ? opts.search
+      : typeof window !== 'undefined'
+        ? window.location.search || ''
+        : '';
+  const hasBridge =
+    opts?.hasBridge !== undefined
+      ? opts.hasBridge
+      : typeof window !== 'undefined' && Boolean((window as any).SafeExamBrowser);
+
+  const rememberVerified = () => {
+    if (isPureTestCall) return;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(SEB_VERIFIED_RUNTIME_KEY, '1');
+      }
+    } catch {
+      // Ignore restricted storage
+    }
+  };
+
+  if (hasBridge || /\bSEB\b|SafeExamBrowser/i.test(ua)) {
+    rememberVerified();
+    return true;
+  }
+  try {
+    const params = new URLSearchParams(search);
+    const flag = params.get('seb');
+    if (flag === '0' || flag === 'false') {
+      if (!isPureTestCall && typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(SEB_VERIFIED_RUNTIME_KEY);
+      }
+      return false;
+    }
+    const ticket = (params.get('seb_ticket') || params.get('seb_token') || '').trim();
+    if (ticket.startsWith('pt_')) {
+      rememberVerified();
+      return true;
+    }
+  } catch {
+    // Ignore malformed query string
+  }
+  if (!isPureTestCall) {
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SEB_VERIFIED_RUNTIME_KEY) === '1') {
+        return true;
+      }
+    } catch {
+      // Ignore restricted storage
+    }
+  }
+  return false;
+}
+
 export function buildSebQuitHref(origin: string): string {
   const cleanOrigin = String(origin || '').replace(/\/+$/, '');
   return cleanOrigin ? `${cleanOrigin}/api/seb/quit` : '/api/seb/quit';

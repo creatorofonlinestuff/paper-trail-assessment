@@ -93,21 +93,21 @@ export const PROVIDER_GROUP_LABELS: Record<Exclude<CatalogProviderId, 'local'>, 
 };
 
 export const RETIRED_MODEL_PATTERN =
-  /gemini-2\.5-flash|gemini-2\.0-flash|gemini-2\.0-pro|gemini-1\.5|gemini-pro$|gemini-3\.5-flash-lite/i;
+  /gemini-2\.5-flash|gemini-2\.0-flash|gemini-2\.0-pro|gemini-1\.5|gemini-pro$/i;
 
 export const MODEL_CATALOG: CatalogModelEntry[] = [
   // Google Gemini
   {
-    id: 'gemini-4-hydrogen',
+    id: 'gemini-3.5-flash-lite',
     provider: 'gemini',
     providerLabel: 'Google Gemini',
-    displayName: 'Gemini 4 Flash',
-    tier: 'balanced',
-    summary: 'Fast, accurate flagship for structured papers, diagrams, and live Search.',
-    bestFor: 'Balanced everyday use',
-    speed: 'fast',
+    displayName: 'Gemini 3.5 Flash Lite',
+    tier: 'fast',
+    summary: 'Quickest, reliable responses for papers, grading, diagrams, and concise explanations.',
+    bestFor: 'Fast & reliable everyday use',
+    speed: 'instant',
     supportsVision: true,
-    supportsSearch: true,
+    supportsSearch: false,
     supportsStructured: true,
     isDefaultForProvider: true,
     allowedForStudentChat: true,
@@ -115,20 +115,20 @@ export const MODEL_CATALOG: CatalogModelEntry[] = [
     supportedTasks: ['paper_creation', 'grading', 'feedback', 'chat', 'diagram_analysis'],
   },
   {
-    id: 'gemini-3.1-flash-lite',
+    id: 'gemini-4-hydrogen',
     provider: 'gemini',
     providerLabel: 'Google Gemini',
-    displayName: 'Gemini 3.1 Flash Lite',
-    tier: 'fast',
-    summary: 'Quickest responses for concise explanations and rapid revisions.',
-    bestFor: 'Quick help & fast drafts',
-    speed: 'instant',
+    displayName: 'Gemini 4 Flash',
+    tier: 'balanced',
+    summary: 'Flagship multimodal model for structured papers, diagrams, and live Search.',
+    bestFor: 'Balanced synthesis & web search',
+    speed: 'fast',
     supportsVision: true,
-    supportsSearch: false,
+    supportsSearch: true,
     supportsStructured: true,
     allowedForStudentChat: true,
-    allowedForGrading: false,
-    supportedTasks: ['chat', 'feedback', 'paper_creation'],
+    allowedForGrading: true,
+    supportedTasks: ['paper_creation', 'grading', 'feedback', 'chat', 'diagram_analysis'],
   },
   {
     id: 'gemini-4-neon',
@@ -597,11 +597,11 @@ export function resolveModelForTask(params: {
     preset === 'fast' || (params.policy.mode === 'approach' && params.policy.approach === 'fastest')
       ? ['fast', 'balanced', 'advanced', 'deep']
       : preset === 'deep' || (params.policy.mode === 'approach' && params.policy.approach === 'deep_reasoning')
-        ? ['deep', 'advanced', 'balanced', 'fast']
+        ? ['deep', 'advanced', 'fast', 'balanced']
         : preset === 'high_quality' ||
             (params.policy.mode === 'approach' && params.policy.approach === 'highest_quality')
-          ? ['advanced', 'balanced', 'deep', 'fast']
-          : ['balanced', 'advanced', 'fast', 'deep'];
+          ? ['advanced', 'fast', 'balanced', 'deep']
+          : ['fast', 'balanced', 'advanced', 'deep'];
 
   const candidates = MODEL_CATALOG.filter((m) => isEligible(m) && !m.requiresPaidKey);
   const allCandidates = candidates.length > 0 ? candidates : MODEL_CATALOG.filter(isEligible);

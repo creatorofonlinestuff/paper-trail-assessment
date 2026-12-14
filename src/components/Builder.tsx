@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowUp,
   BookMarked,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock3,
@@ -20,6 +21,7 @@ import {
   Hourglass,
   ImagePlus,
   KeyRound,
+  Layers,
   LineChart,
   Link2,
   Lock,
@@ -133,14 +135,58 @@ import {
   saveDiagramPreferences,
 } from '../lib/diagramBlocks';
 import {
+  buildQuestionTagMap,
+  hydrateQuestionTagMeta,
+} from '../lib/learningLoopEngine';
+import {
   RubricTemplate,
+  RUBRIC_TEMPLATES,
+  TaskAiLevel,
   formatRubricAsMarkdownTable,
   formatRubricForAnswerKey,
+  getRecommendedAiLevelForTemplate,
+  getRubricFrameworks,
+  isBuilderQuestionComplete,
+  loadAssessmentGuardrailMeta,
+  loadCustomRubricTemplates,
+  loadRubricTagOverrides,
+  mergeRubricTemplatesWithCustom,
+  saveAssessmentGuardrailMeta,
+  templateToCriteriaTargets,
 } from '../lib/rubricTemplates';
+
+const SEB_PUBLIC_ORIGIN_KEY = 'papertrail:seb-public-origin:v1';
+
+function getSavedSebPublicOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = String(window.localStorage.getItem(SEB_PUBLIC_ORIGIN_KEY) || '').trim();
+    if (!raw) return '';
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+      return u.origin;
+    }
+  } catch {}
+  return '';
+}
 import { MathText, MathToolbar } from './MathText';
 import { RichContentEditor } from './RichContentEditor';
 import { RubricTemplatesModal } from './RubricTemplatesModal';
+import { TeaRubricPresetSelector } from './TeaRubricPresetSelector';
+import { TeksAlignmentChecker, type TeksAlignmentBlueprintState } from './TeksAlignmentChecker';
 import { type CopyPaperDraftPayload } from './CopyPaperModal';
+import { QuickTimerPicker, type UndoTimingSnapshot } from './QuickTimerPicker';
+import {
+  appendTimingChangeLog,
+  computeClassPaceSummary,
+  loadStudentAccommodations,
+  loadTimingChangeLog,
+  saveStudentAccommodation,
+  type ActiveAttemptTimingSample,
+  type TimingChangeRecord,
+  type TimingTargetScope,
+  type TimingUpdateMode,
+} from '../lib/examTimingEngine';
 import {
   Button,
   ConfirmDialog,
@@ -213,6 +259,7 @@ export function Builder({
     seb_browser_exam_key: '',
     seb_config_key_hash: '',
     seb_require_hash: false,
+    seb_allow_browser: false,
     seb_quit_password: '',
     exam_stakes: 'FA',
     weight_percent: 100,
@@ -231,7 +278,22 @@ export function Builder({
     allow_peer_viewing: false,
     allow_peer_grading: false,
     peer_anonymize: true,
+    ai_support_level: 'hints_only' as TaskAiLevel,
+    tea_rubric_preset_id: 'tea-staar-rla-scr',
+    blueprint: null as Record<string, any> | null,
   });
+  const [quickInsertSyncMarks, setQuickInsertSyncMarks] = useState(true);
+  const [justQuickInsertedTarget, setJustQuickInsertedTarget] = useState<string | null>(null);
+  const quickInsertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [undoTiming, setUndoTiming] = useState<UndoTimingSnapshot | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
+  const [accommodationsByStudent, setAccommodationsByStudent] = useState<Record<string, number>>(() =>
+    loadStudentAccommodations(),
+  );
+  const [timingLog, setTimingLog] = useState<TimingChangeRecord[]>([]);
+  const [pacePromptDismissedSig, setPacePromptDismissedSig] = useState<string>('');
+  const [aiLevelManuallyPinned, setAiLevelManuallyPinned] = useState(false);
   const [questions, setQuestions] = useState<any[]>([
     {
       client_id: 'q-init-1',
@@ -391,6 +453,7 @@ export function Builder({
             allowStandardBrowser: Boolean(form.seb_allow_browser),
             lockdownUrl: form.lockdown_url || '',
             origin: typeof window !== 'undefined' ? window.location.origin : '',
+            publicOrigin: getSavedSebPublicOrigin() || undefined,
           }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -545,12 +608,14 @@ export function Builder({
       .getAssessmentForEdit(editId)
       .then(({ paper, questions: loadedQs }) => {
         if (!alive) return;
+        const savedGuardrail = loadAssessmentGuardrailMeta([paper.id, paper.code]);
         setForm({
           delivery_mode: 'browser',
           lockdown_url: '',
           seb_browser_exam_key: '',
           seb_config_key_hash: '',
           seb_require_hash: false,
+          seb_allow_browser: Boolean(paper.seb_allow_browser ?? paper.seb_allow_standard_browser),
           seb_quit_password: '',
           exam_stakes: 'FA',
           global_context: '',
@@ -560,18 +625,34 @@ export function Builder({
           max_focus_warnings: 3,
           block_clipboard: true,
           ...paper,
+          is_untimed: Number(paper.duration_minutes) === 0,
           weight_percent: paper.weight_percent ?? 100,
           scheduled_start_at: paper.scheduled_start_at || '',
           reference_files: Array.isArray(paper.reference_files) ? paper.reference_files : [],
+          ai_support_level:
+            (paper.ai_support_level as TaskAiLevel) || savedGuardrail?.aiSupportLevel || 'hints_only',
+          tea_rubric_preset_id:
+            paper.tea_rubric_preset_id || savedGuardrail?.rubricTemplateId || 'tea-staar-rla-scr',
+          blueprint: paper.blueprint && typeof paper.blueprint === 'object' ? paper.blueprint : null,
         });
+        setTimingLog(loadTimingChangeLog(paper.id));
+        const tagMap =
+          paper.blueprint && typeof paper.blueprint === 'object'
+            ? (paper.blueprint as Record<string, any>).question_meta_tags
+            : undefined;
         setQuestions(
-          (loadedQs || []).map((q: any) => ({
-            image_data_url: '',
-            video_data_url: '',
-            geogebra_config: '',
-            ...q,
-            reference_files: Array.isArray(q.reference_files) ? q.reference_files : [],
-          })),
+          (loadedQs || []).map((q: any, qIdx: number) => {
+            const hydratedTags = hydrateQuestionTagMeta(q, qIdx, tagMap);
+            return {
+              image_data_url: '',
+              video_data_url: '',
+              geogebra_config: '',
+              ...q,
+              standard_code: hydratedTags.standard_code,
+              estimated_minutes: hydratedTags.estimated_minutes,
+              reference_files: Array.isArray(q.reference_files) ? q.reference_files : [],
+            };
+          }),
         );
         setOpenQuestion(0);
         setAccessCode(paper.code || '');
@@ -1138,7 +1219,9 @@ export function Builder({
         ? await workspace.createSebLaunchUrl(accessCode)
         : `/api/seb/config/${encodeURIComponent(accessCode)}`;
       const sep = basePath.includes('?') ? '&' : '?';
-      const launchPath = `${basePath}${sep}origin=${encodeURIComponent(window.location.origin)}`;
+      const savedPublicOrigin = getSavedSebPublicOrigin();
+      const publicParam = savedPublicOrigin ? `&publicOrigin=${encodeURIComponent(savedPublicOrigin)}` : '';
+      const launchPath = `${basePath}${sep}origin=${encodeURIComponent(window.location.origin)}${publicParam}`;
       const a = document.createElement('a');
       a.href = launchPath;
       a.download = `Papertrail_${(accessCode || form.title || 'Assessment').replace(/[^A-Za-z0-9_-]+/g, '_')}.seb`;
@@ -1694,11 +1777,26 @@ export function Builder({
     setNotice('');
     setLastSaveError(null);
     try {
+      const nextTagMap = buildQuestionTagMap(questions);
+      const mergedBlueprint =
+        Object.keys(nextTagMap).length > 0 || effectiveForm.blueprint
+          ? {
+              ...(effectiveForm.blueprint && typeof effectiveForm.blueprint === 'object' ? effectiveForm.blueprint : {}),
+              ...(Object.keys(nextTagMap).length > 0 ? { question_meta_tags: nextTagMap } : {}),
+            }
+          : null;
+      const formWithMeta = {
+        ...effectiveForm,
+        blueprint: mergedBlueprint,
+        ...(!editId && effectiveForm.delivery_mode === 'seb' && effectiveSebCode
+          ? { seb_draft_code: effectiveSebCode }
+          : {}),
+      };
       const saved = await workspace.saveAssessment({
         id: editId,
         practiceOnly,
         lockQuestions,
-        form: effectiveForm,
+        form: formWithMeta,
         questions,
       });
       if (overrideForm) {
@@ -1712,6 +1810,14 @@ export function Builder({
       if (saved.paper?.code) {
         setAccessCode(saved.paper.code);
       }
+      const presetTpl = RUBRIC_TEMPLATES.find((t) => t.id === effectiveForm.tea_rubric_preset_id);
+      saveAssessmentGuardrailMeta([saved.paper?.id || editId, nextCode], {
+        aiSupportLevel: (effectiveForm.ai_support_level as TaskAiLevel) || 'hints_only',
+        rubricTemplateId: effectiveForm.tea_rubric_preset_id || undefined,
+        rubricTitle: presetTpl?.title,
+        rubricStandardCode: presetTpl?.standardCode,
+        updatedAt: new Date().toISOString(),
+      });
       setLastSaveError(null);
       await onSaved({
         message: publishedAction ? 'Paper published for students.' : 'Assessment saved.',
@@ -1786,6 +1892,75 @@ export function Builder({
   }, [initialDraft, assessment?.id]);
 
   const rigorReport = useMemo(() => computePaperRigorReport(questions), [questions]);
+
+  const allRubricTemplates = useMemo(
+    () =>
+      mergeRubricTemplatesWithCustom(
+        RUBRIC_TEMPLATES,
+        loadCustomRubricTemplates(),
+        loadRubricTagOverrides(),
+      ),
+    [rubricLibraryOpen],
+  );
+
+  const selectedQuickRubric = useMemo(
+    () => allRubricTemplates.find((t) => t.id === form.tea_rubric_preset_id) || allRubricTemplates[0],
+    [allRubricTemplates, form.tea_rubric_preset_id],
+  );
+
+  const rubricFrameworks = useMemo(() => getRubricFrameworks(), []);
+  const customQuickRubrics = useMemo(() => allRubricTemplates.filter((t) => t.isCustom), [allRubricTemplates]);
+
+  const flashQuickInserted = (targetKey: string) => {
+    setJustQuickInsertedTarget(targetKey);
+    if (quickInsertTimerRef.current) clearTimeout(quickInsertTimerRef.current);
+    quickInsertTimerRef.current = setTimeout(() => {
+      setJustQuickInsertedTarget((cur) => (cur === targetKey ? null : cur));
+    }, 2400);
+  };
+
+  const quickInsertRubricIntoCriteriaPanel = (tpl: RubricTemplate) => {
+    const recAi = getRecommendedAiLevelForTemplate(tpl);
+    setCriteriaTargets(templateToCriteriaTargets(tpl));
+    setUseCriteriaInAi(true);
+    setForm((prev) => ({
+      ...prev,
+      tea_rubric_preset_id: tpl.id,
+      ai_support_level: aiLevelManuallyPinned ? prev.ai_support_level : recAi,
+    }));
+    flashQuickInserted('studio-criteria');
+    showToast(
+      `Quick-inserted "${tpl.title}" (${tpl.totalPoints} pts across ${tpl.traits.length} ${tpl.traits.length === 1 ? 'trait' : 'traits'}) into Criteria Panel.`,
+      'success',
+    );
+  };
+
+  const quickInsertRubricIntoQuestionCriteria = (qIndex: number, tpl: RubricTemplate) => {
+    const targetQ = questions[qIndex];
+    if (!targetQ || lockQuestions) return;
+    const recAi = getRecommendedAiLevelForTemplate(tpl);
+    const formatted = formatRubricForAnswerKey(tpl);
+    const existing = String(targetQ.answer_key || '').trim();
+    const patch: Record<string, any> = {
+      answer_key: existing ? `${existing}\n\n${formatted}` : formatted,
+    };
+    if (quickInsertSyncMarks && targetQ.question_type !== 'content' && targetQ.question_type !== 'section') {
+      patch.marks = tpl.totalPoints;
+    }
+    updateQuestion(qIndex, patch);
+    setCriteriaTargets(templateToCriteriaTargets(tpl));
+    setUseCriteriaInAi(true);
+    setForm((prev) => ({
+      ...prev,
+      tea_rubric_preset_id: tpl.id,
+      ai_support_level: aiLevelManuallyPinned ? prev.ai_support_level : recAi,
+    }));
+    flashQuickInserted(`q-${qIndex}`);
+    showToast(
+      `Quick-inserted "${tpl.title}" into Q${targetQ.label || qIndex + 1} criteria & answer key${quickInsertSyncMarks ? ` (${tpl.totalPoints} marks)` : ''}.`,
+      'success',
+    );
+  };
 
   const analyzeDiagramAt = async (index: number, dataUrlOverride?: string) => {
     const q = questions[index];
@@ -2197,9 +2372,161 @@ export function Builder({
     try {
       await workspace.addExtraTime(attemptId, mins);
       showToast(`Added +${mins} minutes.`, 'success');
+      if (editId) {
+        setTimingLog(
+          appendTimingChangeLog(editId, {
+            id: `tc-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            actorName: teacherName || 'Teacher',
+            mode: 'add',
+            previousMinutes: Number(form.duration_minutes || 0),
+            newMinutes: mins,
+            scope: 'selected',
+            affectedCount: 1,
+            summary: `Added +${mins}m to individual student attempt`,
+          }),
+        );
+      }
       await loadLiveMonitoring(true);
     } catch (err) {
       showToast(messageOf(err), 'error');
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const activeTimingSamples: ActiveAttemptTimingSample[] = useMemo(
+    () =>
+      attemptSummaries.map((att) => ({
+        id: att.id,
+        student_id: att.student_id,
+        studentName: att.student?.display_name || 'Student',
+        status: att.status,
+        started_at: att.started_at,
+        ends_at: att.ends_at,
+        is_paused: att.is_paused,
+        paused_remaining_seconds: att.paused_remaining_seconds,
+        extra_time_minutes: att.extra_time_minutes,
+        accommodationMultiplier: accommodationsByStudent[att.student_id] || 1,
+      })),
+    [attemptSummaries, accommodationsByStudent],
+  );
+
+  const classPaceSummary = useMemo(() => {
+    const gradableCount = questions.filter(isGradableQuestion).length;
+    const responseRows = matrixData?.responses || [];
+    const students = attemptSummaries.map((att) => {
+      const attResps = responseRows.filter((r: any) => r.attempt_id === att.id);
+      const answeredCount = attResps.filter((r: any) => {
+        const a = r.answer;
+        if (a && typeof a === 'object' && !Array.isArray(a)) {
+          return Boolean(String(a.finalAssessment || '').trim());
+        }
+        return Array.isArray(a) ? a.length > 0 : a != null && String(a).trim() !== '';
+      }).length;
+      return {
+        attemptId: att.id,
+        studentId: att.student_id,
+        studentName: att.student?.display_name || 'Student',
+        status: att.status,
+        answeredCount,
+        startedAt: att.started_at,
+        endsAt: att.ends_at,
+        isPaused: att.is_paused,
+        extraTimeMinutes: att.extra_time_minutes,
+        accommodationMultiplier: accommodationsByStudent[att.student_id] || 1,
+      };
+    });
+    return computeClassPaceSummary({
+      students,
+      totalQuestions: gradableCount,
+      durationMinutes: form.is_untimed ? 0 : Number(form.duration_minutes ?? 60),
+    });
+  }, [attemptSummaries, matrixData?.responses, questions, form.is_untimed, form.duration_minutes, accommodationsByStudent]);
+
+  const applyQuickTiming = async (params: {
+    mode: TimingUpdateMode;
+    minutes: number;
+    scope: TimingTargetScope;
+  }) => {
+    const prevMin = form.is_untimed ? 0 : Number(form.duration_minutes ?? 60);
+    const cleanMin = Math.max(0, Math.min(300, Math.round(Number(params.minutes) || 0)));
+
+    if (params.mode === 'set_total' && params.scope === 'all') {
+      setForm((prev) => ({
+        ...prev,
+        duration_minutes: cleanMin,
+        is_untimed: cleanMin === 0,
+        auto_submit: cleanMin === 0 ? false : prev.auto_submit,
+      }));
+    }
+
+    if (editId && workspace.updateAssessmentTiming) {
+      try {
+        const res = await workspace.updateAssessmentTiming(editId, {
+          mode: params.mode,
+          minutes: cleanMin,
+          scope: params.scope,
+          attemptIds: selectedAttemptIds,
+          multipliers: accommodationsByStudent,
+        });
+        const label =
+          params.mode === 'add'
+            ? `Added +${cleanMin} min (${res.affected_count || 0} active)`
+            : cleanMin === 0
+              ? 'Time limit set to No limit'
+              : `Time limit set to ${cleanMin} min`;
+        setTimingLog(
+          appendTimingChangeLog(editId, {
+            id: `tc-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            actorName: teacherName || 'Teacher',
+            mode: params.mode,
+            previousMinutes: prevMin,
+            newMinutes: cleanMin,
+            scope: params.scope,
+            affectedCount: Number(res.affected_count || 0),
+            summary: label,
+          }),
+        );
+        if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+        setUndoTiming({
+          previousMinutes: prevMin,
+          newMinutes: cleanMin,
+          mode: params.mode,
+          label,
+        });
+        undoTimerRef.current = setTimeout(() => setUndoTiming(null), 10000);
+        await loadLiveMonitoring(true);
+      } catch (err) {
+        showToast(messageOf(err), 'error');
+      }
+      return;
+    }
+
+    // Unsaved draft paper: stage clean form state + 10s Undo
+    const label = cleanMin === 0 ? 'Time limit set to No limit' : `Time limit set to ${cleanMin} min`;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoTiming({
+      previousMinutes: prevMin,
+      newMinutes: cleanMin,
+      mode: params.mode,
+      label,
+    });
+    undoTimerRef.current = setTimeout(() => setUndoTiming(null), 10000);
+  };
+
+  const handleUndoTiming = async () => {
+    if (!undoTiming) return;
+    const snap = undoTiming;
+    setUndoTiming(null);
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    if (snap.mode === 'set_total') {
+      await applyQuickTiming({ mode: 'set_total', minutes: snap.previousMinutes, scope: 'all' });
     }
   };
 
@@ -2422,6 +2749,22 @@ export function Builder({
         </nav>
 
         <div className="studio-topbar-actions">
+          <QuickTimerPicker
+            assessmentId={editId || undefined}
+            assessmentTitle={form.title}
+            durationMinutes={Number(form.duration_minutes ?? 60)}
+            isUntimed={Boolean(form.is_untimed || Number(form.duration_minutes) === 0)}
+            disabled={lockQuestions && !editId}
+            busy={busy}
+            questions={questions}
+            activeAttempts={activeTimingSamples}
+            selectedAttemptIds={selectedAttemptIds}
+            accommodationsByStudent={accommodationsByStudent}
+            undoSnapshot={undoTiming}
+            onApplyTiming={applyQuickTiming}
+            onUndoTiming={handleUndoTiming}
+            onDismissUndo={() => setUndoTiming(null)}
+          />
           <div
             className="rigor-radar-pill"
             title={`Estimated completion ${rigorRadar.estimatedMinutes} mins · ${rigorRadar.higherOrderPercent}% Higher-Order vs ${rigorRadar.recallPercent}% Recall · ${rigorRadar.wordCount} words`}
@@ -2717,6 +3060,7 @@ export function Builder({
                     const active = openQuestion === idx;
                     const rollup = computeRolledUpQuestionMarks(questions, idx);
                     const heat = q.id ? xrayHeatMap.get(q.id) : undefined;
+                    const isReadyComplete = !isSec && !isCont && isBuilderQuestionComplete(q);
                     return (
                       <button
                         type="button"
@@ -2726,6 +3070,7 @@ export function Builder({
                           (isSec ? 'is-section ' : isCont ? 'is-content ' : '') +
                           (nestedUnderSection ? 'is-nested ' : '') +
                           (isSubpart ? 'is-subpart ' : '') +
+                          (isReadyComplete ? 'is-complete ' : '') +
                           (active ? 'active' : '')
                         }
                         onClick={() => setOpenQuestion(idx)}
@@ -2749,6 +3094,25 @@ export function Builder({
                           <small>
                             {rollup.childCount > 0 ? `${rollup.rolledUpMarks}m*` : `${q.marks || 0}m`}
                           </small>
+                        )}
+                        {isReadyComplete && (
+                          <span
+                            className="pt-q-done-check"
+                            key={`outline-done-${q.id || q.client_id || idx}`}
+                            title="Question prompt and answer key ready"
+                            aria-label="Completed"
+                          >
+                            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                              <path
+                                className="pt-check-path"
+                                d="M3.5 8.5L6.5 11.5L12.5 5"
+                                stroke="currentColor"
+                                strokeWidth="2.1"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          </span>
                         )}
                         {xrayView && heat && (
                           <span className={`xray-badge ${heat.status}`} title={heat.badgeLabel}>
@@ -2890,6 +3254,91 @@ export function Builder({
                 </div>
               )}
 
+              <TeaRubricPresetSelector
+                selectedTemplateId={form.tea_rubric_preset_id}
+                aiSupportLevel={(form.ai_support_level as TaskAiLevel) || 'hints_only'}
+                activeQuestionLabel={
+                  openQuestion >= 0 &&
+                  questions[openQuestion] &&
+                  questions[openQuestion].question_type !== 'section'
+                    ? `Q${String(questions[openQuestion].label || openQuestion + 1).replace(/^q\s*/i, '')}`
+                    : undefined
+                }
+                hasActiveQuestion={
+                  openQuestion >= 0 &&
+                  Boolean(questions[openQuestion]) &&
+                  questions[openQuestion].question_type !== 'section'
+                }
+                disabled={lockQuestions}
+                onSelectTemplateId={(id) => setForm((prev) => ({ ...prev, tea_rubric_preset_id: id }))}
+                onChangeAiSupportLevel={(lvl) => {
+                  setAiLevelManuallyPinned(true);
+                  setForm((prev) => ({ ...prev, ai_support_level: lvl }));
+                }}
+                onLoadCriteriaToPaper={(template, recommendedAi) => {
+                  setCriteriaTargets(templateToCriteriaTargets(template));
+                  setUseCriteriaInAi(true);
+                  setForm((prev) => ({
+                    ...prev,
+                    tea_rubric_preset_id: template.id,
+                    ai_support_level: aiLevelManuallyPinned ? prev.ai_support_level : recommendedAi,
+                  }));
+                  showToast(
+                    `Loaded "${template.title}" (${template.totalPoints} pts across ${template.traits.length} ${template.traits.length === 1 ? 'trait' : 'traits'}).`,
+                    'success',
+                  );
+                }}
+                onApplyToActiveQuestion={(template, syncMarks, recommendedAi) => {
+                  const idx = openQuestion >= 0 && openQuestion < questions.length ? openQuestion : 0;
+                  const targetQ = questions[idx];
+                  if (!targetQ || lockQuestions) return;
+                  const formatted = formatRubricForAnswerKey(template);
+                  const existing = String(targetQ.answer_key || '').trim();
+                  const patch: Record<string, any> = {
+                    answer_key: existing ? `${existing}\n\n${formatted}` : formatted,
+                  };
+                  if (syncMarks && targetQ.question_type !== 'content' && targetQ.question_type !== 'section') {
+                    patch.marks = template.totalPoints;
+                  }
+                  updateQuestion(idx, patch);
+                  setForm((prev) => ({
+                    ...prev,
+                    tea_rubric_preset_id: template.id,
+                    ai_support_level: aiLevelManuallyPinned ? prev.ai_support_level : recommendedAi,
+                  }));
+                  showToast(
+                    `Loaded "${template.title}" into Q${targetQ.label || idx + 1}${syncMarks ? ` (${template.totalPoints} marks)` : ''}.`,
+                    'success',
+                  );
+                }}
+                onOpenFullLibrary={() => {
+                  setRubricTargetIdx(openQuestion >= 0 && openQuestion < questions.length ? openQuestion : null);
+                  setRubricLibraryOpen(true);
+                }}
+              />
+
+              <TeksAlignmentChecker
+                questions={questions}
+                subjectLabel={form.subject_label || 'General'}
+                gradeLabel={form.ib_programme || ''}
+                teacherName={teacherName}
+                blueprintTeks={(form.blueprint?.teks_alignment as TeksAlignmentBlueprintState) || null}
+                disabled={lockQuestions}
+                onUpdateBlueprintTeks={(nextTeks) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    blueprint: {
+                      ...(prev.blueprint || {}),
+                      teks_alignment: nextTeks,
+                    },
+                  }))
+                }
+                onRewriteQuestion={(qIdx, newPrompt, stdCode) => {
+                  updateQuestion(qIdx, { prompt: newPrompt });
+                  showToast(`Rewrote Q${questions[qIdx]?.label || qIdx + 1} to align with ${stdCode}.`, 'success');
+                }}
+              />
+
               {(() => {
                 const { sections, activeSection, subtabs } = computeSectionQuestionSubtabs(
                   questions,
@@ -2971,19 +3420,40 @@ export function Builder({
                           {activeSection?.label || 'Section'}:
                         </span>
                         <div className="question-subtabs-scroll">
-                          {subtabs.map((sub) => (
-                            <button
-                              key={sub.id}
-                              type="button"
-                              role="tab"
-                              aria-selected={openQuestion === sub.index}
-                              className={'question-subtab-btn ' + (openQuestion === sub.index ? 'active' : '')}
-                              onClick={() => setOpenQuestion(sub.index)}
-                            >
-                              <span>{sub.shortLabel}</span>
-                              {sub.gradable && <small>{sub.marks}m</small>}
-                            </button>
-                          ))}
+                          {subtabs.map((sub) => {
+                            const subDone = sub.gradable && isBuilderQuestionComplete(questions[sub.index]);
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={openQuestion === sub.index}
+                                className={
+                                  'question-subtab-btn ' +
+                                  (openQuestion === sub.index ? 'active ' : '') +
+                                  (subDone ? 'is-complete' : '')
+                                }
+                                onClick={() => setOpenQuestion(sub.index)}
+                              >
+                                <span>{sub.shortLabel}</span>
+                                {sub.gradable && <small>{sub.marks}m</small>}
+                                {subDone && (
+                                  <span className="pt-q-done-check" key={`sub-done-${sub.id}`} aria-hidden="true">
+                                    <svg viewBox="0 0 16 16" fill="none">
+                                      <path
+                                        className="pt-check-path"
+                                        d="M3.5 8.5L6.5 11.5L12.5 5"
+                                        stroke="currentColor"
+                                        strokeWidth="2.1"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      />
+                                    </svg>
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -3087,6 +3557,27 @@ export function Builder({
                               {roleTitle}
                               {isSection && itemSection ? ` · ${itemSection.gradableCount} Qs · ${itemSection.totalMarks} marks` : ''}
                               {!isSection && isContent ? ' · Non-graded block' : ''}
+                              {!isSection &&
+                                !isContent &&
+                                Boolean(question.prompt?.trim()) &&
+                                (Boolean(question.answer_key?.trim()) || Number(question.marks || 0) > 0) && (
+                                  <span
+                                    className="pt-q-done-check"
+                                    aria-label="Question complete"
+                                    title="Question ready"
+                                  >
+                                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                      <path
+                                        className="pt-check-path"
+                                        d="M3.5 8.4l3 3 6-6.2"
+                                        stroke="currentColor"
+                                        strokeWidth="2.1"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      />
+                                    </svg>
+                                  </span>
+                                )}
                             </span>
                             <strong>
                               {isSection
@@ -3112,6 +3603,8 @@ export function Builder({
                                   ? ` · Own ${question.marks || 0}m (Total w/ subparts: ${rollup.rolledUpMarks}m)`
                                   : ` · ${question.marks || 0} marks`
                                 : ''}
+                              {question.standard_code ? ` · ${question.standard_code}` : ''}
+                              {Number(question.estimated_minutes) > 0 ? ` · ~${question.estimated_minutes}m` : ''}
                               {question.criteria?.length ? ` · ${question.criteria.length} criteria` : ''}
                               {question.image_data_url ? ' · Diagram attached' : ''}
                               {question.image_data_url && question.media_caption ? ' · AI analysis ready' : ''}
@@ -3558,6 +4051,25 @@ export function Builder({
                                     <option value="Create">Create / Prove</option>
                                   </select>
                                 </Field>
+                                <div className="question-meta-tag-row">
+                                  <Field label="Standard / TEKS Tag">
+                                    <input
+                                      value={question.standard_code || ''}
+                                      onChange={(e) => updateQuestion(index, { standard_code: e.target.value })}
+                                      placeholder="e.g. TEKS §110.36(b)(5)(C)"
+                                    />
+                                  </Field>
+                                  <Field label="Est. Solve Time (min)">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={180}
+                                      value={question.estimated_minutes || ''}
+                                      onChange={(e) => updateQuestion(index, { estimated_minutes: e.target.value })}
+                                      placeholder="e.g. 5"
+                                    />
+                                  </Field>
+                                </div>
                                 <Button
                                   type="button"
                                   variant="secondary"
@@ -3847,55 +4359,140 @@ export function Builder({
                                   placeholder="Optional explanation for post-submission review."
                                 />
                               </Field>
-                              {selectedCriteria.length > 0 && (
-                                <div className="question-criteria">
-                                  <div className="field-label" style={{ marginBottom: 6 }}>
-                                    Criteria-wise points allocation
+                              <div className="question-criteria" data-testid={`question-criteria-panel-${index}`}>
+                                <div className="question-criteria-quick-insert">
+                                  <div className="qc-quick-head">
+                                    <span className="qc-quick-title">
+                                      <BookMarked size={13} /> Quick-insert TEA rubric preset
+                                    </span>
+                                    {selectedQuickRubric && (
+                                      <span className="qc-quick-scale">
+                                        {selectedQuickRubric.standardCode} · <strong>{selectedQuickRubric.totalPoints} pts</strong>
+                                      </span>
+                                    )}
                                   </div>
-                                  <div className="criteria-chip-picker">
-                                    {selectedCriteria.map((item) => {
-                                      const active = (question.criteria || []).some(
-                                        (c: any) => c.criterion_id === item.id,
-                                      );
-                                      return (
-                                        <button
-                                          type="button"
-                                          key={item.id}
-                                          className={'criteria-chip-btn ' + (active ? 'selected' : '')}
-                                          onClick={() => toggleCriterion(index, item)}
-                                        >
-                                          {item.name} (0–{item.max_level})
-                                        </button>
-                                      );
-                                    })}
+                                  <div className="qc-quick-controls">
+                                    <select
+                                      aria-label={`Quick-insert TEA rubric for Q${question.label || index + 1}`}
+                                      disabled={lockQuestions}
+                                      value={selectedQuickRubric?.id || ''}
+                                      onChange={(e) =>
+                                        setForm((prev) => ({ ...prev, tea_rubric_preset_id: e.target.value }))
+                                      }
+                                    >
+                                      {customQuickRubrics.length > 0 && (
+                                        <optgroup label="Your Custom Rubrics">
+                                          {customQuickRubrics.map((tpl) => (
+                                            <option key={tpl.id} value={tpl.id}>
+                                              {tpl.title} ({tpl.totalPoints} pts)
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                      {rubricFrameworks.map((fw) => {
+                                        const items = allRubricTemplates.filter(
+                                          (t) => !t.isCustom && t.framework === fw,
+                                        );
+                                        if (!items.length) return null;
+                                        return (
+                                          <optgroup key={fw} label={fw}>
+                                            {items.map((tpl) => (
+                                              <option key={tpl.id} value={tpl.id}>
+                                                {tpl.title} ({tpl.totalPoints} pts)
+                                              </option>
+                                            ))}
+                                          </optgroup>
+                                        );
+                                      })}
+                                    </select>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      disabled={lockQuestions || !selectedQuickRubric}
+                                      data-testid={`q-criteria-quick-insert-${index}`}
+                                      onClick={() => {
+                                        if (!selectedQuickRubric) return;
+                                        quickInsertRubricIntoQuestionCriteria(index, selectedQuickRubric);
+                                      }}
+                                    >
+                                      {justQuickInsertedTarget === `q-${index}` ? (
+                                        <span className="pt-inline-check-pop">
+                                          <Check size={14} /> Inserted
+                                        </span>
+                                      ) : (
+                                        <>
+                                          <Layers size={13} /> Quick-insert rubric
+                                        </>
+                                      )}
+                                    </Button>
+                                    <label className="qc-quick-sync">
+                                      <input
+                                        type="checkbox"
+                                        checked={quickInsertSyncMarks}
+                                        disabled={lockQuestions}
+                                        onChange={(e) => setQuickInsertSyncMarks(e.target.checked)}
+                                      />
+                                      <span>Sync {selectedQuickRubric?.totalPoints || 0}m</span>
+                                    </label>
                                   </div>
-                                  {question.criteria?.length > 0 && (
-                                    <div className="allocation-list">
-                                      {question.criteria.map((allocation: any) => {
-                                        const criterion = selectedCriteria.find(
-                                          (item) => item.id === allocation.criterion_id,
+                                </div>
+
+                                {selectedCriteria.length > 0 ? (
+                                  <>
+                                    <div className="field-label" style={{ marginBottom: 6, marginTop: 10 }}>
+                                      Criteria-wise points allocation
+                                    </div>
+                                    <div className="criteria-chip-picker">
+                                      {selectedCriteria.map((item) => {
+                                        const active = (question.criteria || []).some(
+                                          (c: any) => c.criterion_id === item.id,
                                         );
                                         return (
-                                          <Field
-                                            key={allocation.criterion_id}
-                                            label={(criterion?.name || 'Criterion') + ' marks'}
+                                          <button
+                                            type="button"
+                                            key={item.id}
+                                            className={'criteria-chip-btn ' + (active ? 'selected' : '')}
+                                            onClick={() => toggleCriterion(index, item)}
                                           >
-                                            <input
-                                              type="number"
-                                              min={0}
-                                              step={0.5}
-                                              value={allocation.max_marks}
-                                              onChange={(e) =>
-                                                updateAllocation(index, allocation.criterion_id, e.target.value)
-                                              }
-                                            />
-                                          </Field>
+                                            {item.name} (0–{item.max_level})
+                                          </button>
                                         );
                                       })}
                                     </div>
-                                  )}
-                                </div>
-                              )}
+                                    {question.criteria?.length > 0 && (
+                                      <div className="allocation-list">
+                                        {question.criteria.map((allocation: any) => {
+                                          const criterion = selectedCriteria.find(
+                                            (item) => item.id === allocation.criterion_id,
+                                          );
+                                          return (
+                                            <Field
+                                              key={allocation.criterion_id}
+                                              label={(criterion?.name || 'Criterion') + ' marks'}
+                                            >
+                                              <input
+                                                type="number"
+                                                min={0}
+                                                step={0.5}
+                                                value={allocation.max_marks}
+                                                onChange={(e) =>
+                                                  updateAllocation(index, allocation.criterion_id, e.target.value)
+                                                }
+                                              />
+                                            </Field>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <p className="qc-quick-hint">
+                                    Active paper criteria ({criteriaTargets.length}):{' '}
+                                    {criteriaTargets.map((c) => `${c.name} (${c.maxMarks} pts)`).join(' · ') ||
+                                      'None yet — quick-insert a TEA rubric above.'}
+                                  </p>
+                                )}
+                              </div>
                             </>
                           )}
                         </fieldset>
@@ -4216,6 +4813,62 @@ export function Builder({
                           <span className="dyn-sec-marks">{criteriaTargetTotal} pts</span>
                         </div>
                       )}
+                    </div>
+                    <div className="criteria-quick-insert-bar" data-testid="criteria-panel-quick-insert">
+                      <span className="criteria-qi-label">
+                        <BookMarked size={12} /> Quick-insert TEA rubric
+                      </span>
+                      <div className="criteria-qi-row">
+                        <select
+                          aria-label="Criteria panel TEA rubric preset"
+                          disabled={lockQuestions}
+                          value={selectedQuickRubric?.id || ''}
+                          onChange={(e) =>
+                            setForm((prev) => ({ ...prev, tea_rubric_preset_id: e.target.value }))
+                          }
+                        >
+                          {customQuickRubrics.length > 0 && (
+                            <optgroup label="Your Custom Rubrics">
+                              {customQuickRubrics.map((tpl) => (
+                                <option key={tpl.id} value={tpl.id}>
+                                  {tpl.title} ({tpl.totalPoints} pts)
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {rubricFrameworks.map((fw) => {
+                            const items = allRubricTemplates.filter((t) => !t.isCustom && t.framework === fw);
+                            if (!items.length) return null;
+                            return (
+                              <optgroup key={fw} label={fw}>
+                                {items.map((tpl) => (
+                                  <option key={tpl.id} value={tpl.id}>
+                                    {tpl.title} ({tpl.totalPoints} pts)
+                                  </option>
+                                ))}
+                              </optgroup>
+                            );
+                          })}
+                        </select>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={lockQuestions || !selectedQuickRubric}
+                          data-testid="criteria-panel-quick-insert-btn"
+                          onClick={() => {
+                            if (!selectedQuickRubric) return;
+                            quickInsertRubricIntoCriteriaPanel(selectedQuickRubric);
+                          }}
+                        >
+                          {justQuickInsertedTarget === 'studio-criteria' ? (
+                            <span className="pt-inline-check-pop">
+                              <Check size={13} /> Inserted
+                            </span>
+                          ) : (
+                            'Insert Criteria'
+                          )}
+                        </Button>
+                      </div>
                     </div>
                     {useCriteriaInAi && criteriaTargets.length > 0 && (
                       <div className="dyn-criterion-rows">
@@ -4629,19 +5282,31 @@ export function Builder({
                 </Field>
                 <Field
                   label="Duration (minutes)"
-                  hint={form.is_untimed ? 'Untimed mode active — no countdown expiration or auto-submit.' : undefined}
+                  hint={
+                    form.is_untimed || Number(form.duration_minutes) === 0
+                      ? 'Untimed mode (0 min) active — no countdown expiration or auto-submit.'
+                      : 'Enter 0 for No time limit, or use the quick presets in the top bar.'
+                  }
                 >
                   <input
-                    disabled={lockQuestions || Boolean(form.is_untimed)}
+                    disabled={lockQuestions}
                     type="number"
-                    min={form.is_untimed ? 0 : 1}
-                    max={600}
+                    min={0}
+                    max={300}
                     value={form.is_untimed ? 0 : form.duration_minutes}
-                    onChange={(e) => setForm({ ...form, duration_minutes: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0)));
+                      setForm({
+                        ...form,
+                        duration_minutes: v,
+                        is_untimed: v === 0,
+                        auto_submit: v === 0 ? false : form.auto_submit,
+                      });
+                    }}
                   />
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
                     <Toggle
-                      label="Untimed test (no countdown expiration)"
+                      label="No time limit (0 min — untimed test)"
                       checked={Boolean(form.is_untimed || Number(form.duration_minutes) === 0)}
                       onChange={(value) =>
                         setForm({
@@ -4946,7 +5611,14 @@ export function Builder({
                           </Button>
                           <a
                             className="button secondary"
-                            href={`/api/seb/universal.seb${form.seb_quit_password ? `?quit=${encodeURIComponent(form.seb_quit_password)}` : ''}`}
+                            href={(() => {
+                              const params = new URLSearchParams();
+                              if (form.seb_quit_password) params.set('quit', form.seb_quit_password);
+                              const savedOrigin = getSavedSebPublicOrigin();
+                              if (savedOrigin) params.set('publicOrigin', savedOrigin);
+                              const qs = params.toString();
+                              return `/api/seb/universal.seb${qs ? `?${qs}` : ''}`;
+                            })()}
                             download="Papertrail_Universal_Terminal.seb"
                           >
                             Universal .seb (all tests)
@@ -5246,12 +5918,99 @@ export function Builder({
                   </div>
                 </div>
 
+                {/* Live Pace Intelligence & One-Tap Time Adaptation */}
+                <section className="section-card pt-live-pace-card" data-testid="live-pace-panel">
+                  <div className="pt-live-pace-head">
+                    <div>
+                      <div className="eyebrow">
+                        <Sparkles size={12} /> LIVE CLASS PACING
+                      </div>
+                      <strong className="pt-live-pace-headline">{classPaceSummary.headline}</strong>
+                    </div>
+                    <div className="pt-live-pace-actions">
+                      {countsByState.in_progress > 0 && !(form.is_untimed || Number(form.duration_minutes) === 0) && (
+                        <>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() => void applyQuickTiming({ mode: 'add', minutes: 5, scope: 'all' })}
+                          >
+                            +5m everyone
+                          </Button>
+                          {classPaceSummary.behindStudentAttemptIds.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={async () => {
+                                setSelectedAttemptIds(classPaceSummary.behindStudentAttemptIds);
+                                if (editId && workspace.updateAssessmentTiming) {
+                                  await workspace.updateAssessmentTiming(editId, {
+                                    mode: 'add',
+                                    minutes: 5,
+                                    scope: 'selected',
+                                    attemptIds: classPaceSummary.behindStudentAttemptIds,
+                                    multipliers: accommodationsByStudent,
+                                  });
+                                  showToast(
+                                    `Added +5m for ${classPaceSummary.behindStudentAttemptIds.length} behind student(s).`,
+                                    'success',
+                                  );
+                                  await loadLiveMonitoring(true);
+                                }
+                              }}
+                            >
+                              +5m needing time ({classPaceSummary.behindStudentAttemptIds.length})
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {classPaceSummary.suggestionAction &&
+                    pacePromptDismissedSig !== classPaceSummary.suggestionAction.promptText && (
+                      <div className="pt-smart-ext-banner" data-testid="smart-extension-prompt">
+                        <span>{classPaceSummary.suggestionAction.promptText}</span>
+                        <div className="pt-smart-ext-actions">
+                          <Button
+                            type="button"
+                            onClick={async () => {
+                              const act = classPaceSummary.suggestionAction!;
+                              if (act.scope === 'selected') {
+                                setSelectedAttemptIds(classPaceSummary.behindStudentAttemptIds);
+                              }
+                              if (editId && workspace.updateAssessmentTiming) {
+                                await workspace.updateAssessmentTiming(editId, {
+                                  mode: 'add',
+                                  minutes: act.recommendedAddMinutes,
+                                  scope: act.scope,
+                                  attemptIds: act.scope === 'selected' ? classPaceSummary.behindStudentAttemptIds : [],
+                                  multipliers: accommodationsByStudent,
+                                });
+                                showToast(`Added +${act.recommendedAddMinutes} minutes.`, 'success');
+                                await loadLiveMonitoring(true);
+                              }
+                            }}
+                          >
+                            Add {classPaceSummary.suggestionAction.recommendedAddMinutes} min
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="quiet"
+                            onClick={() => setPacePromptDismissedSig(classPaceSummary.suggestionAction!.promptText)}
+                          >
+                            Dismiss
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                </section>
+
                 <div className="studio-students-split">
                   <section className="section-card">
                     <div className="section-heading">
                       <div>
                         <h2>Live Student Roster</h2>
-                        <p>Track tab switches, pause/resume timers, add extra time, unlock blocked windows, force submit, or chat 1-on-1.</p>
+                        <p>Track tab switches, pause/resume timers, assign +25%/+50% accommodations, add extra time, or chat 1-on-1.</p>
                       </div>
                       <Button type="button" variant="secondary" onClick={() => loadLiveMonitoring(false)} disabled={matrixLoading}>
                         <RefreshCw size={14} /> Refresh
@@ -5310,6 +6069,18 @@ export function Builder({
                               }
                             >
                               <div className="matrix-student-cell">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${studentNameLabel}`}
+                                  checked={selectedAttemptIds.includes(att.id)}
+                                  onChange={(e) => {
+                                    setSelectedAttemptIds((prev) =>
+                                      e.target.checked
+                                        ? [...new Set([...prev, att.id])]
+                                        : prev.filter((id) => id !== att.id),
+                                    );
+                                  }}
+                                />
                                 <div className="avatar small-avatar">{initials(studentNameLabel)}</div>
                                 <div>
                                   <strong>{studentNameLabel}</strong>
@@ -5320,7 +6091,9 @@ export function Builder({
                                         ? `Submitted ${att.submitted_at ? new Date(att.submitted_at).toLocaleTimeString() : ''}`
                                         : att.lifecycle === 'paused'
                                           ? `Paused (${att.paused_remaining_seconds ?? 0}s left)`
-                                          : `Ends ${new Date(att.ends_at).toLocaleTimeString()}`}
+                                          : form.is_untimed || Number(form.duration_minutes) === 0
+                                            ? 'Untimed'
+                                            : `Ends ${new Date(att.ends_at).toLocaleTimeString()}`}
                                     {Number(att.extra_time_minutes || 0) > 0 ? ` · +${att.extra_time_minutes}m added` : ''}
                                     {focusCount > 0 ? ` · ${focusCount} focus exit${focusCount === 1 ? '' : 's'} (${awaySeconds}s away)` : ''}
                                   </span>
@@ -5328,6 +6101,19 @@ export function Builder({
                               </div>
                               <div className="studio-roster-status-group">
                                 <StatusLabel status={att.lifecycle} />
+                                <select
+                                  aria-label={`Extra time accommodation for ${studentNameLabel}`}
+                                  className="qt-accom-select"
+                                  value={String(accommodationsByStudent[att.student_id] || 1)}
+                                  onChange={(e) => {
+                                    const mult = Number(e.target.value);
+                                    setAccommodationsByStudent(saveStudentAccommodation(att.student_id, mult));
+                                  }}
+                                >
+                                  <option value="1">1.0× standard</option>
+                                  <option value="1.25">+25% extra time</option>
+                                  <option value="1.5">+50% extra time</option>
+                                </select>
                                 {lockState.locked ? (
                                   <span className="proctor-lock-tag">
                                     <AlertTriangle size={12} /> LOCKED
@@ -5455,6 +6241,26 @@ export function Builder({
                               </div>
                             );
                           })}
+                        </div>
+                      </div>
+                    )}
+                    {timingLog.length > 0 && (
+                      <div className="proctor-feed-strip qt-timing-log" data-testid="timing-change-log">
+                        <div className="eyebrow">TIMING ADJUSTMENT HISTORY ({timingLog.length})</div>
+                        <div className="proctor-feed-list">
+                          {timingLog.slice(0, 6).map((entry) => (
+                            <div key={entry.id} className="proctor-feed-item">
+                              <span>
+                                <strong>{entry.actorName}</strong> · {entry.summary} ({entry.scope})
+                              </span>
+                              <small>
+                                {new Date(entry.timestamp).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </small>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}
@@ -5812,6 +6618,10 @@ export function Builder({
             prompt: existing ? `${existing}\n\n${md}` : md,
           });
           showToast(`Inserted "${template.title}" table into Q${q.label || idx + 1}.`, 'success');
+        }}
+        onImportCriteriaToPaper={(template) => {
+          quickInsertRubricIntoCriteriaPanel(template);
+          setActiveCell('questions');
         }}
         onExportSuccess={(msg) => showToast(msg, 'success')}
       />

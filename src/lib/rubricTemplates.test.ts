@@ -59,3 +59,49 @@ test('formatRubricForAnswerKey outputs standard code, total points, rule, and al
   assert.match(ak, /Organization and Development of Ideas \(0–3 pts\)/);
   assert.match(ak, /Conventions \(0–2 pts\)/);
 });
+
+import {
+  TASK_AI_LEVEL_META,
+  getRecommendedAiLevelForTemplate,
+  getTaskAiLevelMeta,
+  isBuilderQuestionComplete,
+  templateToCriteriaTargets,
+} from './rubricTemplates.ts';
+
+test('every built-in rubric template traits sum cleanly to totalPoints and map to criteria targets', () => {
+  for (const tpl of RUBRIC_TEMPLATES) {
+    const sumTraits = tpl.traits.reduce((acc, tr) => acc + Number(tr.maxPoints || 0), 0);
+    assert.equal(sumTraits, tpl.totalPoints, `Expected trait sum === totalPoints for ${tpl.id}`);
+    const targets = templateToCriteriaTargets(tpl);
+    assert.equal(targets.length, tpl.traits.length);
+    const targetSum = targets.reduce((acc, c) => acc + c.maxMarks, 0);
+    assert.equal(targetSum, tpl.totalPoints);
+    assert.ok(targets[0].focus.includes(tpl.standardCode));
+  }
+});
+
+test('getRecommendedAiLevelForTemplate returns ai_off for spaced retrieval checks, coach for ECR/MYP, and hints_only for SCR', () => {
+  const retrieval = RUBRIC_TEMPLATES.find((t) => t.id === 'tea-independent-retrieval-check')!;
+  const ecr = RUBRIC_TEMPLATES.find((t) => t.id === 'tea-staar-rla-ecr-info')!;
+  const scr = RUBRIC_TEMPLATES.find((t) => t.id === 'tea-staar-rla-scr')!;
+  assert.equal(getRecommendedAiLevelForTemplate(retrieval), 'ai_off');
+  assert.equal(getRecommendedAiLevelForTemplate(ecr), 'coach');
+  assert.equal(getRecommendedAiLevelForTemplate(scr), 'hints_only');
+  assert.match(TASK_AI_LEVEL_META.hints_only.studentBanner, /hints, not answers/i);
+  assert.equal(getTaskAiLevelMeta('unknown_value').id, 'hints_only');
+});
+
+test('isBuilderQuestionComplete marks questions complete when prompt and key/options are ready', () => {
+  assert.equal(isBuilderQuestionComplete({ question_type: 'long', prompt: '', answer_key: '' }), false);
+  assert.equal(isBuilderQuestionComplete({ question_type: 'long', prompt: 'Explain osmosis.', answer_key: '' }), false);
+  assert.equal(
+    isBuilderQuestionComplete({ question_type: 'long', prompt: 'Explain osmosis.', answer_key: 'Water moves across a membrane.' }),
+    true,
+  );
+  assert.equal(
+    isBuilderQuestionComplete({ question_type: 'multiple_choice', prompt: 'Pick A', options: ['A', 'B'] }),
+    true,
+  );
+  assert.equal(isBuilderQuestionComplete({ question_type: 'section', prompt: 'Reading section' }), true);
+});
+

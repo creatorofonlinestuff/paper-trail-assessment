@@ -90,6 +90,29 @@ import {
   summarizeConfidenceBetting,
   summarizeHesitationHeatmap,
 } from '../lib/paperUtils';
+import { TimerChip } from './TimerChip';
+import { AnimatedCheckBadge } from './AnimatedCheckBadge';
+import {
+  buildStudentCalmPaceHint,
+  computeServerClockOffsetMs,
+  detectTimerMilestone,
+  isUntimedLimit,
+  milestoneAnnouncementText,
+  type TimerChipState,
+} from '../lib/examTimingEngine';
+import {
+  TaskAiLevel,
+  getTaskAiLevelMeta,
+  loadAssessmentGuardrailMeta,
+} from '../lib/rubricTemplates';
+import {
+  buildCriterionBreakdownBands,
+  loadMistakeBank,
+  removeMistakeBankEntry,
+  saveMistakeBank,
+  upsertMistakeBankEntry,
+  type MistakeBankEntry,
+} from '../lib/learningLoopEngine';
 import {
   DynamicCriterionTarget,
   DynamicQuestionType,
@@ -208,7 +231,11 @@ export function StudentPortal({
   initialAssessment?: any;
   onReturnTeacher?: () => void;
   onOpenChatbot?: () => void;
-  onRequestTutorHint?: (payload: { prompt: string; contextOverride: string }) => void;
+  onRequestTutorHint?: (payload: {
+    prompt: string;
+    contextOverride: string;
+    studentContext?: Record<string, unknown>;
+  }) => void;
   palette?: string;
   onChangePalette?: (paletteId: string) => void;
   onQuotaExceeded?: () => void;
@@ -530,6 +557,16 @@ export function StudentPortal({
                   onExit={closeAttempt}
                   onChangePalette={onChangePalette}
                   onRequestTutorHint={inSeb ? undefined : onRequestTutorHint}
+                  onPracticeConcept={
+                    !inSeb
+                      ? (seed) => {
+                          closeAttempt();
+                          setAdaptiveDrillSeed(seed);
+                          setVisitedTabs((current) => new Set([...current, 'practice']));
+                          setTab('practice');
+                        }
+                      : undefined
+                  }
                 />
               </ErrorBoundary>
             </div>
@@ -573,6 +610,15 @@ export function StudentPortal({
                           }
                         : undefined
                     }
+                    onPracticeConcept={
+                      !teacherMode
+                        ? (seed) => {
+                            setAdaptiveDrillSeed(seed);
+                            setVisitedTabs((current) => new Set([...current, 'practice']));
+                            setTab('practice');
+                          }
+                        : undefined
+                    }
                     teacherMode={teacherMode}
                     initialAssessment={initialAssessment}
                     refreshTrigger={attemptsVersion}
@@ -590,6 +636,15 @@ export function StudentPortal({
                       setVisitedTabs((current) => new Set([...current, 'home']));
                       window.dispatchEvent(new CustomEvent('papertrail:open-code', { detail: { code: paperCode } }));
                     }}
+                    onPracticeConcept={
+                      !teacherMode
+                        ? (seed) => {
+                            setAdaptiveDrillSeed(seed);
+                            setVisitedTabs((current) => new Set([...current, 'practice']));
+                            setTab('practice');
+                          }
+                        : undefined
+                    }
                     refreshTrigger={attemptsVersion}
                   />
                 </div>
@@ -729,6 +784,24 @@ function StudentPracticePage({
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    const criterionSummary = aiCriteriaTargets.length
+      ? `${aiCriteriaTargets[0]?.name || 'Criterion A'}${aiCriteriaTargets[0]?.focus ? ` (${aiCriteriaTargets[0].focus})` : ''}`
+      : '';
+    window.dispatchEvent(
+      new CustomEvent('papertrail:student-ai-context', {
+        detail: {
+          subject: aiSubject.trim() || 'Core Study',
+          grade: aiProgramme || '',
+          topic: aiTopic.trim() || '',
+          criterion: criterionSummary,
+          draftExcerpt: aiNotes.trim().slice(0, 500),
+          aiSupportLevel: 'coach',
+        },
+      }),
+    );
+  }, [aiSubject, aiProgramme, aiTopic, aiCriteriaTargets, aiNotes]);
 
   const handleGenerateStudentCrusherPaper = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1762,6 +1835,147 @@ function RecentProgressCard({ attempts }: { attempts: any[] }) {
   );
 }
 
+function AttemptDiagnosticsModal({
+  workspace,
+  attemptId,
+  titleFallback,
+  onClose,
+  onPracticeConcept,
+}: {
+  workspace: WorkspaceClient;
+  attemptId: string | null;
+  titleFallback?: string;
+  onClose: () => void;
+  onPracticeConcept?: (seed: {
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  }) => void;
+}) {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!attemptId) return;
+    let alive = true;
+    setLoading(true);
+    setError('');
+    setData(null);
+    workspace
+      .getAttemptDiagnostics(attemptId)
+      .then((res) => {
+        if (alive) {
+          setData(res);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (alive) {
+          setError(messageOf(err) || 'Could not load post-exam diagnostics.');
+          setLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [attemptId, workspace]);
+
+  if (!attemptId) return null;
+  const inferredBoard: CurriculumBoard = /cambridge|igcse|a-level/i.test(String(data?.assessment?.programme || ''))
+    ? 'Cambridge'
+    : /cbse|ncert/i.test(String(data?.assessment?.programme || ''))
+      ? 'CBSE'
+      : 'IB';
+
+  return (
+    <div className="diagnostics-modal-backdrop" role="dialog" aria-modal="true" aria-label="Post-Exam Concept Diagnostics">
+      <section className="diagnostics-modal-card">
+        <div className="diagnostics-modal-head">
+          <div>
+            <div className="eyebrow">NON-LEAKING POST-EXAM LEARNING LOOP</div>
+            <h2>{data?.assessment?.title || titleFallback || 'Concept Diagnostics & Practice'}</h2>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+              Live paper questions and answer keys remain locked until your teacher publishes results. Review topic signals and practice similar concepts below.
+            </p>
+          </div>
+          <Button type="button" variant="quiet" onClick={onClose} aria-label="Close diagnostics">
+            <X size={16} />
+          </Button>
+        </div>
+
+        {loading ? (
+          <div className="loading-inline">
+            <span className="spinner" /> Building topic diagnostics…
+          </div>
+        ) : error ? (
+          <Notice tone="error">{error}</Notice>
+        ) : data ? (
+          <>
+            <div className="diagnostics-summary-grid tabular-nums">
+              <div className="diagnostics-stat-card">
+                <span>Questions Answered</span>
+                <strong>
+                  {data.summary?.answered_count ?? 0} / {data.summary?.total_questions ?? 0}
+                </strong>
+              </div>
+              <div className="diagnostics-stat-card">
+                <span>Flagged to Revisit</span>
+                <strong>{data.summary?.flagged_count ?? 0}</strong>
+              </div>
+              <div className="diagnostics-stat-card">
+                <span>Topics Mapped</span>
+                <strong>{(data.topic_signals || []).length}</strong>
+              </div>
+            </div>
+
+            <div className="diagnostics-signal-list">
+              {(data.topic_signals || []).map((sig: any, idx: number) => (
+                <div key={idx} className="diagnostics-signal-row">
+                  <div className="diagnostics-signal-copy">
+                    <strong>
+                      {sig.topic} · {sig.bloom_level}
+                    </strong>
+                    <small>
+                      {sig.question_count} item{sig.question_count === 1 ? '' : 's'}
+                      {sig.missed_count > 0 ? ` · ${sig.missed_count} flagged/gap signal` : ''}
+                      {sig.dwell_seconds > 0 ? ` · ${sig.dwell_seconds}s active focus` : ''}
+                      {' · '}
+                      {sig.mastery_hint}
+                    </small>
+                  </div>
+                  {onPracticeConcept && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        onClose();
+                        onPracticeConcept({
+                          subject: data.assessment?.subject || 'General',
+                          topic: sig.topic || data.assessment?.topic || 'Core Concepts',
+                          board: inferredBoard,
+                          rigor: 'balanced',
+                          weakSpots: [],
+                        });
+                      }}
+                    >
+                      <Sparkles size={14} /> Practice variant
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <Notice>Topic diagnostics will appear once responses are synced for this submitted attempt.</Notice>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function StudentHome({
   workspace,
   profileId,
@@ -1772,6 +1986,7 @@ function StudentHome({
   onResults,
   onRequestTutorHint,
   onOpenPractice,
+  onPracticeConcept,
   teacherMode = false,
   inSebKiosk = false,
   autoStartSeb = false,
@@ -1785,8 +2000,19 @@ function StudentHome({
   studentCode?: string;
   onStart: (attempt: any) => void;
   onResults: (attempt: any) => void;
-  onRequestTutorHint?: (payload: { prompt: string; contextOverride: string }) => void;
+  onRequestTutorHint?: (payload: {
+    prompt: string;
+    contextOverride: string;
+    studentContext?: Record<string, unknown>;
+  }) => void;
   onOpenPractice?: () => void;
+  onPracticeConcept?: (seed: {
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  }) => void;
   teacherMode?: boolean;
   inSebKiosk?: boolean;
   autoStartSeb?: boolean;
@@ -1796,6 +2022,7 @@ function StudentHome({
   const [code, setCode] = useState(initialAssessment?.code || '');
   const [preview, setPreview] = useState<any>(initialAssessment?.title ? initialAssessment : null);
   const [notice, setNotice] = useState('');
+  const [diagnosticsTarget, setDiagnosticsTarget] = useState<{ id: string; title?: string } | null>(null);
   const [sebBlockedInfo, setSebBlockedInfo] = useState<{
     code: string;
     sebConfigUrl: string;
@@ -2198,7 +2425,11 @@ function StudentHome({
                   </div>
                   <div>
                     <dt>Duration</dt>
-                    <dd>{displayPreview.duration_minutes}m</dd>
+                    <dd>
+                      {Number(displayPreview.duration_minutes) === 0
+                        ? 'No time limit'
+                        : `${displayPreview.duration_minutes}m`}
+                    </dd>
                   </div>
                   {displayPreview.scheduled_start_at && (
                     <div>
@@ -2523,8 +2754,8 @@ function StudentHome({
               const canOpenResults = published || Boolean(attempt.peer_review_published);
               return (
                 <div className="submission-row" key={attempt.id}>
-                  <div className="paper-mark">
-                    <BookOpen size={16} />
+                  <div className="paper-mark is-completed">
+                    <AnimatedCheckBadge variant="confirmed" size={18} />
                   </div>
                   <div className="submission-copy">
                     <strong>{attempt.assessment?.title || 'Assessment'}</strong>
@@ -2538,7 +2769,16 @@ function StudentHome({
                       {published ? 'View results' : 'View peer feedback'}
                     </Button>
                   ) : (
-                    <span className="muted small-note">Hidden until published</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setDiagnosticsTarget({ id: attempt.id, title: attempt.assessment?.title })}
+                      >
+                        <Target size={14} /> Concept Diagnostics
+                      </Button>
+                      <span className="muted small-note">Hidden until published</span>
+                    </div>
                   )}
                 </div>
               );
@@ -2559,6 +2799,14 @@ function StudentHome({
       )}
 
       {!inSebKiosk && <SubjectTrendsWidget attempts={attempts} studentId={profileId} />}
+
+      <AttemptDiagnosticsModal
+        workspace={workspace}
+        attemptId={diagnosticsTarget?.id || null}
+        titleFallback={diagnosticsTarget?.title}
+        onClose={() => setDiagnosticsTarget(null)}
+        onPracticeConcept={onPracticeConcept}
+      />
     </div>
   );
 }
@@ -2568,12 +2816,20 @@ function MyAttempts({
   onResume,
   onResults,
   onOpenCode,
+  onPracticeConcept,
   refreshTrigger = 0,
 }: {
   workspace: WorkspaceClient;
   onResume: (attempt: any) => void;
   onResults: (attempt: any) => void;
   onOpenCode?: (code: string) => void;
+  onPracticeConcept?: (seed: {
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  }) => void;
   refreshTrigger?: number;
 }) {
   const [attempts, setAttempts] = useState<any[]>([]);
@@ -2581,6 +2837,7 @@ function MyAttempts({
   const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState<'in_progress' | 'joined' | 'submitted'>('in_progress');
   const [search, setSearch] = useState('');
+  const [diagnosticsTarget, setDiagnosticsTarget] = useState<{ id: string; title?: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -2664,8 +2921,12 @@ function MyAttempts({
               const canOpenResults = published || Boolean(attempt.peer_review_published);
               return (
                 <div className="submission-row" key={attempt.id}>
-                  <div className="paper-mark">
-                    <BookOpen size={16} />
+                  <div className={'paper-mark ' + (attempt.status === 'submitted' ? 'is-completed' : '')}>
+                    {attempt.status === 'submitted' ? (
+                      <AnimatedCheckBadge variant="confirmed" size={18} />
+                    ) : (
+                      <BookOpen size={16} />
+                    )}
                   </div>
                   <div className="submission-copy">
                     <strong>{attempt.assessment?.title || 'Assessment'}</strong>
@@ -2697,7 +2958,17 @@ function MyAttempts({
                       {published ? 'View results' : 'View peer feedback'}
                     </Button>
                   ) : (
-                    <span className="muted small-note">Hidden until published</span>
+                    <div className="submission-row-actions">
+                      <span className="muted small-note">Hidden until published</span>
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          setDiagnosticsTarget({ id: attempt.id, title: attempt.assessment?.title })
+                        }
+                      >
+                        <Target size={14} /> Concept Diagnostics
+                      </Button>
+                    </div>
                   )}
                 </div>
               );
@@ -2726,6 +2997,14 @@ function MyAttempts({
           />
         )}
       </section>
+
+      <AttemptDiagnosticsModal
+        workspace={workspace}
+        attemptId={diagnosticsTarget?.id || null}
+        titleFallback={diagnosticsTarget?.title}
+        onClose={() => setDiagnosticsTarget(null)}
+        onPracticeConcept={onPracticeConcept}
+      />
     </div>
   );
 }
@@ -2742,6 +3021,7 @@ function ExamAttempt({
   onExit,
   onChangePalette,
   onRequestTutorHint,
+  onPracticeConcept,
 }: {
   workspace: WorkspaceClient;
   attempt: any;
@@ -2753,7 +3033,18 @@ function ExamAttempt({
   onSubmitted?: () => void;
   onExit: () => void;
   onChangePalette?: (paletteId: string) => void;
-  onRequestTutorHint?: (payload: { prompt: string; contextOverride: string }) => void;
+  onRequestTutorHint?: (payload: {
+    prompt: string;
+    contextOverride: string;
+    studentContext?: Record<string, unknown>;
+  }) => void;
+  onPracticeConcept?: (seed: {
+    subject: string;
+    topic: string;
+    board: CurriculumBoard;
+    rigor: 'crusher' | 'toughest' | 'rigorous' | 'balanced';
+    weakSpots: any[];
+  }) => void;
 }) {
   const ownerPreview = Boolean(attempt.ownerPreview);
   const [assessment, setAssessment] = useState<any>(null);
@@ -2801,6 +3092,7 @@ function ExamAttempt({
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [postSubmitDiagnosticsOpen, setPostSubmitDiagnosticsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [endsAt, setEndsAt] = useState(attempt.ends_at);
   const [isPaused, setIsPaused] = useState(Boolean(attempt.is_paused));
@@ -2808,6 +3100,10 @@ function ExamAttempt({
     attempt.paused_remaining_seconds != null ? Number(attempt.paused_remaining_seconds) : null,
   );
   const [extraTime, setExtraTime] = useState(Number(attempt.extra_time_minutes || 0));
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [milestoneAnnouncement, setMilestoneAnnouncement] = useState<string>('');
+  const prevTimerChipStateRef = useRef<TimerChipState | null>(null);
+  const prevExtraTimeRef = useRef<number>(Number(attempt.extra_time_minutes || 0));
   const [lightboxMedia, setLightboxMedia] = useState<{ src: string; caption?: string } | null>(null);
   const [splitLayoutMode, setSplitLayoutMode] = useState<'auto' | 'split' | 'stack'>('auto');
   const [splitRatio, setSplitRatio] = useState(46);
@@ -2893,13 +3189,18 @@ function ExamAttempt({
         scrollTopRef.current = Number(savedDraft?.scrollTop || 0);
         const currentEnd = bundle.attempt?.ends_at || attempt.ends_at;
         setEndsAt(currentEnd);
+        if ((bundle as any).server_now) {
+          setServerOffsetMs(computeServerClockOffsetMs((bundle as any).server_now, Date.now()));
+        }
         setIsPaused(Boolean(bundle.attempt?.is_paused));
         setPausedRemainingSeconds(
           bundle.attempt?.paused_remaining_seconds != null
             ? Number(bundle.attempt.paused_remaining_seconds)
             : null,
         );
-        setExtraTime(Number(bundle.attempt?.extra_time_minutes || attempt.extra_time_minutes || 0));
+        const initExtra = Number(bundle.attempt?.extra_time_minutes || attempt.extra_time_minutes || 0);
+        setExtraTime(initExtra);
+        prevExtraTimeRef.current = initExtra;
         const initFocusCount = Number(bundle.attempt?.focus_loss_count || 0);
         const initFocusPardoned = Number(bundle.attempt?.focus_loss_pardoned || 0);
         setFocusLossCount(initFocusCount);
@@ -3057,13 +3358,16 @@ function ExamAttempt({
         }
       }
       flushTelemetryDirty();
-      const allSaved = await saveDirtyRef.current?.();
-      if (!allSaved && !automatic) {
-        setNotice('Your latest answer has not synced yet. Reconnect and try submitting again; your draft is saved on this device.');
-        return;
-      }
+      const pendingItems = Array.from(dirty.current).map((questionId) => ({
+        question_id: questionId,
+        answer: answersRef.current[questionId]?.answer ?? '',
+        flagged: Boolean(answersRef.current[questionId]?.flagged),
+        confidence_wager: normalizeConfidenceWager(answersRef.current[questionId]?.confidence_wager),
+        telemetry: normalizeQuestionTelemetry(telemetryRef.current[questionId]),
+      }));
+      await saveDirtyRef.current?.();
       try {
-        await workspace.submitAttempt(attempt.id, assessment?.delivery_mode === 'seb', ownerPreview);
+        await workspace.submitAttempt(attempt.id, assessment?.delivery_mode === 'seb', ownerPreview, pendingItems);
         setSubmitted(true);
         onSubmitted?.();
         dirty.current.clear();
@@ -3090,8 +3394,15 @@ function ExamAttempt({
     ],
   );
 
-  const { seconds } = useExamTimer({
+  const isUntimed = isUntimedLimit(assessment?.duration_minutes, assessment?.is_untimed);
+
+  const { seconds, timerState } = useExamTimer({
     endsAt,
+    startedAt: attempt.started_at,
+    limitMinutes: assessment?.duration_minutes ?? 60,
+    isUntimed,
+    extraTimeMinutes: extraTime,
+    serverOffsetMs,
     isPaused,
     pausedRemainingSeconds,
     submitted,
@@ -3103,12 +3414,31 @@ function ExamAttempt({
   });
 
   useEffect(() => {
+    if (busy || submitted) return;
+    const prevState = prevTimerChipStateRef.current;
+    const prevExtra = prevExtraTimeRef.current;
+    const milestone = detectTimerMilestone(prevState, timerState.state, prevExtra, extraTime);
+    prevTimerChipStateRef.current = timerState.state;
+    prevExtraTimeRef.current = extraTime;
+    if (milestone) {
+      const text = milestoneAnnouncementText(milestone, Math.max(0, extraTime - prevExtra));
+      setMilestoneAnnouncement(text);
+      if (milestone === 'extended' && text) {
+        setTimedAlert(text);
+      }
+    }
+  }, [timerState.state, extraTime, busy, submitted]);
+
+  useEffect(() => {
     if (submitted || busy) return;
     const intervalMs = proctorLocked || isPaused ? 2000 : 4000;
     const pollId = setInterval(async () => {
       try {
         const data = await workspace.getAttemptStatus(attempt.id);
         if (data) {
+          if (data.server_now) {
+            setServerOffsetMs(computeServerClockOffsetMs(data.server_now, Date.now()));
+          }
           const nextEndMs = new Date(data.ends_at).getTime();
           const wasTimeUp = timeUpShownRef.current;
           setEndsAt(data.ends_at);
@@ -3217,7 +3547,7 @@ function ExamAttempt({
   }, [soundMuted]);
 
   useEffect(() => {
-    if (busy || submitted || seconds <= 0) return;
+    if (busy || submitted || isUntimed || seconds <= 0) return;
     for (const threshold of TIMED_ALERT_THRESHOLDS) {
       if (seconds <= threshold && !firedAlertsRef.current.has(threshold)) {
         firedAlertsRef.current.add(threshold);
@@ -3443,7 +3773,7 @@ function ExamAttempt({
         proctorLocked,
       }).locked);
 
-  const isFrozen = isPaused || (seconds <= 0 && !submitted) || isProctorBlocked;
+  const isFrozen = isPaused || (!isUntimed && seconds <= 0 && !submitted) || isProctorBlocked;
 
   // Panic & Hesitation telemetry: track active dwell seconds per gradable question without forcing re-renders
   useEffect(() => {
@@ -3594,6 +3924,28 @@ function ExamAttempt({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, submitted, isActive, current, questions, shortcutsOpen, isFrozen]);
 
+  useEffect(() => {
+    if (!isActive || !assessment) return;
+    const activeQ = questions[current];
+    const gMeta = loadAssessmentGuardrailMeta([assessment?.id, assessment?.code]);
+    const activeLvl =
+      (assessment?.ai_support_level as TaskAiLevel) || gMeta?.aiSupportLevel || 'hints_only';
+    const rawDraft = activeQ ? answerText(answers[activeQ.id]).trim() : '';
+    window.dispatchEvent(
+      new CustomEvent('papertrail:student-ai-context', {
+        detail: {
+          subject: assessment?.subject_name || assessment?.subject_label || assessment?.title || '',
+          grade: assessment?.ib_programme || '',
+          topic: assessment?.topic || '',
+          criterion: gMeta?.rubricTitle || activeQ?.criteria?.[0]?.name || '',
+          draftExcerpt: rawDraft.slice(0, 500),
+          questionPrompt: String(activeQ?.prompt || '').slice(0, 420),
+          aiSupportLevel: activeLvl,
+        },
+      }),
+    );
+  }, [isActive, assessment, questions, current, answers]);
+
   const timeText = Math.floor(seconds / 60).toString().padStart(2, '0') + ':' + (seconds % 60).toString().padStart(2, '0');
   if (busy) {
     return (
@@ -3639,7 +3991,7 @@ function ExamAttempt({
     return (
       <div className="submit-confirm">
         <div className="success-mark">
-          <CheckCircle2 size={27} />
+          <AnimatedCheckBadge variant="confirmed" size={29} />
         </div>
         <div className="eyebrow">PAPER SUBMITTED</div>
         <h1>That’s all for now.</h1>
@@ -3647,6 +3999,11 @@ function ExamAttempt({
           Your work has been saved. You will not see your answers, marks or feedback until your teacher publishes results.
         </p>
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+          {onPracticeConcept && !ownerPreview && (
+            <Button type="button" variant="secondary" onClick={() => setPostSubmitDiagnosticsOpen(true)}>
+              <Target size={15} /> Concept Diagnostics &amp; Practice
+            </Button>
+          )}
           <Button onClick={onExit}>Back to my space</Button>
           {teacherMode && onReturnTeacher && (
             <Button variant="secondary" onClick={onReturnTeacher}>
@@ -3654,6 +4011,15 @@ function ExamAttempt({
             </Button>
           )}
         </div>
+        {postSubmitDiagnosticsOpen && (
+          <AttemptDiagnosticsModal
+            workspace={workspace}
+            attemptId={attempt.id}
+            titleFallback={assessment?.title}
+            onClose={() => setPostSubmitDiagnosticsOpen(false)}
+            onPracticeConcept={onPracticeConcept}
+          />
+        )}
       </div>
     );
   }
@@ -3665,7 +4031,7 @@ function ExamAttempt({
     const ans = answers[item.id]?.answer;
     return !(ans && typeof ans === 'object' && String(ans.finalAssessment || '').trim());
   });
-  const submitLockedBySocratic = incompleteSocraticQuestions.length > 0 && seconds > 0 && !isPaused;
+  const submitLockedBySocratic = incompleteSocraticQuestions.length > 0 && (isUntimed || seconds > 0) && !isPaused;
   const completed = gradableQuestions.filter((item) => {
     const answer = answers[item.id]?.answer;
     if (item.question_type === 'socratic_interrogation') {
@@ -3701,6 +4067,11 @@ function ExamAttempt({
   const examFiles: ReferenceFileItem[] = Array.isArray(assessment?.reference_files)
     ? assessment.reference_files
     : [];
+  const guardrailMeta = loadAssessmentGuardrailMeta([assessment?.id, assessment?.code]);
+  const taskAiLevel: TaskAiLevel =
+    (assessment?.ai_support_level as TaskAiLevel) || guardrailMeta?.aiSupportLevel || 'hints_only';
+  const taskAiMeta = getTaskAiLevelMeta(taskAiLevel);
+  const isAiOffTask = taskAiLevel === 'ai_off';
 
   const ttsRate = Number(displayPrefs.ttsRate || 0.95);
 
@@ -3736,157 +4107,98 @@ function ExamAttempt({
       onScroll={handleExamScroll}
     >
       <div className="exam-header-container">
-        <header className="exam-topbar">
-          <div className="brand">
-            <div className="brand-icon">
-              <BookOpen size={18} />
+        <header className="exam-topbar slim-unified-topbar">
+          <div className="exam-topbar-left">
+            <div className="brand">
+              <div className="brand-icon">
+                <BookOpen size={16} />
+              </div>
+              <span className="brand-name">papertrail</span>
             </div>
-            <span>papertrail</span>
-          </div>
-          <div className="exam-title">
-            <strong>
-              {assessment?.title}
-              {ownerPreview ? ' · Owner Preview' : ''}
+            <strong className="exam-topbar-title">
+              {assessment?.title || 'Assessment'}
+              {ownerPreview ? ' · Preview' : ''}
             </strong>
-            <span>
-              {completed} of {gradableQuestions.length} answered {extraTime > 0 ? '· +' + extraTime + ' min added' : ''}
-              {focusLossCount > 0 ? ` · ${focusLossCount} focus alert${focusLossCount === 1 ? '' : 's'}` : ''}
-              {isFrozen ? ' · Frozen' : ''}
-            </span>
           </div>
-          <div
-            className={'exam-connectivity-badge ' + connectivity.statusClass}
-            role="status"
-            aria-live="polite"
-            data-testid="exam-connectivity-status"
-            title={connectivity.detail}
-          >
-            {connectivity.statusClass === 'offline' ? (
-              <WifiOff size={14} />
-            ) : connectivity.statusClass === 'syncing' ? (
-              <RefreshCw size={14} className="spin-icon" />
-            ) : (
-              <Wifi size={14} />
-            )}
-            <span>{connectivity.label}</span>
+          <div className="exam-topbar-center">
+            <TimerChip
+              timerState={timerState}
+              calmTimer={Boolean(displayPrefs.calmTimer)}
+              extraTimeMinutes={extraTime}
+              milestoneAnnouncement={milestoneAnnouncement}
+            />
+            <div className="exam-topbar-sync-status" title={syncState === 'saved' ? 'All responses backed up' : 'Syncing changes…'}>
+              <span className={'sync-dot ' + (syncState === 'saved' ? 'is-saved' : 'is-syncing')} />
+              <span>{syncState === 'saved' ? 'Saved' : 'Syncing'}</span>
+            </div>
+            <div className="exam-topbar-progress-pill">
+              {completed} / {gradableQuestions.length} answered
+            </div>
           </div>
-          <div className={'timer-chip ' + (seconds < 300 && !isPaused ? 'urgent' : '')} role="timer" aria-label={'Time remaining ' + timeText}>
-            {isPaused ? <Hourglass size={16} /> : isFrozen ? <Lock size={16} /> : <Clock3 size={16} />}
-            <strong>{timeText}</strong>
-            <span>{isPaused ? 'paused' : isFrozen ? 'frozen' : 'remaining'}</span>
-          </div>
-          {teacherMode && onReturnTeacher && (
+          <div className="exam-topbar-right">
             <Button
               type="button"
+              className={'exam-tool-trigger ' + (calcOpen ? 'active' : '')}
               variant="secondary"
-              onClick={onReturnTeacher}
-              title="Exit student exam view and return directly to Teacher Studio"
-            >
-              <ArrowLeft size={14} /> Teacher view
-            </Button>
-          )}
-          <button
-            type="button"
-            className="icon-button"
-            onClick={() => setSoundMuted((m) => !m)}
-            title={soundMuted ? 'Unmute timed alerts' : 'Mute timed alerts'}
-            aria-label={soundMuted ? 'Unmute timed alerts' : 'Mute timed alerts'}
-          >
-            {soundMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </button>
-          <Button
-            type="button"
-            className={'exam-tool-trigger ' + (calcOpen ? 'active' : '')}
-            variant="secondary"
-            onClick={() => {
-              setCalcOpen((o) => !o);
-              setGeoOpen(false);
-            }}
-          >
-            <Calculator size={14} /> Calculator
-          </Button>
-          <Button
-            type="button"
-            className={'exam-tool-trigger ' + (geoOpen ? 'active' : '')}
-            variant="secondary"
-            onClick={() => {
-              setGeoOpen((o) => !o);
-              setCalcOpen(false);
-            }}
-          >
-            <LineChart size={14} /> GeoGebra
-          </Button>
-          {Boolean(onRequestTutorHint) && !isRunningInSeb() && assessment?.delivery_mode !== 'seb' && (
-            <Button
-              type="button"
-              className={'exam-tool-trigger tutor-mode-toggle ' + (tutorMode ? 'active' : '')}
-              variant="secondary"
-              aria-pressed={tutorMode}
-              title="Toggle hint-based AI guidance on practice questions before submitting"
-              onClick={() => setTutorMode((prev) => !prev)}
-            >
-              <Lightbulb size={14} /> Tutor Mode{tutorMode ? ': On' : ''}
-            </Button>
-          )}
-          {assessment?.delivery_mode === 'external' && safeLockdownUrl(assessment.lockdown_url || '') && (
-            <a
-              className="button secondary exam-lockdown-link"
-              href={safeLockdownUrl(assessment.lockdown_url)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <ExternalLink size={14} /> Lockdown app
-            </a>
-          )}
-          {assessment?.delivery_mode === 'focus' && (
-            <Button className="exam-fullscreen-trigger" variant="secondary" onClick={toggleFullscreen}>
-              {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}{' '}
-              {isFullscreen ? 'Exit full screen' : 'Full screen'}
-            </Button>
-          )}
-          <Button className="exam-shortcuts-trigger" variant="secondary" onClick={() => setChatOpen((o) => !o)}>
-            <MessageSquare size={14} /> Proctor chat
-            {chatMessages.length - lastSeenChatCount > 0
-              ? ` (${chatMessages.length - lastSeenChatCount} new)`
-              : chatMessages.length
-                ? ` (${chatMessages.length})`
-                : ''}
-          </Button>
-          <Button className="exam-shortcuts-trigger" variant="secondary" onClick={() => setShortcutsOpen((open) => !open)}>
-            <span>Shortcuts</span> <kbd>?</kbd>
-          </Button>
-          <Button className="exam-display-trigger" variant="secondary" onClick={() => setDisplayOpen((open) => !open)}>
-            <Settings2 size={14} /> Display
-          </Button>
-          {(!isRunningInSeb() && (assessment?.allow_resume !== false || assessment?.delivery_mode === 'browser')) && (
-            <Button
-              type="button"
-              variant="quiet"
-              title="Save your answers and leave — you can resume this attempt later"
-              onClick={async () => {
-                await saveDirtyRef.current?.();
-                writeLocalJson(activeAttemptKey(studentId || attempt.student_id), {
-                  ...attempt,
-                  student_id: studentId || attempt.student_id,
-                });
-                onExit();
+              onClick={() => {
+                setCalcOpen((o) => !o);
+                setGeoOpen(false);
               }}
+              title="Open scientific calculator"
             >
-              <Clock3 size={14} /> Save &amp; pause
+              <Calculator size={14} /> Calc
             </Button>
-          )}
-          <Button
-            variant="secondary"
-            disabled={submitLockedBySocratic}
-            title={
-              submitLockedBySocratic
-                ? 'Complete Socratic Interrogation dialogue until AI Examiner issues a final assessment first.'
-                : 'Submit completed assessment'
-            }
-            onClick={() => setConfirmSubmitOpen(true)}
-          >
-            {submitLockedBySocratic ? 'Complete Socratic first' : 'Submit paper'}
-          </Button>
+            <Button
+              type="button"
+              className={'exam-tool-trigger ' + (geoOpen ? 'active' : '')}
+              variant="secondary"
+              onClick={() => {
+                setGeoOpen((o) => !o);
+                setCalcOpen(false);
+              }}
+              title="Open GeoGebra graph workspace"
+            >
+              <LineChart size={14} /> GeoGebra
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => window.dispatchEvent(new CustomEvent('papertrail:open-flashcards'))}
+              title="Interactive flashcards for key assessment terms"
+            >
+              <BookMarked size={14} /> Flashcards
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setDisplayOpen((open) => !open)}
+              title="Display preferences & reading ruler"
+            >
+              <Settings2 size={14} /> Display
+            </Button>
+            <div className="exam-topbar-overflow-wrap">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setShortcutsOpen((open) => !open)}
+                title="More menu & shortcuts"
+              >
+                <span>More</span>
+              </Button>
+            </div>
+            <Button
+              variant="primary"
+              disabled={submitLockedBySocratic}
+              title={
+                submitLockedBySocratic
+                  ? 'Complete Socratic Interrogation dialogue first.'
+                  : 'Submit completed assessment'
+              }
+              onClick={() => setConfirmSubmitOpen(true)}
+            >
+              {submitLockedBySocratic ? 'Socratic required' : 'Submit paper'}
+            </Button>
+          </div>
         </header>
         {shortcutsOpen && (
           <div className="shortcut-popover" role="dialog" aria-label="Keyboard shortcuts">
@@ -3992,6 +4304,16 @@ function ExamAttempt({
               </select>
             </label>
             <Toggle
+              label="Calm timer (disable ticking seconds alert pulse)"
+              checked={Boolean(displayPrefs.calmTimer)}
+              onChange={(value) => setDisplayPrefs({ ...displayPrefs, calmTimer: value })}
+            />
+            <Toggle
+              label="Gentle pace hint (shows progress vs time left)"
+              checked={Boolean(displayPrefs.paceHint)}
+              onChange={(value) => setDisplayPrefs({ ...displayPrefs, paceHint: value })}
+            />
+            <Toggle
               label="Reading ruler band (follows pointer)"
               checked={Boolean(displayPrefs.readingRuler)}
               onChange={(value) => setDisplayPrefs({ ...displayPrefs, readingRuler: value })}
@@ -4013,9 +4335,13 @@ function ExamAttempt({
           aria-valuemax={Math.max(1, gradableQuestions.length)}
         >
           <div className="exam-progress-info">
-            <span>
+            <span className="exam-progress-text">
               Progress: <strong>{completed}</strong> / {gradableQuestions.length} questions completed
-              {gradableQuestions.length > 0 && completed === gradableQuestions.length ? ' · Ready to submit!' : ''}
+              {gradableQuestions.length > 0 && completed === gradableQuestions.length && (
+                <span className="pt-ready-banner" key="exam-ready">
+                  <AnimatedCheckBadge variant="completion" size={14} label="Ready to submit!" />
+                </span>
+              )}
             </span>
             <strong>{Math.round((completed / Math.max(1, gradableQuestions.length)) * 100)}%</strong>
           </div>
@@ -4073,7 +4399,7 @@ function ExamAttempt({
           {notice}
         </Notice>
       )}
-      {seconds <= 0 && !timeUpModalOpen && !assessment?.auto_submit && (
+      {!isUntimed && seconds <= 0 && !timeUpModalOpen && !assessment?.auto_submit && (
         <div className="frozen-banner">
           <span>
             <Lock size={15} /> Time is up — this paper is frozen and read-only.
@@ -4553,29 +4879,47 @@ function ExamAttempt({
                     </>
                   )}
 
+                  {!isRunningInSeb() &&
+                    assessment?.delivery_mode !== 'seb' &&
+                    isAiOffTask &&
+                    question &&
+                    isGradableQuestion(question) && (
+                      <div className="exam-ai-rule-strip tone-neutral" role="note" data-testid="student-ai-rule-banner">
+                        <ShieldCheck size={14} />
+                        <span>
+                          <strong>{taskAiMeta.label}:</strong> {taskAiMeta.studentBanner}
+                        </span>
+                      </div>
+                    )}
+
                   {tutorMode &&
+                    !isAiOffTask &&
                     onRequestTutorHint &&
                     !isRunningInSeb() &&
                     assessment?.delivery_mode !== 'seb' &&
                     question &&
                     isGradableQuestion(question) && (
-                    <div className="tutor-hint-bar" role="region" aria-label="Tutor Mode hint guidance">
+                    <div className="tutor-hint-bar" role="region" aria-label="Assistant guardrail guidance" data-testid="student-ai-rule-banner">
                       <div className="tutor-hint-bar-copy">
                         <Lightbulb size={15} />
                         <div>
-                          <strong>Tutor Mode active</strong>
-                          <span>
-                            Request a step-by-step hint before submitting — your AI tutor will guide your thinking without giving away the final answer.
-                          </span>
+                          <strong>{taskAiMeta.label}</strong>
+                          <span>{taskAiMeta.studentBanner}</span>
                         </div>
                       </div>
                       <div className="tutor-hint-actions">
                         {(
-                          [
-                            { id: 'concept', label: 'Conceptual hint' },
-                            { id: 'next_step', label: 'Next step' },
-                            { id: 'check', label: 'Check my draft' },
-                          ] as const
+                          taskAiLevel === 'coach'
+                            ? [
+                                { id: 'concept', label: 'Clarify the prompt' },
+                                { id: 'check', label: 'Review my draft' },
+                                { id: 'verify', label: 'Verification check' },
+                              ]
+                            : [
+                                { id: 'concept', label: 'Conceptual hint' },
+                                { id: 'next_step', label: 'Next step' },
+                                { id: 'check', label: 'Check my draft' },
+                              ]
                         ).map((item) => (
                           <button
                             key={item.id}
@@ -4588,20 +4932,39 @@ function ExamAttempt({
                               const draft = answerText(answers[question.id]).trim();
                               const instruction =
                                 item.id === 'concept'
-                                  ? `Give me a concise conceptual hint (Hint #${nextLevel}) to unpack what this question is asking.`
+                                  ? `Give me a concise conceptual nudge (Step #${nextLevel}) to unpack what this question asks.`
                                   : item.id === 'next_step'
-                                    ? `Guide me toward just the next logical step (Hint #${nextLevel}) without completing the full solution.`
-                                    : draft
-                                      ? `Review my draft direction and point out one strength and one gap to fix before I submit — do NOT write the final answer for me.`
-                                      : `I haven't started writing yet. Ask me 2 guiding questions to help me structure my first paragraph or step.`;
+                                    ? taskAiLevel === 'open'
+                                      ? `Walk me through the next logical step with a parallel example (Step #${nextLevel}).`
+                                      : `Guide me toward just the next logical step (Hint #${nextLevel}) without completing the full solution.`
+                                    : item.id === 'verify'
+                                      ? `Ask me 1 verification question so I can check my own reasoning against the standard.`
+                                      : draft
+                                        ? `Review my draft direction and point out one strength and one gap to fix before I submit — do NOT write the final answer for me.`
+                                        : `I haven't started writing yet. Ask me 2 guiding questions to help me structure my first step.`;
+                              const guardrailPolicy =
+                                taskAiLevel === 'coach'
+                                  ? 'COACH GUARDRAIL: Ask clarifying questions, highlight unclear reasoning, and review the student draft without authoring paragraphs or giving the final answer.'
+                                  : taskAiLevel === 'open'
+                                    ? 'OPEN EXPLORATION MODE: Explain underlying concepts clearly with a parallel worked example, and end with one short check-your-work question.'
+                                    : 'STRICT HINTS-ONLY GUARDRAIL: Never reveal the complete final answer, solved numerical result, or copy-pasteable essay. Give brief, Socratic hints matched to the marks.';
                               onRequestTutorHint({
-                                prompt: `[Tutor Mode · Q${question.label || current + 1}] ${instruction}`,
+                                prompt: `[${taskAiMeta.shortLabel} · Q${question.label || current + 1}] ${instruction}`,
                                 contextOverride: [
-                                  'STRICT TUTOR MODE RULE: Never reveal the complete final answer, solved numerical result, or copy-pasteable essay. Give brief, encouraging, Socratic hint-based guidance calibrated to the student mark allocation.',
+                                  guardrailPolicy,
                                   `Assessment: ${assessment?.title || 'Practice paper'} (${assessment?.subject_name || assessment?.subject_label || 'TEA'})`,
                                   `Question ${question.label || current + 1} (${question.marks ?? 1} marks): ${String(question.prompt || '').slice(0, 1200)}`,
                                   draft ? `Student current draft: ${draft.slice(0, 1000)}` : 'Student current draft: (blank)',
                                 ].join('\n'),
+                                studentContext: {
+                                  subject: assessment?.subject_name || assessment?.subject_label || assessment?.title || '',
+                                  grade: assessment?.ib_programme || '',
+                                  topic: assessment?.topic || '',
+                                  criterion: guardrailMeta?.rubricTitle || question?.criteria?.[0]?.name || '',
+                                  draftExcerpt: draft.slice(0, 500),
+                                  questionPrompt: String(question.prompt || '').slice(0, 420),
+                                  aiSupportLevel: taskAiLevel,
+                                },
                               });
                             }}
                           >
@@ -4632,7 +4995,7 @@ function ExamAttempt({
         </section>
       </div>
 
-      {seconds <= 0 && timeUpModalOpen && !assessment?.auto_submit && (
+      {!isUntimed && seconds <= 0 && timeUpModalOpen && !assessment?.auto_submit && (
         <div className="frozen-timeup-overlay" role="dialog" aria-modal="true" aria-label="Time is up">
           <div className="frozen-timeup-card">
             <div className="frozen-timeup-icon">
@@ -5109,7 +5472,7 @@ function ExamAnswer({
     setProofCheckBusy(true);
     setProofCheckResult('');
     try {
-      const res = await invokeLearningAI(null, {
+      const res = await invokeLearningAI(workspace?.rawSb ?? null, {
         task: 'proof_step_check',
         prompt: question.prompt || '',
         steps: proofSteps.map((s, i) => ({ step: i + 1, statement: s.statement, justification: s.justification })),
@@ -5526,6 +5889,9 @@ function PublishedResults({
     () => loadAssessmentPhilosophy().gradeRevealMode === 'immediate',
   );
   const [selfPrediction, setSelfPrediction] = useState<StudentSelfPrediction | null>(null);
+  const [mistakeBank, setMistakeBank] = useState<MistakeBankEntry[]>(() =>
+    loadMistakeBank(String(attempt?.student_id || 'local')),
+  );
 
   const studyPlan = useMemo(
     () => savedPlans.find((p) => p.id === activePlanId) || savedPlans[0] || null,
@@ -6052,12 +6418,29 @@ function PublishedResults({
                     <label className="study-plan-check-row">
                       <input
                         type="checkbox"
+                        className="pt-study-native-checkbox"
                         checked={checked}
                         onChange={() => {
                           toggleStudyPlanTopicCheck(planOwnerId, studyPlan.id, key);
                           setSavedPlans(getSavedPlansForAssessment(planOwnerId, assessmentKey));
                         }}
                       />
+                      <span
+                        className={`pt-study-check ${checked ? 'is-checked' : ''}`}
+                        key={`study-check-${key}-${checked ? 'on' : 'off'}`}
+                        aria-hidden="true"
+                      >
+                        <svg viewBox="0 0 16 16" fill="none">
+                          <path
+                            className="pt-check-path"
+                            d="M3.5 8.5L6.5 11.5L12.5 5"
+                            stroke="currentColor"
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
                       <strong>{area.topic}</strong>
                     </label>
                     <p>{area.why}</p>
@@ -6198,15 +6581,34 @@ function PublishedResults({
                 question.practice_correct === null ? (
                   <span>Self-check</span>
                 ) : (
-                  <span>
-                    {question.practice_correct ? 'Matched' : 'Revisit'} ·{' '}
-                    {question.practice_correct ? question.marks : 0}/{question.marks}
+                  <span
+                    className={`pt-verify-pill ${question.practice_correct ? 'is-verified' : 'is-revisit'}`}
+                  >
+                    <AnimatedCheckBadge
+                      variant={question.practice_correct ? 'verified' : 'revisit'}
+                      size={14}
+                      label={`${question.practice_correct ? 'Matched' : 'Revisit'} · ${
+                        question.practice_correct ? question.marks : 0
+                      }/${question.marks}`}
+                    />
                   </span>
                 )
               ) : (
                 !peerPublishedOnly &&
                 results.assessment.reveal_marks && (
-                  <span>
+                  <span
+                    className={`pt-verify-pill ${
+                      question.marks_awarded != null && Number(question.marks_awarded) >= Number(question.marks)
+                        ? 'is-verified'
+                        : ''
+                    }`}
+                  >
+                    {question.marks_awarded != null && (
+                      <AnimatedCheckBadge
+                        variant={Number(question.marks_awarded) >= Number(question.marks) ? 'verified' : 'completion'}
+                        size={13}
+                      />
+                    )}
                     {question.marks_awarded ?? '—'} / {question.marks}
                   </span>
                 )
@@ -6233,7 +6635,13 @@ function PublishedResults({
           <MathText as="p" text={question.prompt} />
           {practiceReview && question.practice_correct !== null && (
             <div className={'practice-answer-status ' + (question.practice_correct ? 'correct' : 'missed')}>
-              <strong>{question.practice_correct ? 'You matched the answer guide.' : 'Use this one for another try.'}</strong>
+              <div className="practice-answer-status-head">
+                <AnimatedCheckBadge
+                  variant={question.practice_correct ? 'verified' : 'revisit'}
+                  size={15}
+                />
+                <strong>{question.practice_correct ? 'You matched the answer guide.' : 'Use this one for another try.'}</strong>
+              </div>
               {question.answer_key && (
                 <>
                   <p>
@@ -6245,15 +6653,37 @@ function PublishedResults({
               )}
             </div>
           )}
-          {results.assessment.reveal_marks && !practiceReview && question.criteria?.length > 0 && (
-            <div className="criterion-result-list">
-              {question.criteria.map((item: any, criterionIndex: number) => (
-                <span key={criterionIndex}>
-                  {item.name}: {item.marks_awarded ?? '—'} / {item.max_marks}
-                </span>
-              ))}
-            </div>
-          )}
+          {results.assessment.reveal_marks && !practiceReview && question.criteria?.length > 0 && (() => {
+            const bands = buildCriterionBreakdownBands(question.criteria);
+            return (
+              <div className="rubric-breakdown-panel" aria-label="Analytic Rubric Breakdown">
+                <div className="rubric-breakdown-head">
+                  <span>Analytic Rubric Breakdown</span>
+                  <span className="muted tabular-nums">{bands.length} {bands.length === 1 ? 'criterion' : 'criteria'}</span>
+                </div>
+                {bands.map((band, criterionIndex) => (
+                  <div className="rubric-band-row" key={criterionIndex}>
+                    <div className="rubric-band-top">
+                      <strong>{band.name}</strong>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        <span className={`rubric-band-label tone-${band.bandTone}`}>{band.bandLabel}</span>
+                        <span className="tabular-nums">
+                          {band.awarded ?? '—'} / {band.maxMarks}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="rubric-band-bar">
+                      <div
+                        className={`rubric-band-bar-fill tone-${band.bandTone}`}
+                        style={{ width: `${band.percent ?? 0}%` }}
+                      />
+                    </div>
+                    <small className="muted">{band.gapNote}</small>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
           {results.assessment.reveal_responses && (
             <div className="result-response">
               <span>YOUR RESPONSE</span>
@@ -6294,6 +6724,74 @@ function PublishedResults({
               </div>
             </div>
           )}
+          {!peerPublishedOnly && (() => {
+            const mistakeId = `${attempt.id}:${question.id}`;
+            const savedToBank = mistakeBank.some((m) => m.id === mistakeId);
+            const lostNote = practiceReview
+              ? question.practice_correct
+                ? 'Matched guide'
+                : `0/${question.marks} auto-check`
+              : `${question.marks_awarded ?? '—'}/${question.marks} marks`;
+            return (
+              <div className="result-question-learn-actions">
+                {onLaunchAdaptiveDrill && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      onLaunchAdaptiveDrill({
+                        subject: results.assessment.subject || 'General',
+                        topic: String(question.prompt || results.assessment.title || '').slice(0, 72),
+                        board: inferredBoard,
+                        rigor: comebackRoadmap.recommendedRigor,
+                        weakSpots: [
+                          {
+                            label: question.label || String(index + 1),
+                            promptPreview: String(question.prompt || '').slice(0, 140),
+                            lostMarks: Math.max(
+                              0,
+                              Number(question.marks || 0) - Number(question.marks_awarded ?? (question.practice_correct ? question.marks : 0)),
+                            ),
+                            misconceptionHint: question.feedback || question.explanation || 'Targeted variant practice',
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    <RefreshCw size={13} /> Retry similar question
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant={savedToBank ? 'secondary' : 'quiet'}
+                  onClick={() => {
+                    const next = savedToBank
+                      ? removeMistakeBankEntry(mistakeBank, mistakeId)
+                      : upsertMistakeBankEntry(mistakeBank, {
+                          id: mistakeId,
+                          subject: results.assessment.subject || 'General',
+                          assessmentTitle: results.assessment.title || 'Assessment',
+                          label: question.label || String(index + 1),
+                          topicOrStandard: question.bloom_level || results.assessment.subject || 'Review',
+                          promptPreview: String(question.prompt || '').slice(0, 160),
+                          lostMarksNote: lostNote,
+                        });
+                    setMistakeBank(next);
+                    saveMistakeBank(planOwnerId, next);
+                    setNoticeTone('success');
+                    setNotice(
+                      savedToBank
+                        ? `Removed Q${question.label || index + 1} from Mistake Bank.`
+                        : `Saved Q${question.label || index + 1} to your Mistake Bank on Home.`,
+                    );
+                  }}
+                >
+                  <BookMarked size={13} />
+                  {savedToBank ? 'Saved in Mistake Bank' : 'Save to Mistake Bank'}
+                </Button>
+              </div>
+            );
+          })()}
         </article>
         );
       })}

@@ -1,10 +1,15 @@
-import { sanitizePdfText } from './rubricExport';
-import { hexToRgbTuple } from './teacherAvatar';
+import { sanitizePdfText } from './rubricExport.ts';
+import { hexToRgbTuple } from './teacherAvatar.ts';
+import {
+  type AcademicEmblemId,
+  drawAcademicLogoToPdf,
+  sanitizeSchoolLogoDataUrl,
+} from './schoolBranding.ts';
 import {
   AchievementScaleDefinition,
   BUILT_IN_ACHIEVEMENT_SCALES,
   evaluatePointsVsAchievement,
-} from './achievementScale';
+} from './achievementScale.ts';
 
 export type AssessmentPdfPreset =
   | 'student_copy'
@@ -18,6 +23,10 @@ export interface AssessmentPdfOptions {
   scale?: AchievementScaleDefinition;
   versionLabel?: string;
   institutionName?: string;
+  departmentLine?: string;
+  emblemId?: AcademicEmblemId;
+  logoDataUrl?: string;
+  showGovernanceFooter?: boolean;
   authorName?: string;
   accentHex?: string;
   invigilatorNotes?: string;
@@ -113,6 +122,11 @@ export async function generateFormattedAssessmentPdf(
   const totalMarks = Number(assessment?.total_marks ?? assessment?.marks ?? computedMarks) || computedMarks;
   const versionLabel = sanitizePdfText(options.versionLabel || 'v1.0');
   const institution = sanitizePdfText(options.institutionName || 'Papertrail Academic Studio');
+  const departmentLine = sanitizePdfText(options.departmentLine || '');
+  const emblemId: AcademicEmblemId = options.emblemId || 'shield_crest';
+  const safeLogoUrl = sanitizeSchoolLogoDataUrl(options.logoDataUrl);
+  const hasHeaderEmblem = Boolean(safeLogoUrl || emblemId !== 'none');
+  const showGovernanceFooter = options.showGovernanceFooter !== false;
   const author = sanitizePdfText(options.authorName || '');
   const code = sanitizePdfText(String(assessment?.code || '').toUpperCase());
   const generatedDate = new Date().toLocaleDateString('en-US', {
@@ -134,28 +148,74 @@ export async function generateFormattedAssessmentPdf(
 
   const drawPageChrome = (num: number) => {
     doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
-    doc.rect(0, 0, pageW, 9, 'F');
+    doc.rect(0, 0, pageW, num === 1 ? 8 : 6, 'F');
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
-    doc.text(`${institution.toUpperCase()}  |  ${presetTitles[options.preset]}`, margin, 28);
+    if (num === 1) {
+      const logoSize = 36;
+      const logoDrawn = hasHeaderEmblem
+        ? drawAcademicLogoToPdf(doc, {
+            x: margin,
+            y: 18,
+            size: logoSize,
+            emblemId,
+            schoolName: institution,
+            accentRgb,
+            logoDataUrl: safeLogoUrl,
+          })
+        : false;
+      const textX = margin + (logoDrawn ? logoSize + 11 : 0);
+      const rightMetaW = 145;
+      const schoolTextW = Math.max(140, contentW - (logoDrawn ? logoSize + 11 : 0) - rightMetaW);
 
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(105, 112, 124);
-    const metaRight = [author, generatedDate, versionLabel, `Page ${num}`].filter(Boolean).join('  ·  ');
-    doc.text(sanitizePdfText(metaRight), pageW - margin, 28, { align: 'right' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      const instLines = doc.splitTextToSize(institution.toUpperCase(), schoolTextW);
+      doc.text(instLines.slice(0, 2), textX, 30);
+
+      if (departmentLine) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.2);
+        doc.setTextColor(96, 104, 118);
+        const deptY = instLines.length > 1 ? 52 : 43;
+        doc.text(doc.splitTextToSize(departmentLine, schoolTextW)[0] || '', textX, deptY);
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.text(presetTitles[options.preset], pageW - margin, 29, { align: 'right' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(105, 112, 124);
+      const metaRight = [author, generatedDate, versionLabel, `Page ${num}`].filter(Boolean).join('  ·  ');
+      doc.text(sanitizePdfText(metaRight), pageW - margin, 42, { align: 'right' });
+
+      doc.setDrawColor(214, 218, 224);
+      doc.setLineWidth(0.75);
+      doc.line(margin, 61, pageW - margin, 61);
+    } else {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.text(`${institution.toUpperCase()}  |  ${presetTitles[options.preset]}`, margin, 26);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(105, 112, 124);
+      const metaRight = [author, generatedDate, versionLabel, `Page ${num}`].filter(Boolean).join('  ·  ');
+      doc.text(sanitizePdfText(metaRight), pageW - margin, 26, { align: 'right' });
+    }
 
     doc.setDrawColor(214, 218, 224);
     doc.setLineWidth(0.5);
     doc.line(margin, pageH - 30, pageW - margin, pageH - 30);
-    doc.setFontSize(7.5);
-    doc.setTextColor(120, 126, 136);
-    doc.text(
-      sanitizePdfText(`${title}  ·  ${subject} (${level})  ·  Raw Points & Achievement Levels distinguished explicitly`),
-      margin,
-      pageH - 18,
-    );
+    doc.setFontSize(7.4);
+    doc.setTextColor(115, 122, 134);
+    const footerCopy = showGovernanceFooter
+      ? `${title}  ·  ${subject} (${level})  ·  Human-confirmed grading · Points & Achievement Levels separate`
+      : `${title}  ·  ${subject} (${level})`;
+    doc.text(sanitizePdfText(footerCopy), margin, pageH - 18);
     if (code) {
       doc.text(`Code: ${code}`, pageW - margin, pageH - 18, { align: 'right' });
     }
@@ -166,7 +226,7 @@ export async function generateFormattedAssessmentPdf(
       doc.addPage();
       pageNum++;
       drawPageChrome(pageNum);
-      y = 48;
+      y = 46;
     }
   };
 
@@ -193,15 +253,16 @@ export async function generateFormattedAssessmentPdf(
 
   drawPageChrome(pageNum);
 
-  // Title block
+  // Title block below letterhead
   const hasQr = Boolean(options.includeDigitalLink && options.digitalUrl);
   const titleW = hasQr ? contentW - 76 : contentW;
+  const titleStartY = 82;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
+  doc.setFontSize(17.5);
   doc.setTextColor(18, 24, 34);
   const titleLines = doc.splitTextToSize(title, titleW);
-  doc.text(titleLines, margin, 54);
-  y = 54 + titleLines.length * 20;
+  doc.text(titleLines, margin, titleStartY);
+  y = titleStartY + titleLines.length * 20;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -216,10 +277,10 @@ export async function generateFormattedAssessmentPdf(
   y += 14;
 
   if (hasQr && options.digitalUrl) {
-    drawVectorQrStub(doc, options.digitalUrl, pageW - margin - 52, 42, 50, accentRgb);
+    drawVectorQrStub(doc, options.digitalUrl, pageW - margin - 52, 70, 48, accentRgb);
     doc.setFontSize(6.5);
     doc.setTextColor(90, 96, 108);
-    doc.text('Digital version', pageW - margin - 27, 101, { align: 'center' });
+    doc.text('Digital version', pageW - margin - 28, 127, { align: 'center' });
     doc.setFontSize(8);
     doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.text(sanitizePdfText(`Digital link: ${options.digitalUrl}`), margin, y);

@@ -29,6 +29,11 @@ import {
   redactPreviewForScheduledTest,
 } from '../lib/paperUtils.ts';
 import { hashSebQuitPassword } from '../lib/sebHash.ts';
+import { computeInitialDeadline } from '../lib/examTimingEngine.ts';
+import {
+  applyPaperRandomization,
+  type RandomizationMode,
+} from '../lib/paperRandomizationEngine.ts';
 
 function generateShareCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -421,7 +426,14 @@ export async function getAssessmentForEdit(ownerUid: string, assessmentId: strin
       .from(questions)
       .where(eq(questions.assessmentId, assessmentId))
       .orderBy(asc(questions.position));
-    return { paper, questions: qRows };
+    const qFlags = (paper.blueprintJson && typeof paper.blueprintJson === 'object'
+      ? (paper.blueprintJson as Record<string, any>).question_flags
+      : null) as Record<string, { lock_position?: boolean; randomize_values?: boolean }> | null;
+    const hydratedQs = qRows.map((q) => {
+      const f = qFlags?.[q.id];
+      return f ? { ...q, lock_position: Boolean(f.lock_position), randomize_values: Boolean(f.randomize_values) } : q;
+    });
+    return { paper, questions: hydratedQs };
   } catch (error) {
     throw wrapDbError('get assessment', error);
   }
@@ -474,6 +486,7 @@ export async function lookupAssessmentSebConfig(code: string): Promise<{
   configKeyHash: string;
   requireHash: boolean;
   quitPasswordHash: string;
+  allowStandardBrowser: boolean;
   lockdownUrl: string | null;
 } | null> {
   try {
@@ -489,6 +502,7 @@ export async function lookupAssessmentSebConfig(code: string): Promise<{
         configKeyHash: assessments.sebConfigKeyHash,
         requireHash: assessments.sebRequireHash,
         quitPasswordHash: assessments.sebQuitPasswordHash,
+        allowStandardBrowser: assessments.sebAllowStandardBrowser,
         lockdownUrl: assessments.lockdownUrl,
       })
       .from(assessments)
@@ -505,6 +519,7 @@ export async function lookupAssessmentSebConfig(code: string): Promise<{
       configKeyHash: row.configKeyHash || '',
       requireHash: Boolean(row.requireHash),
       quitPasswordHash: row.quitPasswordHash || '',
+      allowStandardBrowser: Boolean(row.allowStandardBrowser),
       lockdownUrl: row.lockdownUrl,
     };
   } catch {
@@ -522,6 +537,7 @@ export async function getAttemptSebConfig(
   browserExamKey: string;
   configKeyHash: string;
   requireHash: boolean;
+  allowStandardBrowser: boolean;
 } | null> {
   try {
     const [row] = await db
@@ -532,6 +548,7 @@ export async function getAttemptSebConfig(
         browserExamKey: assessments.sebBrowserExamKey,
         configKeyHash: assessments.sebConfigKeyHash,
         requireHash: assessments.sebRequireHash,
+        allowStandardBrowser: assessments.sebAllowStandardBrowser,
       })
       .from(attempts)
       .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
@@ -545,9 +562,25 @@ export async function getAttemptSebConfig(
       browserExamKey: row.browserExamKey || '',
       configKeyHash: row.configKeyHash || '',
       requireHash: Boolean(row.requireHash),
+      allowStandardBrowser: Boolean(row.allowStandardBrowser),
     };
   } catch {
     return null;
+  }
+}
+
+export async function updateAssessmentSebTestingBypass(code: string, enabled: boolean): Promise<boolean> {
+  try {
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode) return false;
+    const updated = await db
+      .update(assessments)
+      .set({ sebAllowStandardBrowser: Boolean(enabled), updatedAt: new Date() })
+      .where(eq(assessments.code, cleanCode))
+      .returning({ id: assessments.id });
+    return updated.length > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -600,7 +633,7 @@ export async function saveAssessmentWithQuestions(
       topic: String(input.paper.topic || ''),
       grade: String(input.paper.grade || ''),
       instructions: String(input.paper.instructions || ''),
-      durationMinutes: safeFiniteInt(input.paper.duration_minutes, 60, 1, 600),
+      durationMinutes: safeFiniteInt(input.paper.duration_minutes, 60, 0, 600),
       status: String(input.paper.status || (practiceOnly ? 'open' : 'draft')),
       practiceOnly,
       multipleAttempts,
@@ -619,6 +652,9 @@ export async function saveAssessmentWithQuestions(
       sebBrowserExamKey: practiceOnly ? '' : String(input.paper.seb_browser_exam_key || '').trim(),
       sebConfigKeyHash: practiceOnly ? '' : String(input.paper.seb_config_key_hash || '').trim(),
       sebRequireHash: practiceOnly ? false : Boolean(input.paper.seb_require_hash),
+      sebAllowStandardBrowser: practiceOnly
+        ? false
+        : Boolean(input.paper.seb_allow_browser ?? input.paper.seb_allow_standard_browser),
       examStakes: String(input.paper.exam_stakes || 'FA'),
       weightPercent: safeFiniteFloat(input.paper.weight_percent, 100, 0, 100),
       scheduledStartAt: safeOptionalDate(input.paper.scheduled_start_at),
@@ -669,14 +705,23 @@ export async function saveAssessmentWithQuestions(
         .returning();
       savedPaper = updated;
     } else {
+      const requestedCodeRaw = String(input.paper.seb_draft_code || input.paper.code || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '');
+      const requestedCode =
+        !practiceOnly && requestedCodeRaw.length >= 4 && requestedCodeRaw.length <= 16
+          ? requestedCodeRaw
+          : '';
       let inserted = null;
-      for (let trial = 0; trial < 4; trial += 1) {
+      for (let trial = 0; trial < 5; trial += 1) {
+        const candidateCode = trial === 0 && requestedCode ? requestedCode : generateShareCode();
         try {
           const [row] = await db
             .insert(assessments)
             .values({
               ...values,
-              code: generateShareCode(),
+              code: candidateCode,
             })
             .returning();
           inserted = row;
@@ -773,6 +818,31 @@ export async function saveAssessmentWithQuestions(
       const toDelete = existingQs.filter((q) => !incomingIds.has(q.id)).map((q) => q.id);
       if (toDelete.length) {
         await db.delete(questions).where(inArray(questions.id, toDelete));
+      }
+
+      // Persist per-question randomization flags safely inside assessment.blueprintJson without DDL changes
+      const questionFlags: Record<string, { lock_position?: boolean; randomize_values?: boolean }> = {};
+      for (const { q, qId } of preparedQuestions) {
+        if (q?.lock_position || q?.randomize_values) {
+          questionFlags[qId] = {
+            ...(q.lock_position ? { lock_position: true } : {}),
+            ...(q.randomize_values ? { randomize_values: true } : {}),
+          };
+        }
+      }
+      const nextBlueprint =
+        savedPaper.blueprintJson && typeof savedPaper.blueprintJson === 'object'
+          ? { ...(savedPaper.blueprintJson as Record<string, any>), question_flags: questionFlags }
+          : Object.keys(questionFlags).length
+            ? { question_flags: questionFlags }
+            : null;
+      if (nextBlueprint) {
+        const [bpUpdated] = await db
+          .update(assessments)
+          .set({ blueprintJson: nextBlueprint })
+          .where(eq(assessments.id, savedPaper.id))
+          .returning();
+        if (bpUpdated) savedPaper = bpUpdated;
       }
     }
 
@@ -941,7 +1011,7 @@ export async function joinAssessmentAttempt(studentUid: string, studentName: str
         studentName: studentName || 'Student',
         joinedAt: now,
         startedAt: now,
-        endsAt: new Date(now.getTime() + paper.durationMinutes * 60000),
+        endsAt: computeInitialDeadline(paper.durationMinutes, now.getTime()),
         status: 'joined',
         extraTimeMinutes: 0,
         questionIds: null,
@@ -972,7 +1042,7 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
 
     const active = previous.find((a) => a.status === 'in_progress');
     if (active) {
-      if (active.endsAt <= new Date()) {
+      if (paper.durationMinutes > 0 && active.endsAt <= new Date()) {
         if (paper.autoSubmit) {
           await db
             .update(attempts)
@@ -1000,7 +1070,7 @@ export async function startOrResumeAttempt(studentUid: string, studentName: stri
     }
 
     const now = new Date();
-    const endsAt = new Date(now.getTime() + paper.durationMinutes * 60000);
+    const endsAt = computeInitialDeadline(paper.durationMinutes, now.getTime());
     const joinedRow = previous.find((a) => a.status === 'joined');
     if (joinedRow) {
       const [promoted] = await db
@@ -1065,7 +1135,7 @@ export async function startTargetedRetry(studentUid: string, studentName: string
     const selectedIds = [...new Set(questionIds.map(String))].filter((id) => validIds.has(id));
     if (!selectedIds.length) throw new Error('Choose at least one valid question to retry.');
 
-    const endsAt = new Date(Date.now() + paper.durationMinutes * 60000);
+    const endsAt = computeInitialDeadline(paper.durationMinutes, Date.now());
     const [created] = await db
       .insert(attempts)
       .values({
@@ -1152,32 +1222,54 @@ export async function getAttemptExamBundle(studentUid: string, attemptId: string
       ? allQs.filter((q) => attempt.questionIds!.includes(q.id))
       : allQs;
 
+    const bp = (paper.blueprintJson && typeof paper.blueprintJson === 'object' ? paper.blueprintJson : {}) as Record<string, any>;
+    const randMode = (['fixed', 'shuffle', 'ai_variants'].includes(String(bp.randomization_mode || ''))
+      ? String(bp.randomization_mode)
+      : 'fixed') as RandomizationMode;
+    const qFlags = (bp.question_flags || {}) as Record<string, { lock_position?: boolean; randomize_values?: boolean }>;
+    const aiVariantOverrides = (bp.attempt_variants?.[attempt.id] || undefined) as Record<string, any> | undefined;
+
+    const mappedForRand = visibleQs.map((q) => {
+      const f = qFlags[q.id] || {};
+      return {
+        id: q.id,
+        assessment_id: q.assessmentId,
+        position: q.position,
+        parent_id: q.parentId || '',
+        subpart_style: q.subpartStyle || 'alpha',
+        label: q.label,
+        prompt: q.prompt,
+        source: q.source,
+        image_data_url: q.imageDataUrl,
+        media_caption: q.mediaCaption || '',
+        video_data_url: q.videoDataUrl || '',
+        youtube_url: q.youtubeUrl || '',
+        youtube_start: Number(q.youtubeStart ?? 0),
+        youtube_end: Number(q.youtubeEnd ?? 0),
+        geogebra_config: q.geogebraConfig || '',
+        graph_config: q.graphConfig || '',
+        split_stimulus: Boolean(q.splitStimulus),
+        proof_mode: Boolean(q.proofMode),
+        bloom_level: q.bloomLevel || '',
+        reference_files: Array.isArray(q.referenceFilesJson) ? q.referenceFilesJson : [],
+        question_type: q.questionType,
+        options: q.options,
+        marks: q.marks,
+        answer_key: q.answerKey,
+        lock_position: Boolean(f.lock_position),
+        randomize_values: Boolean(f.randomize_values),
+      };
+    });
+
+    const randomized = applyPaperRandomization(mappedForRand, {
+      mode: randMode,
+      seed: `${attempt.id}:${studentUid}`,
+      shuffleChoices: bp.shuffle_choices !== false,
+      aiVariantOverrides,
+    });
+
     // Strip answer keys/explanations while in progress unless published or practice review
-    const sanitizedQs = visibleQs.map((q) => ({
-      id: q.id,
-      assessment_id: q.assessmentId,
-      position: q.position,
-      parent_id: q.parentId || '',
-      subpart_style: q.subpartStyle || 'alpha',
-      label: q.label,
-      prompt: q.prompt,
-      source: q.source,
-      image_data_url: q.imageDataUrl,
-      media_caption: q.mediaCaption || '',
-      video_data_url: q.videoDataUrl || '',
-      youtube_url: q.youtubeUrl || '',
-      youtube_start: Number(q.youtubeStart ?? 0),
-      youtube_end: Number(q.youtubeEnd ?? 0),
-      geogebra_config: q.geogebraConfig || '',
-      graph_config: q.graphConfig || '',
-      split_stimulus: Boolean(q.splitStimulus),
-      proof_mode: Boolean(q.proofMode),
-      bloom_level: q.bloomLevel || '',
-      reference_files: Array.isArray(q.referenceFilesJson) ? q.referenceFilesJson : [],
-      question_type: q.questionType,
-      options: q.options,
-      marks: q.marks,
-    }));
+    const sanitizedQs = randomized.questions.map(({ answer_key: _ak, lock_position: _lp, randomize_values: _rv, ...rest }) => rest);
 
     return {
       attempt,
@@ -1236,7 +1328,13 @@ export async function upsertAttemptResponses(
     if (attempt.isPaused) {
       throw new Error('This exam session is currently paused by your teacher.');
     }
-    if (attempt.endsAt.getTime() <= Date.now()) {
+    const [paperRow] = await db
+      .select({ durationMinutes: assessments.durationMinutes })
+      .from(assessments)
+      .where(eq(assessments.id, attempt.assessmentId))
+      .limit(1);
+    const isUntimed = paperRow?.durationMinutes === 0;
+    if (!isUntimed && attempt.endsAt.getTime() + SERVER_SUBMIT_GRACE_MS <= Date.now()) {
       throw new Error('This attempt deadline has passed or it is no longer accepting changes.');
     }
 
@@ -1279,7 +1377,17 @@ export async function upsertAttemptResponses(
 
 const SERVER_SUBMIT_GRACE_MS = 30_000;
 
-export async function submitAttempt(studentUid: string, attemptId: string) {
+export async function submitAttempt(
+  studentUid: string,
+  attemptId: string,
+  pendingItems?: Array<{
+    question_id: string;
+    answer: unknown;
+    flagged?: boolean;
+    confidence_wager?: number | null;
+    telemetry?: Record<string, unknown>;
+  }>,
+) {
   try {
     const [attempt] = await db
       .select()
@@ -1289,9 +1397,48 @@ export async function submitAttempt(studentUid: string, attemptId: string) {
     if (!attempt) throw new Error('Attempt not found.');
     if (attempt.status === 'submitted') return attempt;
 
+    const [paperRow] = await db
+      .select({ durationMinutes: assessments.durationMinutes, blueprintJson: assessments.blueprintJson })
+      .from(assessments)
+      .where(eq(assessments.id, attempt.assessmentId))
+      .limit(1);
+    const isUntimed = paperRow?.durationMinutes === 0;
     const nowMs = Date.now();
     const deadlineMs = attempt.endsAt.getTime();
-    const isPastGrace = nowMs > deadlineMs + SERVER_SUBMIT_GRACE_MS;
+    const isWithinSaveWindow = isUntimed || nowMs <= deadlineMs + SERVER_SUBMIT_GRACE_MS;
+
+    if (Array.isArray(pendingItems) && pendingItems.length > 0 && isWithinSaveWindow) {
+      for (const item of pendingItems) {
+        if (!isValidUuid(item?.question_id)) continue;
+        const rawWager = Number(item.confidence_wager);
+        const confidenceWager =
+          Number.isFinite(rawWager) && rawWager > 0 ? Math.max(10, Math.min(100, Math.round(rawWager))) : null;
+        const telemetryJson = normalizeTelemetryPayload(item.telemetry);
+
+        await db
+          .insert(responses)
+          .values({
+            attemptId: attempt.id,
+            questionId: item.question_id,
+            studentUid,
+            answerJson: item.answer ?? '',
+            flagged: Boolean(item.flagged),
+            confidenceWager,
+            telemetryJson,
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: [responses.attemptId, responses.questionId],
+            set: {
+              answerJson: item.answer ?? '',
+              flagged: Boolean(item.flagged),
+              confidenceWager,
+              telemetryJson,
+              updatedAt: new Date(),
+            },
+          });
+      }
+    }
 
     // Server-side grading for objective questions (answer keys never leave the server)
     const [paperQuestions, existingResponses] = await Promise.all([
@@ -1303,14 +1450,42 @@ export async function submitAttempt(studentUid: string, attemptId: string) {
       ? paperQuestions.filter((q) => attempt.questionIds!.includes(q.id))
       : paperQuestions;
 
+    const bp = (paperRow?.blueprintJson && typeof paperRow.blueprintJson === 'object'
+      ? paperRow.blueprintJson
+      : {}) as Record<string, any>;
+    const randMode = (['fixed', 'shuffle', 'ai_variants'].includes(String(bp.randomization_mode || ''))
+      ? String(bp.randomization_mode)
+      : 'fixed') as RandomizationMode;
+    const qFlags = (bp.question_flags || {}) as Record<string, { lock_position?: boolean; randomize_values?: boolean }>;
+    const randomizedForGrade = applyPaperRandomization(
+      visibleQuestions.map((q) => ({
+        id: q.id,
+        parent_id: q.parentId || '',
+        question_type: q.questionType,
+        prompt: q.prompt,
+        source: q.source,
+        options: q.options,
+        answer_key: q.answerKey,
+        lock_position: Boolean(qFlags[q.id]?.lock_position),
+        randomize_values: Boolean(qFlags[q.id]?.randomize_values),
+      })),
+      {
+        mode: randMode,
+        seed: `${attempt.id}:${studentUid}`,
+        shuffleChoices: bp.shuffle_choices !== false,
+        aiVariantOverrides: bp.attempt_variants?.[attempt.id],
+      },
+    );
+
     const respByQ = new Map(existingResponses.map((r) => [r.questionId, r]));
 
     for (const q of visibleQuestions) {
       if (!isGradableQuestion({ question_type: q.questionType })) continue;
       const existing = respByQ.get(q.id);
+      const effectiveAnswerKey = randomizedForGrade.variantMap[q.id]?.answer_key ?? q.answerKey;
       const graded = gradeObjectiveResponse({
         questionType: q.questionType,
-        answerKey: q.answerKey,
+        answerKey: effectiveAnswerKey,
         answer: existing?.answerJson ?? '',
         maxMarks: Number(q.marks || 0),
       });
@@ -1339,7 +1514,7 @@ export async function submitAttempt(studentUid: string, attemptId: string) {
       }
     }
 
-    const submittedAt = new Date(Math.min(nowMs, deadlineMs));
+    const submittedAt = new Date(isUntimed ? nowMs : Math.min(nowMs, deadlineMs));
     const [updated] = await db
       .update(attempts)
       .set({ status: 'submitted', submittedAt })
@@ -1535,12 +1710,36 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
       ? await db.select().from(criteria).where(eq(criteria.subjectId, paper.subjectId))
       : [];
 
-    const visibleQs = (
-      Array.isArray(attempt.questionIds) ? allQs.filter((q) => attempt.questionIds!.includes(q.id)) : allQs
-    ).map((q) => {
+    const rawVisibleQs = Array.isArray(attempt.questionIds)
+      ? allQs.filter((q) => attempt.questionIds!.includes(q.id))
+      : allQs;
+
+    const bp = (paper.blueprintJson && typeof paper.blueprintJson === 'object' ? paper.blueprintJson : {}) as Record<string, any>;
+    const randMode = (['fixed', 'shuffle', 'ai_variants'].includes(String(bp.randomization_mode || ''))
+      ? String(bp.randomization_mode)
+      : 'fixed') as RandomizationMode;
+    const qFlags = (bp.question_flags || {}) as Record<string, { lock_position?: boolean; randomize_values?: boolean }>;
+    const randomizedQs = applyPaperRandomization(
+      rawVisibleQs.map((q) => ({
+        ...q,
+        parent_id: q.parentId || '',
+        question_type: q.questionType,
+        answer_key: q.answerKey,
+        lock_position: Boolean(qFlags[q.id]?.lock_position),
+        randomize_values: Boolean(qFlags[q.id]?.randomize_values),
+      })),
+      {
+        mode: randMode,
+        seed: `${attempt.id}:${studentUid}`,
+        shuffleChoices: bp.shuffle_choices !== false,
+        aiVariantOverrides: bp.attempt_variants?.[attempt.id],
+      },
+    ).questions;
+
+    const visibleQs = randomizedQs.map((q) => {
       const resp = respRows.find((r) => r.questionId === q.id);
       const qPeers = publishedPeerRows.filter((p) => p.questionId === q.id);
-      const allocations = (q.criteriaJson || []).map((link) => {
+      const allocations = (q.criteriaJson || []).map((link: any) => {
         const crit = subjCriteria.find((c) => c.id === link.criterion_id);
         return {
           name: crit?.name || 'Criterion',
@@ -1591,7 +1790,7 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
             published_at: p.publishedAt ? p.publishedAt.toISOString() : null,
           };
         }),
-        answer_key: isPractice ? q.answerKey : '',
+        answer_key: isPractice ? q.answer_key : '',
         explanation: isPractice ? q.explanation : '',
         criteria: allocations,
       };
@@ -1616,6 +1815,136 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
   } catch (error: any) {
     if (error?.message?.includes('published') || error?.message?.includes('submitted')) throw error;
     throw wrapDbError('get published results', error);
+  }
+}
+
+export async function getStudentAttemptDiagnostics(studentUid: string, attemptId: string) {
+  try {
+    if (!isValidUuid(attemptId)) throw new Error('Invalid attempt ID.');
+    const [attempt] = await db
+      .select()
+      .from(attempts)
+      .where(and(eq(attempts.id, attemptId), eq(attempts.studentUid, studentUid)))
+      .limit(1);
+    if (!attempt || attempt.status !== 'submitted') {
+      throw new Error('Attempt not submitted yet.');
+    }
+
+    const [paper] = await db.select().from(assessments).where(eq(assessments.id, attempt.assessmentId)).limit(1);
+    if (!paper) throw new Error('Assessment not found.');
+
+    const [subj] = paper.subjectId
+      ? await db.select().from(subjects).where(eq(subjects.id, paper.subjectId)).limit(1)
+      : [null];
+
+    const [allQs, respRows] = await Promise.all([
+      db.select().from(questions).where(eq(questions.assessmentId, paper.id)).orderBy(asc(questions.position)),
+      db.select().from(responses).where(eq(responses.attemptId, attempt.id)),
+    ]);
+
+    const visibleQs = (
+      Array.isArray(attempt.questionIds) ? allQs.filter((q) => attempt.questionIds!.includes(q.id)) : allQs
+    ).filter((q) => isGradableQuestion({ question_type: q.questionType }));
+
+    const respByQ = new Map(respRows.map((r) => [r.questionId, r]));
+    const bySkill = new Map<
+      string,
+      {
+        topic: string;
+        bloom_level: string;
+        question_count: number;
+        flagged_count: number;
+        missed_count: number;
+        mastered_count: number;
+        dwell_seconds: number;
+      }
+    >();
+
+    let answeredCount = 0;
+    let flaggedCount = 0;
+    let autoGradedCount = 0;
+    let autoScore = 0;
+    let autoMax = 0;
+    const defaultTopic = paper.topic || subj?.name || paper.subjectLabel || paper.title || 'Core Concepts';
+
+    for (const q of visibleQs) {
+      const resp = respByQ.get(q.id);
+      const rawAns = resp?.answerJson;
+      const hasAnswer =
+        rawAns !== null &&
+        rawAns !== undefined &&
+        (typeof rawAns === 'string' ? rawAns.trim().length > 0 : Array.isArray(rawAns) ? rawAns.length > 0 : true);
+      if (hasAnswer) answeredCount += 1;
+      if (resp?.flagged) flaggedCount += 1;
+
+      const maxMarks = Math.max(0, Number(q.marks || 0));
+      let missed = false;
+      let mastered = false;
+      if (typeof resp?.marksAwarded === 'number' && maxMarks > 0) {
+        autoGradedCount += 1;
+        autoScore += Number(resp.marksAwarded);
+        autoMax += maxMarks;
+        if (Number(resp.marksAwarded) < maxMarks * 0.7) missed = true;
+        else mastered = true;
+      } else if (!hasAnswer || resp?.flagged) {
+        missed = true;
+      }
+
+      const sectionOrTopic = (q.source && q.source.length <= 60 ? q.source : '') || q.bloomLevel || defaultTopic;
+      const skillKey = `${sectionOrTopic}::${q.bloomLevel || 'Apply'}`;
+      const existing = bySkill.get(skillKey) || {
+        topic: sectionOrTopic,
+        bloom_level: q.bloomLevel || 'Application',
+        question_count: 0,
+        flagged_count: 0,
+        missed_count: 0,
+        mastered_count: 0,
+        dwell_seconds: 0,
+      };
+      existing.question_count += 1;
+      if (resp?.flagged) existing.flagged_count += 1;
+      if (missed) existing.missed_count += 1;
+      if (mastered) existing.mastered_count += 1;
+      const tel = (resp?.telemetryJson || {}) as Record<string, unknown>;
+      const focusMs = Number(tel.focusMs || 0);
+      if (Number.isFinite(focusMs) && focusMs > 0) {
+        existing.dwell_seconds += Math.round(focusMs / 1000);
+      }
+      bySkill.set(skillKey, existing);
+    }
+
+    const topicSignals = Array.from(bySkill.values()).map((entry) => ({
+      ...entry,
+      mastery_hint:
+        entry.missed_count > 0
+          ? 'Targeted concept practice recommended before results publish'
+          : entry.mastered_count > 0
+            ? 'Strong objective performance'
+            : 'Completed — awaiting teacher rubric feedback',
+    }));
+
+    return {
+      non_leaking: true,
+      assessment: {
+        title: paper.title,
+        subject: subj?.name || paper.subjectLabel || 'General',
+        topic: paper.topic || defaultTopic,
+        programme: paper.ibProgramme || 'TEA / TEKS',
+        results_published: Boolean(paper.resultsPublished),
+      },
+      summary: {
+        total_questions: visibleQs.length,
+        answered_count: answeredCount,
+        flagged_count: flaggedCount,
+        auto_graded_count: autoGradedCount,
+        auto_score: paper.revealMarks || paper.practiceOnly ? Number(autoScore.toFixed(2)) : null,
+        auto_max: paper.revealMarks || paper.practiceOnly ? Number(autoMax.toFixed(2)) : null,
+      },
+      topic_signals: topicSignals,
+    };
+  } catch (error: any) {
+    if (error?.message?.includes('submitted') || error?.message?.includes('Invalid attempt')) throw error;
+    throw wrapDbError('get attempt diagnostics', error);
   }
 }
 
@@ -1998,6 +2327,145 @@ export async function addExtraTimeToAttempt(ownerUid: string, attemptId: string,
   }
 }
 
+export async function updateAssessmentTimingBatch(
+  ownerUid: string,
+  assessmentId: string,
+  params: {
+    mode: 'set_total' | 'add';
+    minutes: number;
+    scope: 'all' | 'selected' | 'accommodated';
+    attemptIds?: string[];
+    multipliers?: Record<string, number>;
+  },
+) {
+  try {
+    const [paper] = await db
+      .select()
+      .from(assessments)
+      .where(and(eq(assessments.id, assessmentId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!paper) throw new Error('Assessment not found.');
+
+    const cleanMinutes = safeFiniteInt(params.minutes, paper.durationMinutes, 0, 300);
+    const mode = params.mode === 'add' ? 'add' : 'set_total';
+    const scope = params.scope === 'selected' || params.scope === 'accommodated' ? params.scope : 'all';
+    const selectedSet = new Set(Array.isArray(params.attemptIds) ? params.attemptIds.map(String) : []);
+    const multipliers = params.multipliers && typeof params.multipliers === 'object' ? params.multipliers : {};
+
+    let updatedPaper = paper;
+    if (mode === 'set_total' && scope === 'all') {
+      const [saved] = await db
+        .update(assessments)
+        .set({
+          durationMinutes: cleanMinutes,
+          autoSubmit: cleanMinutes === 0 ? false : paper.autoSubmit,
+          updatedAt: new Date(),
+        })
+        .where(eq(assessments.id, paper.id))
+        .returning();
+      if (saved) updatedPaper = saved;
+    }
+
+    const attemptRows = await db
+      .select()
+      .from(attempts)
+      .where(eq(attempts.assessmentId, paper.id));
+
+    const nowMs = Date.now();
+    let affectedCount = 0;
+    const updatedAttempts: any[] = [];
+
+    for (const att of attemptRows) {
+      if (att.status === 'submitted') {
+        updatedAttempts.push(att);
+        continue;
+      }
+      const mult = Math.max(1, Math.min(3, Number(multipliers[att.studentUid] || 1)));
+      const matchesScope =
+        scope === 'all' ||
+        (scope === 'selected' && selectedSet.has(att.id)) ||
+        (scope === 'accommodated' && mult > 1);
+
+      if (!matchesScope) {
+        updatedAttempts.push(att);
+        continue;
+      }
+
+      if (mode === 'add') {
+        if (cleanMinutes <= 0 || paper.durationMinutes === 0) {
+          updatedAttempts.push(att);
+          continue;
+        }
+        const addMins = Math.round(cleanMinutes * mult);
+        const nextEndsAt = computeExtendedDeadline(att.endsAt, nowMs, addMins);
+        const nextPausedSecs = att.isPaused
+          ? Math.max(0, Number(att.pausedRemainingSeconds ?? 0)) + addMins * 60
+          : att.pausedRemainingSeconds;
+        const [savedAtt] = await db
+          .update(attempts)
+          .set({
+            endsAt: nextEndsAt,
+            extraTimeMinutes: Number(att.extraTimeMinutes || 0) + addMins,
+            ...(att.isPaused ? { pausedRemainingSeconds: nextPausedSecs } : {}),
+          })
+          .where(eq(attempts.id, att.id))
+          .returning();
+        if (savedAtt) {
+          updatedAttempts.push(savedAtt);
+          affectedCount += 1;
+        }
+      } else {
+        // set_total
+        if (cleanMinutes === 0) {
+          const sentinel = computeInitialDeadline(0, nowMs);
+          const [savedAtt] = await db
+            .update(attempts)
+            .set({
+              endsAt: sentinel,
+              isPaused: false,
+              pausedAt: null,
+              pausedRemainingSeconds: null,
+            })
+            .where(eq(attempts.id, att.id))
+            .returning();
+          if (savedAtt) {
+            updatedAttempts.push(savedAtt);
+            affectedCount += 1;
+          }
+        } else {
+          const effectiveMins = Math.round(cleanMinutes * mult);
+          const baseStartMs = att.startedAt ? att.startedAt.getTime() : nowMs;
+          const nextEndsAt = new Date(baseStartMs + effectiveMins * 60_000);
+          const nextPausedSecs = att.isPaused
+            ? Math.max(0, Math.floor((nextEndsAt.getTime() - nowMs) / 1000))
+            : att.pausedRemainingSeconds;
+          const [savedAtt] = await db
+            .update(attempts)
+            .set({
+              endsAt: nextEndsAt,
+              ...(att.isPaused ? { pausedRemainingSeconds: nextPausedSecs } : {}),
+            })
+            .where(eq(attempts.id, att.id))
+            .returning();
+          if (savedAtt) {
+            updatedAttempts.push(savedAtt);
+            affectedCount += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      paper: updatedPaper,
+      attempts: updatedAttempts,
+      affectedCount,
+    };
+  } catch (error: any) {
+    if (error?.message === 'Assessment not found.') throw error;
+    throw wrapDbError('update assessment timing', error);
+  }
+}
+
 export async function forceFinalizeAttempt(ownerUid: string, attemptId: string) {
   try {
     const [joined] = await db
@@ -2264,6 +2732,7 @@ export async function saveGradesForAttempt(
     if (!joined) throw new Error('Attempt not found.');
 
     for (const item of grades) {
+      if (!isValidUuid(item?.question_id)) continue;
       await db
         .insert(responses)
         .values({

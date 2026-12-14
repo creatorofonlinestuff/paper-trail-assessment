@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { computeSebRequestHash, verifySebRequestHash } from '../lib/sebHash.ts';
+import { verifyPapertrailToken } from './auth.ts';
 
 export interface SebPaperConfig {
   code?: string | null;
@@ -39,7 +40,12 @@ export function reconstructCloudRunHttpsUrl(req: Request): string {
     .split(',')[0]
     .trim();
   const host = forwardedHost || req.get('host') || 'localhost:3000';
-  return `https://${host}${pathWithQuery}`;
+  const isLocalHost = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(host);
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim();
+  const scheme = isLocalHost ? (forwardedProto || req.protocol || 'http') : 'https';
+  return `${scheme}://${host}${pathWithQuery}`;
 }
 
 export function reconstructConfigUrl(req: Request, paperCode?: string | null): string {
@@ -157,16 +163,48 @@ export function isSebHandshakeValid(
   const hasSebClientHeader = sebClientHeader === '1' || sebClientHeader.toLowerCase() === 'true';
   const hasAnyHexHashHeader = isHex64(incomingRequestHash) || isHex64(incomingConfigHash);
 
-  const isDynamicSebTicket = Boolean(
-    paperConfig?.isDynamicSebTicket || /[?&](seb_ticket|seb_token)=/i.test(referer),
-  );
+  let verifiedTicketFromRequest = false;
+  const checkCandidateToken = (rawToken: string) => {
+    const cleanTok = String(rawToken || '').trim();
+    if (!cleanTok.startsWith('pt_')) return false;
+    const payload = verifyPapertrailToken(cleanTok);
+    if (!payload || payload.kind !== 'guest' || !payload.guestCode || !payload.sebTicket) return false;
+    if (
+      paperConfig?.code &&
+      String(payload.guestCode).trim().toUpperCase() !== String(paperConfig.code).trim().toUpperCase()
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  if (!paperConfig?.isDynamicSebTicket) {
+    const q: any = (req as any).query || {};
+    if (checkCandidateToken(String(q.seb_token || '')) || checkCandidateToken(String(q.seb_ticket || ''))) {
+      verifiedTicketFromRequest = true;
+    } else if (referer) {
+      try {
+        const refUrl = new URL(referer);
+        if (
+          checkCandidateToken(refUrl.searchParams.get('seb_token') || '') ||
+          checkCandidateToken(refUrl.searchParams.get('seb_ticket') || '')
+        ) {
+          verifiedTicketFromRequest = true;
+        }
+      } catch {
+        // Ignore malformed referer
+      }
+    }
+  }
+
+  const isDynamicSebTicket = Boolean(paperConfig?.isDynamicSebTicket || verifiedTicketFromRequest);
 
   const looksLikeSebClient = Boolean(
     incomingRequestHash ||
       incomingConfigHash ||
       hasSebUserAgent ||
-      hasSebReferer ||
-      hasSebClientHeader,
+      hasSebClientHeader ||
+      isDynamicSebTicket,
   );
 
   const reconstructedUrl = reconstructCloudRunHttpsUrl(req);
@@ -230,6 +268,9 @@ export function isSebHandshakeValid(
   const expectedForPrimary = primaryKey ? computeSebRequestHash(reconstructedUrl, primaryKey) : '';
 
   if (!incomingRequestHash && !incomingConfigHash) {
+    if (isDynamicSebTicket && (hasSebUserAgent || hasSebClientHeader)) {
+      return { valid: true, mode: 'seb_dynamic_ticket' };
+    }
     if (!requireHash && looksLikeSebClient) {
       return { valid: true, mode: 'seb' };
     }
@@ -263,8 +304,8 @@ export function isSebHandshakeValid(
     candidateCkhs.some((key) => verifySebRequestHash(urls, incomingConfigHash, key));
 
   if (!requestHashMatched && !configHashMatched) {
-    // 1. If strict requireHash is OFF and request is clearly from real SEB, do NOT lock out on a stale uploaded hash!
-    if (!requireHash && (hasSebUserAgent || hasSebClientHeader || hasSebReferer)) {
+    // 1. If strict requireHash is OFF and request is verified from SEB (UA/bridge header/HMAC ticket), do NOT lock out on a stale uploaded hash
+    if (!requireHash && (hasSebUserAgent || hasSebClientHeader || isDynamicSebTicket)) {
       return { valid: true, mode: 'seb' };
     }
     // 2. Dynamic per-student Papertrail launch tickets generate a unique startURL per student,

@@ -7,6 +7,7 @@ import {
 } from '../lib/paperExport';
 import { BulkExportPaperItem, isGradableQuestion, prepareBulkExportPapers } from '../lib/paperUtils';
 import { MathText } from './MathText';
+import { SchoolLetterheadBanner, useSchoolBranding } from './AcademicLogoMark';
 import { TeacherReportStamp, useTeacherAvatar } from './TeacherAvatarWidget';
 import { Button } from './UI';
 
@@ -24,6 +25,7 @@ export function BulkExportModal({
   onClose: () => void;
 }) {
   const teacherAvatar = useTeacherAvatar();
+  const schoolBranding = useSchoolBranding(teacherAvatar.institution);
   const [studentMode, setStudentMode] = useState(true);
   const [showAnswerLines, setShowAnswerLines] = useState(true);
   const [showAnswerKeys, setShowAnswerKeys] = useState(false);
@@ -59,6 +61,7 @@ export function BulkExportModal({
         includeAnswerKeys: includeKeys,
         pageBreakBetween,
         teacherAvatar,
+        schoolBranding,
       });
       flashStatus(`Downloaded PDF: ${filename}`);
     } catch {
@@ -76,6 +79,7 @@ export function BulkExportModal({
       includeAnswerKeys: includeKeys,
       pageBreakBetween,
       teacherAvatar,
+      schoolBranding,
     });
     flashStatus(`Downloaded Word document: ${filename}`);
   };
@@ -221,6 +225,11 @@ export function BulkExportModal({
                     </span>
                     {paper.code && <span>Test code: {paper.code}</span>}
                   </div>
+                  <SchoolLetterheadBanner
+                    branding={schoolBranding}
+                    subjectLabel={paper.subject_name || paper.subject_label}
+                    paperCode={paper.code}
+                  />
                   <TeacherReportStamp avatar={teacherAvatar} compact />
                   <h1>{paper.title || 'Untitled Assessment'}</h1>
                   <div className="preview-sheet-meta">{meta}</div>

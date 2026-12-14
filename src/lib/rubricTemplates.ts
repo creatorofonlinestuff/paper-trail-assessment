@@ -4,6 +4,53 @@ export type RubricFramework =
   | 'IB MYP TEA'
   | 'Cross-Curricular';
 
+export type TaskAiLevel = 'ai_off' | 'hints_only' | 'coach' | 'open';
+
+export interface TaskAiLevelDescriptor {
+  id: TaskAiLevel;
+  label: string;
+  shortLabel: string;
+  teacherNote: string;
+  studentBanner: string;
+  badgeTone: 'neutral' | 'sage' | 'amber' | 'cobalt';
+}
+
+export const TASK_AI_LEVEL_META: Record<TaskAiLevel, TaskAiLevelDescriptor> = {
+  ai_off: {
+    id: 'ai_off',
+    label: 'AI Off — Independent Check',
+    shortLabel: 'AI Off',
+    teacherNote: 'Independent retrieval or exam check so unassisted retention stays honest.',
+    studentBanner: 'For this task, the assistant is off so you can test what you know on your own.',
+    badgeTone: 'neutral',
+  },
+  hints_only: {
+    id: 'hints_only',
+    label: 'Hints Only — Guarded Practice',
+    shortLabel: 'Hints Only',
+    teacherNote: 'Default practice setting: step-by-step nudges without revealing final answers.',
+    studentBanner: 'For this task, the assistant gives hints, not answers.',
+    badgeTone: 'sage',
+  },
+  coach: {
+    id: 'coach',
+    label: 'Coach — Draft & Revision Feedback',
+    shortLabel: 'Coach',
+    teacherNote: 'Asks clarifying questions and reviews your draft without authoring the submission.',
+    studentBanner:
+      'For this task, the assistant acts as a coach — asking questions and reviewing your draft without writing it for you.',
+    badgeTone: 'amber',
+  },
+  open: {
+    id: 'open',
+    label: 'Open — Exploration & Examples',
+    shortLabel: 'Open',
+    teacherNote: 'Open explanations, analogies, and worked examples for exploration and brainstorming.',
+    studentBanner: 'For this task, the assistant can explain concepts and share worked examples openly.',
+    badgeTone: 'cobalt',
+  },
+};
+
 export interface RubricBand {
   level: string;
   points: number;
@@ -389,6 +436,57 @@ export const RUBRIC_TEMPLATES: RubricTemplate[] = [
     ],
   },
   {
+    id: 'tea-independent-retrieval-check',
+    title: 'TEA Spaced Independent Retrieval & Transfer Check',
+    framework: 'TEA STAAR',
+    standardCode: 'TEKS · Spaced Retrieval Check (0–3)',
+    subject: 'Cross-Subject',
+    gradeBand: 'Grades 4–12',
+    totalPoints: 3,
+    summary:
+      'Short unassisted retrieval & transfer rubric designed for AI-Off spacing checks so students and teachers see honest durable retention.',
+    scoringRule:
+      'Recommended AI Support: AI Off. Present calmly as a normal memory check after a spacing gap rather than a high-pressure trap.',
+    sourceReference: 'TEKS Mastery & Spaced Unassisted Retrieval Framework',
+    tags: ['retrieval', 'no-ai', 'ai off', 'spaced', 'transfer', 'teks', 'staar', 'mastery'],
+    traits: [
+      {
+        name: 'Unassisted Recall & Transfer',
+        maxPoints: 3,
+        bands: [
+          {
+            level: '3',
+            points: 3,
+            title: 'Independent & Transferable',
+            descriptor:
+              'Recalls core principles accurately without prompts AND applies the idea cleanly to a fresh variation or unfamiliar example.',
+          },
+          {
+            level: '2',
+            points: 2,
+            title: 'Accurate Unassisted Recall',
+            descriptor:
+              'Recalls and applies the standard method accurately on familiar items, with minor phrasing gaps on novel transfer.',
+          },
+          {
+            level: '1',
+            points: 1,
+            title: 'Partial Retrieval',
+            descriptor:
+              'Retrieves fragments of the concept or procedure with incomplete links; benefits from a targeted spaced refresher.',
+          },
+          {
+            level: '0',
+            points: 0,
+            title: 'Needs Fresh Review',
+            descriptor:
+              'No retrievable evidence yet; use this check as a signal to revisit foundations before moving ahead.',
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: 'tea-telpas-writing',
     title: 'TELPAS Holistic Writing Proficiency Rubric (Grades 4–12)',
     framework: 'TEA TELPAS',
@@ -636,6 +734,28 @@ export const RUBRIC_TEMPLATES: RubricTemplate[] = [
           { level: '5–6', points: 6, title: 'Substantial', descriptor: 'Uses accurate terminology and clear descriptions/examples to show substantial understanding.' },
           { level: '3–4', points: 4, title: 'Satisfactory', descriptor: 'Uses basic terminology and shows adequate knowledge with straightforward examples.' },
           { level: '1–2', points: 2, title: 'Limited', descriptor: 'Limited terminology and basic factual recall with minimal explanation.' },
+          { level: '0', points: 0, title: 'Not Reached', descriptor: 'Does not reach a standard described by any of the descriptors above.' },
+        ],
+      },
+      {
+        name: 'Criterion B: Investigating',
+        maxPoints: 8,
+        bands: [
+          { level: '7–8', points: 8, title: 'Excellent', descriptor: 'Formulates a clear, focused research question and justifies its relevance; designs and follows a complete, detailed action plan evaluating the research process.' },
+          { level: '5–6', points: 6, title: 'Substantial', descriptor: 'Formulates a clear research question and follows a structured action plan using relevant methods and sources.' },
+          { level: '3–4', points: 4, title: 'Satisfactory', descriptor: 'Outlines a research question and follows a basic action plan with simple information collection.' },
+          { level: '1–2', points: 2, title: 'Limited', descriptor: 'States a general question or topic with minimal planning or reflection.' },
+          { level: '0', points: 0, title: 'Not Reached', descriptor: 'Does not reach a standard described by any of the descriptors above.' },
+        ],
+      },
+      {
+        name: 'Criterion C: Communicating',
+        maxPoints: 8,
+        bands: [
+          { level: '7–8', points: 8, title: 'Excellent', descriptor: 'Communicates information and ideas effectively in a style completely appropriate to audience and purpose; structures work coherently and documents sources consistently.' },
+          { level: '5–6', points: 6, title: 'Substantial', descriptor: 'Communicates clearly in an appropriate format with structured paragraphs and accurate source documentation.' },
+          { level: '3–4', points: 4, title: 'Satisfactory', descriptor: 'Communicates basic ideas clearly with simple organization and partial source referencing.' },
+          { level: '1–2', points: 2, title: 'Limited', descriptor: 'Communicates ideas in a limited or fragmented way with little attention to format or citation.' },
           { level: '0', points: 0, title: 'Not Reached', descriptor: 'Does not reach a standard described by any of the descriptors above.' },
         ],
       },
@@ -1075,4 +1195,115 @@ export function parseUploadedRubricText(filename: string, rawText: string): Rubr
     ],
   };
 }
+
+export function getTaskAiLevelMeta(level?: string | null): TaskAiLevelDescriptor {
+  if (level && level in TASK_AI_LEVEL_META) {
+    return TASK_AI_LEVEL_META[level as TaskAiLevel];
+  }
+  return TASK_AI_LEVEL_META.hints_only;
+}
+
+export function getRecommendedAiLevelForTemplate(template: RubricTemplate): TaskAiLevel {
+  const tags = (template.tags || []).map((t) => t.toLowerCase());
+  if (
+    template.id === 'tea-independent-retrieval-check' ||
+    tags.includes('retrieval') ||
+    tags.includes('no-ai') ||
+    tags.includes('ai off')
+  ) {
+    return 'ai_off';
+  }
+  if (
+    template.id.includes('ecr') ||
+    template.id.includes('telpas') ||
+    template.id.includes('cer') ||
+    template.framework === 'IB MYP TEA'
+  ) {
+    return 'coach';
+  }
+  return 'hints_only';
+}
+
+export function templateToCriteriaTargets(template: RubricTemplate): Array<{
+  slotId: string;
+  name: string;
+  maxMarks: number;
+  focus: string;
+}> {
+  return template.traits.map((trait, idx) => {
+    const sorted = [...trait.bands].sort((a, b) => Number(b.points || 0) - Number(a.points || 0));
+    const topBand = sorted[0];
+    const parts = [
+      `${template.standardCode}`,
+      topBand ? `${topBand.title} (${topBand.level}): ${topBand.descriptor}` : '',
+      idx === 0 && template.scoringRule ? template.scoringRule : '',
+    ].filter(Boolean);
+    return {
+      slotId: `tea-${template.id}-${idx + 1}`,
+      name: trait.name,
+      maxMarks: Number(trait.maxPoints || 0),
+      focus: parts.join(' — '),
+    };
+  });
+}
+
+export function isBuilderQuestionComplete(question: any): boolean {
+  if (!question || typeof question !== 'object') return false;
+  const promptOk = String(question.prompt || '').trim().length > 0;
+  if (!promptOk) return false;
+  const qType = String(question.question_type || 'long');
+  if (qType === 'section' || qType === 'content') {
+    return true;
+  }
+  const answerKeyOk = String(question.answer_key || '').trim().length > 0;
+  if (answerKeyOk) return true;
+  if (qType === 'multiple_choice' || qType === 'multiple_select') {
+    return Array.isArray(question.options) && question.options.filter((o: any) => String(o || '').trim()).length >= 2;
+  }
+  return false;
+}
+
+export const TASK_GUARDRAILS_STORAGE_KEY = 'papertrail:task-guardrails:v1';
+
+export interface AssessmentGuardrailMeta {
+  aiSupportLevel: TaskAiLevel;
+  rubricTemplateId?: string;
+  rubricTitle?: string;
+  rubricStandardCode?: string;
+  updatedAt: string;
+}
+
+export function saveAssessmentGuardrailMeta(keys: Array<string | undefined | null>, meta: AssessmentGuardrailMeta): void {
+  if (typeof window === 'undefined') return;
+  const validKeys = keys.map((k) => String(k || '').trim()).filter(Boolean);
+  if (!validKeys.length) return;
+  try {
+    const raw = window.localStorage.getItem(TASK_GUARDRAILS_STORAGE_KEY);
+    const map = raw && raw.startsWith('{') ? (JSON.parse(raw) as Record<string, AssessmentGuardrailMeta>) : {};
+    for (const k of validKeys) {
+      map[k] = meta;
+    }
+    window.localStorage.setItem(TASK_GUARDRAILS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadAssessmentGuardrailMeta(keys: Array<string | undefined | null>): AssessmentGuardrailMeta | null {
+  if (typeof window === 'undefined') return null;
+  const validKeys = keys.map((k) => String(k || '').trim()).filter(Boolean);
+  if (!validKeys.length) return null;
+  try {
+    const raw = window.localStorage.getItem(TASK_GUARDRAILS_STORAGE_KEY);
+    if (!raw || !raw.startsWith('{')) return null;
+    const map = JSON.parse(raw) as Record<string, AssessmentGuardrailMeta>;
+    for (const k of validKeys) {
+      if (map[k] && typeof map[k] === 'object') return map[k];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 

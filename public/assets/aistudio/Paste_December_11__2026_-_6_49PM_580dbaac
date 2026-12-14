@@ -1,0 +1,774 @@
+# Papertrail: Competitive, Policy and Product Gap Investigation (December 2026)
+
+**Bottom line.** Papertrail's strongest opening is the one it has already chosen: assessment that supports learning and does not just score it. The market is converging on that theme, but it is moving unevenly. Turnitin has shifted from detecting AI use after the fact to showing the writing process. Google is bundling rubric generation and guided learning into a free-to-schools classroom tool. Exam.net and AssessPrep compete on secure delivery. Meanwhile, research keeps finding that AI grading is not yet trustworthy enough to run unsupervised, and regulators in the EU, India, Texas and the US are tightening what an assessment platform must do with student data and AI. [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity)
+
+**Papertrail's must-adds fall into three groups.** First is the trust and safety foundation that schools will demand before they adopt anything: secure exam delivery that survives bad Wi-Fi, auditable grading, compliant data handling. Second is the learning layer, where Papertrail should lead. Third is a small number of differentiators that the six tools I compared don't combine: process visibility without surveillance, calibrated AI grading with teacher agreement tracking, standards alignment you can inspect, and adaptive practice tied to the same skill map.
+
+**How to read this document.** I have no public documentation for Papertrail, so everything I say about it comes from the features you've described across this conversation: a Chatbot, a Builder, a Teacher Portal, per-task AI model routing, a timer chip and preset picker, a TEKS alignment checker, a Sync Status queue for deferred AI work, an adaptive engine design, and an assessment philosophy built around feedback-first, revision, practice and skills. Where I say Papertrail "has" something, I mean it was specified or requested in this conversation, not that I've verified it works. Competitor information comes from vendor pages, review sites and trade press, which describe marketing positions as much as reality. I flag where a claim is vendor-reported. Dates matter: this is a snapshot as of December 11, 2026, and several items below change monthly.
+
+***
+
+## 1. Where Papertrail stands
+
+### 1.1 What Papertrail is, as specified
+
+Reconstructing the product from the conversation gives this picture.
+
+**For students:**
+- A Chatbot with an intent-based help style and optional model choice for advanced users.
+- A "My Trail" home: next task, fresh feedback, a skill map, a timeline of work, private notes and goals.
+- A feedback-first return flow, revision, ungraded practice, optional self-assessment, and a "done for now" ending.
+- Hints-first AI with levels per task (off, hints, coach, open).
+- Calm timer options, including a pulse that turns off.
+
+**For teachers:**
+- A Builder that drafts tasks, criteria, tiers (Core, Solid, Stretch) and "why this matters" lines.
+- A Teacher Portal with task-level AI model routing (grading versus paper creation), availability and fallback, and an Assessment Philosophy section with presets.
+- An exam timer chip with warning and urgent states, a quick-timer preset picker (including a no-limit option), per-student time extensions and a timing log.
+- A TEKS alignment checker that suggests mappings between questions and standards for teacher confirmation.
+- A review queue with AI-drafted, evidence-linked feedback that a teacher confirms.
+- A Class Pulse that surfaces a handful of students who may benefit from a check-in, framed without labels.
+
+**Platform:**
+- A model catalog, routing and fallback gateway with schema validation and non-AI defaults.
+- A deterministic adaptive engine (per-skill ratings, mastery tracking, a review scheduler, session planner).
+- A Sync Status queue that holds deferred AI refinements when a provider returns a 503.
+- Accessibility intent (WCAG AA palettes, reduced motion, screen-reader-aware timers).
+
+### 1.2 Strengths of the position
+
+**A coherent pedagogy.** Most platforms in this comparison add AI to an existing assessment workflow. Papertrail's specification starts from a theory of motivation (autonomy, competence, relatedness) and works backward to features. That matters because the research base is clear that grades improve achievement while lowering motivation compared with no feedback , and that autonomy-supportive environments are associated with better grades as well as better motivation .
+
+**AI as a bounded assistant.** The "AI drafts, teacher decides" rule and the hints-before-answers rule line up with the strongest evidence on both grading and tutoring. A randomized trial found unguarded AI left students worse off on later unassisted exams, and guarded versions reduced the harm . Grading studies show AI scoring is inconsistent enough to require human review (Section 2.5).
+
+**An adaptive layer that isn't an LLM.** Keeping decisions in deterministic code and using the LLM for language is a defensible architecture, and it degrades gracefully, which matters when providers return errors.
+
+### 1.3 The honest unknowns
+
+I can't see:
+- Whether any of this is deployed, or only specified.
+- The actual state of the AI Studio build. The earlier screenshot showed a driving simulation, not Papertrail, and the 503 message suggests Papertrail's AI calls are failing in some paths.
+- The user base: age range, country, number of schools.
+- Whether Papertrail has a secure exam mode, offline support, an LMS connection, or paper-based assessment.
+- Pricing and business model.
+
+These unknowns shape the priority of the gaps below. A product aimed at a single Indian school differs from one aimed at Texas districts, and compliance requirements differ accordingly.
+
+### 1.4 The central strategic question
+
+Papertrail is trying to be at least three things: an exam delivery tool (the timer and preset picker), a grading and feedback tool (the review queue and AI), and a learning companion (the adaptive engine, chatbot, My Trail). The competitors each excel at one of those. Exam.net and AssessPrep are strong at secure delivery. Gradescope-style tools are strong at grading workflow . Google is building the learning companion into a platform schools already use. [services.google](https://services.google.com/fh/files/misc/gfe_iste26_launch_guide.pdf)
+
+A product that tries to match all of them will be shallow in each. The strategic choice is where to be unmistakably best. My recommendation, argued in Section 5, is that Papertrail should be best at **the loop between assessment and learning** (feedback, revision, practice, skill growth), be *good enough and trustworthy* at secure delivery and grading, and integrate with existing platforms where it can't compete.
+
+***
+
+## 2. What has changed: policy, regulation and market
+
+### 2.1 The EU AI Act: assessment is high-risk, and the date moved
+
+AI systems used in education, including those that evaluate learning outcomes, fall into the EU AI Act's high-risk category. A legislative simplification package known as the AI Omnibus was adopted by the Commission on 19 November 2025, a political agreement was reached on 7 May 2026, and it entered into force on 27 July 2026. Under it, rules for systems used in certain high-risk areas, including education, now apply from 2 December 2027. A law-firm summary describes the shift as a 16-month deferral from 2 August 2026. [digital-strategy.ec.europa](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai)
+
+Delay isn't relief. A university assessment vendor argues that deployers still carry duties for human oversight, monitoring, logging and informing affected individuals, and that a fundamental rights impact assessment is still required before a high-risk system goes into use. Another summary notes that most transparency obligations remain on their original timeline. The practical read for a platform selling into Europe is that governance work should start now. [uniwise](https://uniwise.eu/resources/blog/the-eu-ai-act-and-assessment-december-2027-is-not-a-snooze-button)
+
+**What this means for Papertrail:**
+- Keep an **audit log** for every AI-assisted grading decision (model, prompt version, rubric version, inputs, outputs, teacher edits). Papertrail's design already includes this, and it becomes a sales requirement.
+- Build **human oversight into the product,** not into a policy document. The "teacher confirms every grade" rule is the technical expression of it.
+- Prepare a **documentation pack** for schools: intended purpose, known limitations, accuracy and bias testing results, data flows. Schools acting as deployers will ask for it.
+- Provide **transparency to students** about when AI was involved in feedback or scoring.
+- If you serve EU schools, check which of your features count as high-risk. Scoring and evaluating learning outcomes are the likeliest candidates, and adaptive practice that steers a student's learning path may be too. I'm not giving legal advice here, and classification needs a lawyer.
+
+### 2.2 India's DPDP Rules: the child-data regime arrives in 2027
+
+For a product used by students in India, the data protection regime is the most immediate constraint. The Digital Personal Data Protection Act, 2023 and the DPDP Rules notified in November 2025 define anyone under 18 as a child. Section 9 requires verifiable consent of a parent or guardian before processing a child's personal data, bars processing likely to harm the child, and bars tracking, behavioural monitoring or targeted advertising directed at children. A compliance guide states the child-data provisions become enforceable on 13 May 2027. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+
+Schools receive a narrow exemption. The Fourth Schedule allows educational institutions to track and monitor children only for educational activities or safety, without parental consent. A legal commentary notes the exemption covers teaching and safety-related purposes, and another stresses it is limited and purpose-tied. A law firm advisory adds that consent must be verifiable, meaning the organisation can demonstrate it came from a parent or guardian rather than the child, and a blanket admission-form checkbox isn't enough. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+
+**What this means for Papertrail:**
+
+1. **Who is the data fiduciary?** If Papertrail contracts with schools, the school may be the fiduciary for educational processing and Papertrail the processor. If Papertrail sells directly to families or runs a consumer tier, Papertrail itself needs verifiable parental consent. The business model determines the legal model, so settle that early.
+2. **Behavioural signals are the sensitive part.** The earlier design used friction signals (rapid guessing, long idle, abandonment, rewrite loops) to offer help. DPDP's bar on behavioural monitoring of children  makes these signals legally delicate outside the school exemption. The design principle from earlier, session-scoped signals that are never stored as traits, is now also a compliance strategy. Document the educational purpose of each signal, keep retention short, and make the offers student-visible and switchable. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+3. **No targeted advertising or engagement tricks.** Already consistent with the design.
+4. **Data minimisation.** Exam.net notably uses exam keys instead of student accounts, which avoids storing student identities. Papertrail should offer an equivalent low-identity mode for exams. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+5. **Consent infrastructure.** Parent consent capture, recording, withdrawal, and age verification flows. Without them, a consumer-facing launch in India after May 2027 is risky.
+6. **Free-tier model APIs.** Several trackers say free-tier prompts may be logged or used to improve products . For a child-data context, sending student content to such tiers is a compliance risk. Use paid tiers with no-training terms or self-hosted models for real student data.
+
+Legal sources here are law-firm blogs and compliance vendors, and the precise reading of the exemption will matter. Get counsel to review before launch.
+
+### 2.3 United States: federal push for AI education, with privacy still unresolved
+
+The federal posture is pro-adoption. Executive Order 14277, signed April 23, 2025, states a policy to promote AI literacy and appropriate integration of AI into education, including training educators and using AI-based instructional resources and high-impact tutoring. The Department of Education issued a Dear Colleague Letter in July 2025 on using federal grant funds for AI, articulating principles for responsible use and confirming such uses are allowable under existing programmes if they meet statutory and regulatory requirements. In April 2026 it finalised a supplemental priority on advancing AI in education. [ed](https://www.ed.gov/about/news/press-release/us-department-of-education-issues-guidance-artificial-intelligence-use-schools-proposes-additional-supplemental-priority)
+
+The final priority's preamble records commenters arguing that parental consent is essential to AI in K–12 because of COPPA and FERPA, and asking for parental notification and opt-out requirements. The Department did not adopt all of those changes, pointing to its July 2025 guidance instead. The implication is that federal funding is nudging districts toward AI tools, while privacy duties remain with existing laws and with state and district policy. [federalregister](https://www.federalregister.gov/documents/2026/04/13/2026-07087/final-priority-and-defin%5B%E2%80%A6%5Detarys-supplemental-priority-and-definitions-on-advancing)
+
+**What this means for Papertrail:**
+- A US market is open but procurement will depend on **privacy agreements, parental notification practices and vendor transparency**. Prepare a standard data-privacy agreement, a list of subprocessors (including model providers), and a plain-language parent notice.
+- Tutoring and AI-based instructional resources are named as fundable uses, so Papertrail's practice and tutoring features are better aligned to funding priorities than an exam-only product would be. [govinfo](https://www.govinfo.gov/content/pkg/CFR-2026-title3-vol1/xml/CFR-2026-title3-vol1-eo14277.xml)
+- Expect state-level variation. I haven't surveyed state student-privacy laws here.
+
+### 2.4 Texas: the assessment itself is being replaced
+
+The TEKS checker only matters in a context, and Texas is changing that context. House Bill 8, passed in 2025 and signed in September 2025, repeals and replaces STAAR beginning in the 2027–28 school year with a new instructionally supportive programme, the Student Success Tool. Beginning-of-year and middle-of-year assessments will be adaptive, to allow shorter assessments that give the most useful student-level information. The last administration of the current STAAR is spring 2027 for grades 3–8 and December 2027 for end-of-course. News coverage describes the new structure as three tests, at the beginning, middle and end of the year. [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8)
+
+TEA's scoring model also matters for AI grading design. STAAR is scored with a hybrid model in which an automated scoring engine is used and at least 25 percent of responses are routed to human scorers, and the new tests would use the same model. That figure comes from news coverage of TEA's statements, so verify against TEA's own documents. [gazette](https://gazette.com/news/wex/texas-legislature-replaces-staar-test-with-three-new-tests/article_4c1dc28c-4d2c-5dc6-8e8f-ee450c4100d2.html)
+
+**What this means for Papertrail:**
+- **Adaptive, shorter, instructionally supportive** is the stated direction of Texas's assessment programme. Papertrail's adaptive engine and practice-first philosophy are aligned with it. That is a positioning opportunity, with a caveat: the official tool will come from the state, so Papertrail's role is **classroom-level preparation and formative practice**, not the official assessment. [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8)
+- The **TEKS machine-readable data** is available as a CASE-certified format with CSV and API access , so a standards alignment feature can be built on authoritative data.
+- **Human review quotas are a design precedent.** If Texas routes at least a quarter of automatically scored responses to humans, a platform could adopt a comparable sampling rule for its own AI-assisted grading, as a defensible default. [gazette](https://gazette.com/news/wex/texas-legislature-replaces-staar-test-with-three-new-tests/article_4c1dc28c-4d2c-5dc6-8e8f-ee450c4100d2.html)
+- Standards and test blueprints will change in 2027–28. Build alignment data versioning so that mappings survive updates.
+
+### 2.5 What the research says about AI grading
+
+This is the most important evidence for Papertrail's grading design. Studies from 2026 are consistent in direction, though most are in higher education and writing.
+
+- A study comparing GenAI-enabled and human assessment of written assignments found a **proportional bias**, with GenAI grading more generously at lower and mid-range scores. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254)
+- A cross-model study with 114 human-marked university essays found performance **differed significantly across model configurations**, with some aligning closely with human grades and others showing clear patterns of **undergrading**. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/02602938.2026.2734796)
+- Cambridge researchers who used top models to grade hundreds of undergraduate essays found AI matched human-awarded degree classification only about half the time and often failed to assess the best and worst submissions accurately. The university press summary says AI rewarded style over substance. [cam.ac](https://www.cam.ac.uk/stories/ai-university-essay-grading)
+- An Inside Higher Ed report on a bioscience study found significant discrepancies between AI and human grades across four prompting conditions, with AI tending to mark higher. [insidehighered](https://www.insidehighered.com/news/faculty/learning-assessment/2026/08/27/study-ai-tends-mark-students-essays-higher-humans)
+- A study concluded agreement between LLM and human scores remains relatively weak and varies with essay characteristics. [arxiv](https://arxiv.org/html/2603.23714v1)
+- A paper on essay-scoring models found the most advanced models gave higher marks to GPT-written essays even though they were trained only on human essays. That raises a particular concern: AI graders may favour AI-generated text. [techxplore](https://techxplore.com/news/2026-12-ai-watchmen-potential.html)
+- On the positive side, a study of national school-leaving essay trial exams in Estonia found automated scoring could reach performance comparable to human raters and tended to fall within the human scoring range. One evaluation found a particular model aligned closest with human evaluation in grading accuracy and feedback quality. [arxiv](https://arxiv.org/pdf/2601.16314.pdf)
+- A Cambridge report states that deploying AI systems for assessment should be conditional on evidence of stability, alignment with human judgement, and the absence of systematic bias. [ai.cam.ac](https://www.ai.cam.ac.uk/assets/images/uploads/opraise-report-2026.pdf)
+
+**Synthesis.** AI can be useful for drafting scores and feedback, but its accuracy varies by model, prompt and essay type. Biases exist in both directions, depending on configuration. It's weaker at the extremes. Agreement with humans is inconsistent. For a school platform, the defensible stance is the one already specified: AI drafts, teachers decide, and the platform measures its own agreement with the teacher.
+
+**Must-adds this implies:**
+- **Calibration against teacher marks per rubric criterion,** tracked over time, shown to the teacher as an agreement rate.
+- **A score-distribution check** that flags when AI scores are systematically higher or lower than a teacher's recent marks, especially at the low and middle range. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254)
+- **Extreme-case routing:** send the highest and lowest AI-scored responses to human review first, since AI is weakest there. [cam.ac](https://www.cam.ac.uk/stories/ai-university-essay-grading)
+- **An AI-text awareness check:** a documented evaluation of whether the grading model favours AI-written submissions, run on Papertrail's own data. [techxplore](https://techxplore.com/news/2026-12-ai-watchmen-potential.html)
+- **Model version pinning and re-validation** when a model changes, since results vary across configurations. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/02602938.2026.2734796)
+- **A published accuracy statement** per subject and task type, written honestly.
+
+### 2.6 The integrity shift: from detection to process visibility
+
+Turnitin's evolution is the clearest market signal. It built Clarity, a writing environment with built-in, instructor-controlled AI assistance, which shows educators the drafting process: pasted text, writing time, construction time and draft history. A university description says it captures drafting, editing, revision activity and time spent writing so educators can see more than the final product. Another institution describes it as shifting the focus from post-submission AI detection to writing process transparency, with edit history and large copy-paste events visible. Assignment-level controls are being added so the educator can decide what responsible AI use looks like, with adjustable levels of helpfulness and complexity and the ability to preview sample responses. Turnitin says its guide-rather-than-give-answers assistant is built to guide students. [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity)
+
+A vendor report claims students writing in Clarity were nearly 50 percent less likely to fully outsource their work to AI than those writing outside it. That is a vendor figure and shouldn't be treated as independent evidence. [aap.com](https://aap.com.au/aapreleases/cision20261007ae65695/)
+
+An exploratory study of student experiences adds a caution. Focus group participants were acutely aware of the risk of a false accusation of misusing AI, and several moderated their writing with this in mind. That is the surveillance-anxiety trap: process capture can protect honest students and also make them self-conscious. [arxiv](https://arxiv.org/pdf/2609.34618.pdf)
+
+**What this means for Papertrail:** the earlier design's "AI levels per task" (off, hints, coach, open) is close to Turnitin's assignment-level controls, which validates the idea. The gap is **process visibility**: Papertrail has attempt history and revision trails, but no equivalent of writing-process playback. Section 4 treats this as a must-add, with a deliberately gentler design than Turnitin's, because the research on student anxiety and false accusation argues for transparency that students control and benefit from.
+
+### 2.7 Google is bundling the learning layer
+
+Google Classroom now has Gemini features for teachers. Educators can generate a Classroom-ready rubric during assignment creation using context from the assignment, generate quizzes, brainstorm projects, craft lesson hooks and explore common misconceptions, and convert existing files into rubrics, draft feedback and attach Gemini Notebooks and Gems. For students, Guided Learning breaks down problems step by step and encourages students to develop their own thinking instead of giving the answer. Google says Classroom will introduce insights for teacher-led AI activities, starting with Gemini Notebook and Guided Learning. Gemini Canvas creations can be attached directly to Classroom assignments. [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/search/label/Google%20Classroom)
+
+Two notes of caution. These sources include a feature launch guide and a Google slide deck, which describe intent and availability, and one article notes features "may change". Second, the pattern matters more than the details: a platform most schools already use is adding rubric generation, quiz generation, misconception activities and guided learning for free or low cost. [educatorstechnology](https://www.educatorstechnology.com/2026/10/gemini-in-google-classroom.html)
+
+**What this means for Papertrail:** any feature that is "AI generates a quiz" or "AI generates a rubric" will be a commodity quickly. Papertrail's value has to lie in what Google's general tools don't do: standards-grounded alignment you can inspect, calibrated grading, an adaptive loop tied to a skill map, revision-centred design, secure delivery, and compliance posture. Also, Papertrail should **integrate with Google Classroom** and not fight it, since teachers will assign work from there.
+
+### 2.8 Secure delivery is a mature, crowded niche
+
+Exam.net and AssessPrep both emphasise lockdown. Exam.net offers three security levels with lockdown, real-time monitoring, chat with students, background cheat detection, auto-marking, anonymised marking and LMS links, and no webcam or microphone proctoring. AssessPrep offers lockdown on Windows, macOS, iPad and Chromebook, a maths editor, graphing calculator, timer and multilingual support, paper mode, and cloud backups. Reviews of Exam.net note some device-specific glitches, workarounds by technically skilled students, and access issues on certain Macs. [assessprep](https://www.assessprep.com/features/deliver)
+
+Building a lockdown browser is a large, security-sensitive engineering project. Papertrail should decide deliberately whether to build or partner. Section 4.1 covers this.
+
+### 2.9 Implications in one table
+
+| Development | Source | Implication for Papertrail |
+|---|---|---|
+| EU high-risk AI rules for education delayed to 2 Dec 2027, deployer duties unchanged |  [digital-strategy.ec.europa](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai) | Build audit log, human oversight and documentation now |
+| India child-data consent enforceable 13 May 2027; no behavioural monitoring of children; narrow school exemption |  [dpdpr](https://dpdpr.in/rights/schools-edtech/) | Settle fiduciary model; session-scoped signals; consent flows |
+| US federal push for AI in education, privacy left to existing law |  [govinfo](https://www.govinfo.gov/content/pkg/CFR-2026-title3-vol1/xml/CFR-2026-title3-vol1-eo14277.xml) | Prepare privacy agreements; emphasise tutoring and instructional use |
+| Texas replaces STAAR from 2027–28 with adaptive, instructionally supportive tests |  [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8) | Align practice and adaptivity; version standards data |
+| TEKS available as machine-readable CASE data |  | Build alignment on authoritative data |
+| AI grading shows bias and inconsistent agreement |  [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254) | Calibration, routing extremes, teacher confirmation |
+| Turnitin shifts to process transparency and AI controls |  [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity) | Add process visibility with student-friendly design |
+| Google bundles rubrics, quizzes and guided learning |  [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/search/label/Google%20Classroom) | Differentiate beyond generation; integrate |
+| Secure exam delivery is mature |  [assessprep](https://www.assessprep.com/features/deliver) | Build minimal secure mode or partner |
+
+***
+
+## 3. Six tools compared
+
+The sources differ in quality. For Exam.net and AssessPrep I have vendor pages and review aggregators. For Turnitin and Google I have vendor documentation and some university descriptions. For Gradescope, Canvas and Formative I rely on a roundup from earlier in the conversation , plus background knowledge, so those profiles are thinner and I mark background knowledge as such.
+
+### 3.1 Exam.net
+
+**What it is.** A Swedish web platform for secure, teacher-led digital exams. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+
+**Reported features.** Eight question types, an AI question generator, three security levels including lockdown, real-time monitoring, background cheat detection, auto-marking, anonymised marking and LMS links. Teachers can create exams in the platform, upload existing exams as PDFs, and use lock down and randomisation to reduce answer sharing. A review highlights "exam keys instead of student accounts", simplicity and ease of use, with lockdown that is easy to implement in a classroom. It is described as significantly easier for individual teachers than enterprise systems such as Inspera or ExamSoft. There is no webcam or microphone proctoring on the pages checked. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+
+**Weaknesses.** Reviewers report device-specific glitches, workarounds by technically skilled students, and access issues on certain Macs or when dictionaries are needed. [capterra](https://www.capterra.com/p/233321/Examnet/)
+
+**Lessons for Papertrail.**
+- **Simplicity of start is a feature.** A teacher can run an exam without student accounts. Papertrail's setup should be as light.
+- **Privacy by design is a selling point,** especially under DPDP-style regimes. A no-account exam mode reduces data held.
+- **Lockdown has limits.** Honest messaging matters, since workarounds exist.
+- **Accommodations such as dictionaries and tools** need explicit handling in secure modes.
+- **Exam.net's lack of webcam proctoring is a positioning choice** that some schools prefer. Papertrail can take the same stance and say so.
+
+### 3.2 AssessPrep
+
+**What it is.** An AI-powered assessment platform for creating, grading and analysing digital or pen-and-paper assessments, with a focus on international curricula. [onatlas](https://www.onatlas.com/assessprep)
+
+**Reported features.**
+- Authoring: 20+ interactive question types, multimedia, and a large aligned question bank. The count is inconsistent across the vendor's own pages, 40,000-plus on one  and 60,000-plus on another, so treat it as "tens of thousands." [onatlas](https://www.onatlas.com/assessprep)
+- AI that drafts questions and markschemes. [assessprep](https://www.assessprep.com/features/create-online-assessments)
+- Delivery: lockdown mode on Windows, macOS, iPad and Chromebook, cloud backups, resilience to Wi-Fi drops, a maths editor, graphing calculator, timer, multilingual support and a paper mode. [assessprep](https://www.assessprep.com/features/deliver)
+- Marking: AI-assisted grading, rubrics and annotation tools, and digital or pen-and-paper marking. [onatlas](https://www.onatlas.com/assessprep)
+- Alignment: users describe building to curriculum standards and an IB question bank, with IB MYP, IB DP, CAIE IGCSE, A-Levels and American curriculum named. [g2](https://www.g2.com/sellers/assessprep)
+- A teacher app is listed as "coming soon" on one page. [softwareadvice](https://www.softwareadvice.com/product/528622-AssessPrep/)
+
+**Weaknesses and unknowns.** The sources are vendor and review-site pages with promotional quotes, such as a reviewer who gave the lockdown browser "100 out of 100". I have no independent evidence on accuracy of AI marking or on lockdown reliability. [onatlas](https://www.onatlas.com/assessprep)
+
+**Lessons for Papertrail.**
+- **Paper mode matters.** Many schools still run paper exams and want them marked and analysed in one system. Papertrail has no stated paper pathway.
+- **Resilience to Wi-Fi drops is table stakes** for exams. Papertrail's Sync Status concept is a start, but exam delivery needs offline-tolerant answer capture and autosave.
+- **A curriculum-specific question bank is a moat.** AssessPrep's depth in IB and IGCSE is a distribution wedge. Papertrail's TEKS alignment points the same way for Texas.
+- **Maths and science tooling** (equation editor, graphing) are expected in secure exams.
+- **Marking workflow plus analytics in one place** is the bundle teachers want.
+
+### 3.3 Turnitin (Feedback Studio and Clarity)
+
+**What it is.** The incumbent for originality checking, now extending into a writing process and AI-guided environment.
+
+**Reported features.** Clarity is described as a transparent writing tool with built-in AI assistance that lets instructors incorporate educator-guided AI use while giving visibility into the writing process. Instructors can view drafting processes including pasted text, writing time, construction time and draft history. The AI assistant is instructor-controlled and designed to guide rather than give answers. Assignment-level controls are being added, including adjustable helpfulness and complexity and the ability to preview sample responses. Students' chats with AI can be made visible to instructors as process evidence. AI writing detection extends to more languages, and investigators can see AI writing scores in an authorship report. Universities describe adoption as a shift away from detection toward process transparency. [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity)
+
+**Evidence and critique.** The vendor reports a near-50 percent reduction in full outsourcing for students writing in Clarity, which is a vendor claim. An exploratory study of student experience found students were acutely aware of false-accusation risk and some moderated their writing in response. [aap.com](https://aap.com.au/aapreleases/cision20261007ae65695/)
+
+**Lessons for Papertrail.**
+- **Process, not detection, is the direction.** Detection tools are error-prone and adversarial. Showing the process gives teachers evidence and gives honest students protection.
+- **Teacher-set AI behaviour per assignment** is now expected. Papertrail's AI levels match this.
+- **Student trust is fragile.** Process capture can feel like surveillance. Papertrail should let students see what is captured, use it for *their* benefit (a draft timeline that helps them reflect), and keep it out of punitive use by default.
+- **Writing is only one assessment type.** Turnitin's depth is in essays. Papertrail can extend process visibility to problem solving (attempts, hints used, revision) in a way a writing tool doesn't.
+
+### 3.4 Google Classroom with Gemini
+
+**What it is.** A classroom management and assignment tool used by many schools, now with generative AI.
+
+**Reported features.** Rubric generation inside assignment creation, using context from the assignment; quiz generation and misconception activities on mobile; converting existing files to rubrics, drafting feedback, creating quizzes, attaching Notebooks and Gems, and using class information as context; Guided Learning for students that breaks problems into steps without giving the answer; interactive Gemini Canvas creations attachable to assignments; flashcard and quiz sync in NotebookLM; and planned insights for teacher-led AI activities. [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/search/label/Google%20Classroom)
+
+**Weaknesses and unknowns.** I haven't seen independent evaluations of accuracy or standards alignment. Features and availability change, and one article says so explicitly. Secure exam delivery and deep assessment analytics are not the focus. [educatorstechnology](https://www.educatorstechnology.com/2026/10/gemini-in-google-classroom.html)
+
+**Lessons for Papertrail.**
+- **Commodity risk is real.** Rubric and quiz generation are being given away.
+- **Guided Learning mirrors the hint-first principle** Papertrail already adopted, so that feature alone won't differentiate.
+- **Distribution wins.** Teachers will start in Classroom. Papertrail should be one click away through an integration, with grades and assignments passing back.
+- **Differentiation lies in rigour and traceability:** standards alignment with evidence, calibrated grading, revision loops and a skill model that persists beyond a single assignment.
+
+### 3.5 Gradescope
+
+**What it is.** A grading workflow tool, widely used in higher education, for paper, digital and code assignments.
+
+**Known features.** From the earlier roundup, Gradescope supports efficient grading of paper-based, digital and code assignments, with grouping and rubric workflows that help for common-response assessments . From background knowledge, which I haven't re-verified in this round: its signature is *answer grouping*, where similar responses are clustered so a grader applies one rubric decision to many; dynamic rubrics that update retroactively across all graded work when an item changes; and regrade requests handled inside the platform.
+
+**Lessons for Papertrail.**
+- **Dynamic rubrics** are a major time saver and a fairness tool: change the rubric once, and all earlier grades update consistently.
+- **Grouping similar answers** makes both human and AI grading faster and more consistent. Papertrail's review queue spec mentions grouping; it should be a core capability.
+- **Regrade workflow** is part of fairness. Students need a respectful, structured way to ask "why this score?" It also fits Papertrail's autonomy principle.
+- **Paper-to-digital** capture is a differentiator for schools that mix formats.
+
+### 3.6 Canvas SpeedGrader and Formative (and the quiz-game tools)
+
+**What they are.** Canvas is a full learning management system. Formative is a live and asynchronous formative assessment tool. I group them because the available evidence for both comes from an earlier roundup.
+
+**Known features.** Canvas is positioned around assignments, SpeedGrader, outcomes and rubrics, suited to classes needing detailed course organisation . SpeedGrader is described as quick inline grading . Formative supports live and asynchronous assessment where teachers see student responses as they work and give feedback across question types . The roundup also lists Microsoft Teams AI features that identify patterns in responses so teachers can apply feedback across similar answers . The same roundup says the best tool is rarely the one with the longest feature list but the one that fits how a class already shares work, communicates, assesses learning and protects student data .
+
+**Lessons for Papertrail.**
+- **Live visibility** of student responses as they work (Formative's strength) is a natural fit for Papertrail's Class Pulse, and extends the timer and pace panel ideas.
+- **Outcomes-based grading** in an LMS means standards and rubrics are expected to carry across courses. Papertrail's skill map should map to outcomes and export them.
+- **Fit with existing workflow** is the buyer's real criterion . Integration is not optional.
+- Quiz-game tools (Kahoot, Quizizz) win on engagement. I haven't retrieved details, so I don't evaluate them, but their lesson is that students enjoy low-stakes, fast, social practice. Papertrail's practice mode should feel quick and light, without leaderboards, in line with the earlier design.
+
+### 3.7 Side-by-side comparison
+
+Ratings are my judgement from the sources above. "Strong," "Some" and "Not evident" describe what the sources show, not verified testing.
+
+| Capability | Exam.net | AssessPrep | Turnitin Clarity | Google Classroom + Gemini | Gradescope | Canvas / Formative | Papertrail (as specified) |
+|---|---|---|---|---|---|---|---|
+| Secure lockdown exam | Strong  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | Strong  [assessprep](https://www.assessprep.com/features/deliver) | Not evident | Not evident | Not evident | Not evident | Not evident |
+| Offline / Wi-Fi resilience | Not evident | Strong  [assessprep](https://www.assessprep.com/features/deliver) | Not evident | Not evident | Not evident | Not evident | Partial (Sync Status) |
+| Paper / pen-and-paper mode | PDF upload  [capterra](https://www.capterra.com/p/233321/Examnet/) | Strong  [onatlas](https://www.onatlas.com/assessprep) | Not evident | Not evident | Strong (background) | Some | Not specified |
+| AI question generation | Yes  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | Yes  [assessprep](https://www.assessprep.com/features/create-online-assessments) | Not evident | Yes  [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/2026/06/updates-to-gemini-in-google-classroom.html) | Not evident | Some | Yes |
+| AI marking / feedback drafts | Not evident | Yes  [saasworthy](https://www.saasworthy.com/product/assessprep) | Instructor-guided AI  [guides.turnitin](https://guides.turnitin.com/hc/en-us/articles/29645383597965-Turnitin-product-updates) | Draft feedback  [educatorstechnology](https://www.educatorstechnology.com/2026/10/gemini-in-google-classroom.html) | Grouping assist  | Pattern detection (Teams)  | Yes, teacher-confirmed |
+| Rubric support | Not evident | Yes  [saasworthy](https://www.saasworthy.com/product/assessprep) | Not evident | AI rubric generation  [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/search/label/Google%20Classroom) | Strong  | Strong  | Yes |
+| Standards alignment | Not evident | Yes  [capterra](https://www.capterra.in/software/1076445/AssessPrep) | Not evident | Not evident | Not evident | Outcomes  | Yes (TEKS checker) |
+| Process visibility | Real-time monitoring  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | Not evident | Strong  [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity) | Insights planned  [services.google](https://services.google.com/fh/files/misc/gemini_gems_skills_transition_guide.pdf) | Not evident | Live responses (Formative)  | Attempt history only |
+| Adaptive practice | Not evident | Not evident | Not evident | Adaptive quiz prep  [services.google](https://services.google.com/fh/files/misc/gemini_gems_skills_transition_guide.pdf) | Not evident | Not evident | Yes (engine) |
+| Revision / retake flow | Not evident | Not evident | Draft history  [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity) | Not evident | Regrade (background) | Varies | Yes |
+| Student skill map | Not evident | Performance metrics  [capterra](https://www.capterra.in/software/1076445/AssessPrep) | Not evident | Not evident | Not evident | Outcomes  | Yes |
+| Teacher AI controls per task | Not evident | Not evident | Strong  [guides.turnitin](https://guides.turnitin.com/hc/en-us/articles/29645383597965-Turnitin-product-updates) | Some | Not evident | Not evident | Yes |
+| No-account / low-identity use | Strong  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | Not evident | Not evident | Not applicable | Not evident | Not evident | Not specified |
+| Webcam proctoring | No  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | Not evident | Not evident | Not evident | Not evident | Not evident | Not specified |
+| Accessibility accommodations (extra time) | Per-student settings (ExamClock-type tools)  | Not evident | Not evident | Not evident | Not evident | Not evident | Yes (extensions) |
+| LMS / classroom integration | LMS links  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | Not evident | Strong | Native | Strong (background) | Native | Not specified |
+
+### 3.8 Where Papertrail wins, ties and loses
+
+**Likely wins (if built as specified):**
+- Integrated adaptive practice, skill map and revision loop. No tool above combines these with assessment authoring.
+- Per-task AI model routing with fallback, and a design that keeps decisions deterministic.
+- Teacher-visible calibration of AI grading (once built).
+- A motivational design framework that shapes defaults.
+
+**Ties:**
+- AI question and rubric generation. Everyone has it or will.
+- Hint-first AI. Google and Turnitin have similar principles.
+
+**Likely loses (today):**
+- Secure delivery: lockdown, offline resilience, paper mode.
+- Integration with existing platforms.
+- Process visibility.
+- Question banks and curriculum-specific content depth.
+- Brand trust and compliance documentation.
+- Proven reliability, since the 503 fallback message suggests AI calls still fail in places.
+
+### 3.9 Strategic reading
+
+The competitors cluster into three groups: **secure delivery specialists** (Exam.net, AssessPrep), **integrity and process specialists** (Turnitin), and **platform bundlers** (Google, Canvas). Papertrail's best position is not in any of those clusters. It is a **learning-loop specialist** that plugs into the bundlers and borrows just enough from the others to be credible in an exam week.
+
+***
+
+## 4. Missing features and must-adds
+
+I group findings by priority. **Must-add** means schools or regulators will likely block adoption without it. **Should-add** means it measurably strengthens the product. **Differentiator** means it builds the moat. Each item states the evidence, what to build, and how to know it works. Effort labels are rough: S (days to two weeks), M (one to two months), L (a quarter or more).
+
+### 4.1 Must-adds: trust, delivery and compliance
+
+#### M1. A resilient exam delivery mode (autosave, offline tolerance, reconnect)
+
+**Evidence.** AssessPrep markets resilience to Wi-Fi drops and cloud backups. Exam-platform reviews report device-specific glitches. Papertrail's own 503 incident shows AI paths can fail. [assessprep](https://www.assessprep.com/features/deliver)
+
+**Gap.** The timer and picker work is specified, but I see no description of how answers are protected when a connection drops.
+
+**Build.**
+- Local autosave of answers every few seconds, synced when possible, with a visible calm status ("Saved").
+- Server-authoritative timing (already specified), with clock re-sync on reconnect and an optional policy to restore time lost offline, logged.
+- Conflict handling: last write wins per question with version history, and never discard a student's text.
+- A "continue on another device" path with teacher approval.
+- Submission receipts the student can see.
+- A teacher view of who is offline, with a one-tap "restore time."
+
+**Acceptance.** Kill the network for two minutes mid-exam on a test device: no answer is lost, time is handled per policy, and the teacher sees the event. Effort: M.
+
+#### M2. A decision on secure browser lockdown: build, partner or skip
+
+**Evidence.** Exam.net and AssessPrep both sell lockdown as a core feature. Lockdown is imperfect and platform-specific. [assessprep](https://www.assessprep.com/features/deliver)
+
+**Options.**
+
+| Option | Pros | Cons |
+|---|---|---|
+| Build a lockdown app | Control, differentiation | High engineering and security burden across Windows, macOS, iPad, Chromebook |
+| Partner or integrate with an existing lockdown browser | Faster | Dependency, cost, support complexity |
+| Skip; position for formative and low-to-mid-stakes assessment | Focus | Excludes high-stakes mock exams |
+| Process-based integrity (Section M5) instead of lockdown | Fits philosophy | Not accepted for all exam types |
+
+**Recommendation.** Start with the last two: position Papertrail for formative and classroom assessment, add process-based integrity, and document partnership options for schools that need lockdown. Revisit building lockdown if school demand is strong. Whatever you choose, say so plainly in sales material, because over-claiming security is a trust risk. Effort: S to decide, L to build.
+
+#### M3. A compliance and governance pack
+
+**Evidence.** EU deployer duties and a fundamental rights impact assessment; DPDP consent and behavioural-monitoring limits; US privacy expectations. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+
+**Build:**
+- **Data map and subprocessor list,** including each model provider and what data it receives.
+- **Parental consent and notice flows,** with verifiable records, configurable by region.
+- **Retention and deletion controls,** including a student-level erase and export.
+- **Data minimisation modes:** a low-identity mode for exams (keys without accounts) in the style of Exam.net, and pseudonymised model calls. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+- **Provider terms check:** block free-tier model providers for student data, because several log or train on prompts .
+- **Plain-language AI transparency page** for students and parents: what AI does, what it doesn't, who reviews.
+- **A model-and-prompt documentation sheet** per feature: purpose, inputs, known limits, test results.
+- **DPA and security questionnaire templates.**
+- **Role-based access and audit logs** for any access to student work.
+
+**Acceptance.** A district privacy officer can answer "what data goes where, for how long, and who can see it" from the pack alone. Effort: M, ongoing.
+
+#### M4. An auditable, calibrated AI grading pipeline
+
+**Evidence.** The 2026 grading studies in Section 2.5 show bias, inconsistency, weakness at extremes, and variation across models, and a possible preference for AI-written essays. Cambridge calls for evidence of stability, alignment and absence of bias before deployment. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254)
+
+**Build.**
+- **Teacher-agreement dashboard:** per criterion and task type, the share of AI drafts the teacher accepted unchanged, edited or rejected.
+- **Bias checks:** compare AI and teacher score distributions, specifically at low and mid-range scores, and flag drift. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254)
+- **Extreme-case routing:** highest and lowest AI scores go to review first. [cam.ac](https://www.cam.ac.uk/stories/ai-university-essay-grading)
+- **Sampling rule:** a minimum share of AI-drafted marks must be checked by a human, defaulting to at least a quarter, echoing the human-scorer share in TEA's hybrid model. Let schools raise it. [gazette](https://gazette.com/news/wex/texas-legislature-replaces-staar-test-with-three-new-tests/article_4c1dc28c-4d2c-5dc6-8e8f-ee450c4100d2.html)
+- **Dual-model consistency check** on a sample, with disagreements flagged, as in the earlier routing design.
+- **Pinned model versions** with a re-validation run on a fixed evaluation set whenever a model changes. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/02602938.2026.2734796)
+- **AI-text check:** a test of whether the grading model scores AI-written essays higher than comparable human ones, run on your own data. [techxplore](https://techxplore.com/news/2026-12-ai-watchmen-potential.html)
+- **No auto-finalised grades.** Ever.
+- **Student-visible explanation** of how a mark was produced, and a **regrade request** flow.
+
+**Acceptance.** A teacher can see, for any criterion, how often the AI agreed with them in the last month, and the platform blocks use of a criterion whose agreement is below a school-set threshold. Effort: M to L.
+
+#### M5. Process-based integrity, designed to be kind
+
+**Evidence.** Turnitin's shift to process visibility; student fear of false accusation; a vendor claim of reduced outsourcing. [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity)
+
+**Build a lighter version for Papertrail:**
+- **Draft timeline** for writing and problem-solving tasks: saved versions, active time, paste events, hint use, and revision steps.
+- **Student-owned view:** the student sees their own timeline first and can use it for reflection ("Here's how your essay grew").
+- **Teacher view, opt-in per assignment,** showing a summary and flagged points of interest, and never an automated "AI likelihood" verdict.
+- **Language that avoids accusation:** "large paste at 14:02, worth a conversation," not "suspected cheating."
+- **Conversation, not punishment, as the default use.** Provide a short teacher script for a check-in.
+- **Assignment-level AI levels** (already specified), with the AI chat log visible to the teacher only when the assignment uses AI coach or open mode, and students told in advance.
+- **A no-capture option** for assignments where the teacher doesn't need it.
+
+**Why gentler.** Students under capture may self-censor, and DPDP-style rules restrict behavioural monitoring of children outside narrow purposes. Transparency to the student and clear educational purpose address both. Effort: M. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+
+#### M6. Accessibility and accommodations as first-class features
+
+**Evidence.** Timing guidance expects different limits for students who need extra time , and exam-clock tools expose per-student extra time . Papertrail already specifies per-student extensions.
+
+**Fill in the rest:**
+- **A private accommodations profile** per student: extra time percentage, rest breaks, text-to-speech, speech-to-text, enlarged text, high-contrast, reduced motion, dictionary or calculator access, scribe mode.
+- **Accommodation-aware secure mode:** allow-listed tools (dictionary, calculator) in locked exams, a known complaint in lockdown tools. [capterra](https://www.capterra.com/p/233321/Examnet/)
+- **Break handling:** a pause that stops the clock for that student, logged and visible to the teacher.
+- **Screen reader testing** of every exam screen.
+- **Colour and motion:** WCAG AA palettes, reduced motion, Calm timer.
+- **Language support:** multilingual interface and, for maths, language-independent notation. AssessPrep lists multilingual support. [assessprep](https://www.assessprep.com/)
+- **Accommodation reports** for compliance, showing who got what and when.
+
+**Acceptance.** A student with +50% time, text-to-speech and reduced motion can complete an exam without the teacher touching settings during the exam. Effort: M.
+
+#### M7. Integrations: Google Classroom, LMS and standards formats
+
+**Evidence.** Buyers choose the platform that fits how the class already shares work and protects data . Google is the default for many schools. [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/search/label/Google%20Classroom)
+
+**Build:**
+- **Google Classroom:** import classes and rosters, create assignments that open Papertrail tasks, return grades and feedback. (Based on background knowledge of Classroom's integration model; verify the current API terms.)
+- **LMS standards:** LTI for launching from Canvas and other LMSs, and OneRoster or similar for rosters. (Background knowledge; confirm details with the specs.)
+- **Standards data:** TEKS via the CASE-based API or CSV , and support for other standards sets as you expand.
+- **Question content portability:** import and export in a common format such as QTI. (Background knowledge.)
+- **Single sign-on** through the school's identity provider.
+- **Grade passback** with clear rules for revised grades.
+
+**Acceptance.** A teacher can assign from Classroom and see the grade back in Classroom without copying anything. Effort: M to L.
+
+#### M8. Reliable AI operations and honest failure messages
+
+**Evidence.** A 503 means a capacity problem on the provider's side, with exponential backoff recommended , and a fallback chain for requests that must not fail .
+
+**Build (summarising the earlier design):**
+- Gateway with retries, jitter, fallback models and providers, and non-AI defaults.
+- Plain-language messages with no error codes for students and teachers.
+- A Sync Status queue that auto-retries, notifies on completion, and never overwrites user edits.
+- **Provider health and budget dashboard** for admins.
+- **Degraded-mode guarantees:** exams, timers, autosave and manual grading never depend on AI availability. Document this to schools.
+- **Status page** and incident log.
+
+**Acceptance.** With every AI provider disabled, a teacher can run an assessment and mark it by hand, and students can finish and submit. Effort: S to M.
+
+### 4.2 Should-adds: workflow and parity
+
+#### S1. Dynamic rubrics and answer grouping
+
+**Evidence.** Gradescope's grouping and rubric workflow is a known efficiency lever , and Teams-style pattern detection lets teachers apply feedback across similar answers .
+
+**Build:** group similar short answers (by embedding similarity plus a human check), apply one rubric decision to a group, allow rubric edits that retroactively recompute marks with a visible changelog, and give an AI "suggest a group name and rule" helper. Effort: M.
+
+#### S2. Paper and pen mode
+
+**Evidence.** AssessPrep supports paper assessments marked on the same platform. Exam.net supports uploading PDFs. [assessprep](https://www.assessprep.com/)
+
+**Build:** print-ready exam export with per-student QR codes, scan or photo upload, answer region detection, handwriting-aware annotation and marking, and merge into the same gradebook. Be honest about accuracy of handwriting recognition and always allow manual marking. Effort: L.
+
+#### S3. A curated question bank, tagged to standards
+
+**Evidence.** AssessPrep's pitch leans on tens of thousands of aligned questions. [onatlas](https://www.onatlas.com/assessprep)
+
+**Build:** a reviewed bank per subject and grade, tagged with TEKS (or the relevant standards), cognitive level, difficulty estimate (from the adaptive engine's item ratings) and misconception tags. Allow teachers to share items within a school. Avoid unreviewed AI-generated items in estimates, as the earlier design says. Effort: L, ongoing.
+
+#### S4. Live class view during assessments
+
+**Evidence.** Formative-style live response visibility ; Exam.net's real-time monitoring and chat. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+
+**Build:** a live grid of progress (questions answered, time used, connection status), the neutral pace panel specified earlier, one-tap messages to a student, and a "raise hand" button for students. Keep it calm: no red alerts, no labels. Effort: M.
+
+#### S5. Teacher-ready analytics
+
+**Build:** item analysis (difficulty, discrimination, distractor choices), standards mastery by class, misconception frequency, time per item, and trends over terms. Keep each report to one page and one action. Effort: M.
+
+#### S6. Parent view and communication
+
+**Evidence.** Performance-oriented assessment can feed parental pressure ; students under parental pressure show more perfectionism and stress .
+
+**Build:** the learning-first digest from the earlier design, with grades available, translated into common home languages, with consent flows tied to DPDP-style rules. Effort: M. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+
+#### S7. Regrade and feedback-dialogue flow
+
+**Build:** a structured "I'd like another look" request tied to a specific criterion, with a required note, a teacher response, and a log. It builds fairness and relatedness. Effort: S.
+
+#### S8. Content safety and escalation
+
+**Build:** screening for self-harm, abuse or bullying disclosures in student text and chats, routed to a human under school procedure, not handled by the AI. Document it clearly. This is a duty-of-care feature and often a procurement requirement. I haven't retrieved a source on this, so treat it as a general expectation. Effort: M.
+
+### 4.3 Differentiators: build the moat
+
+#### D1. The assessment-to-learning loop as a visible product
+
+No competitor in the table closes the loop from marked work to a targeted practice set, a revision, and an updated skill level. Papertrail's design does. Make the loop the headline experience:
+
+- After marking, the system maps each missed criterion to skills.
+- It builds a short practice set from those skills, drawn from approved items.
+- The student revises, then the revised work updates the skill level through the gap-success rule.
+- The teacher sees the loop's status per student: marked, practising, revised, mastered.
+
+**Acceptance.** For a sample task, a teacher can trace one student from "missed criterion B" to "practised three items" to "revision meets the standard." Effort: M.
+
+#### D2. Calibrated, transparent AI grading as a selling point
+
+Most vendors tout AI marking speed. Few publish agreement rates. The research says buyers should be sceptical. Papertrail can turn that scepticism into a feature: [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254)
+
+- A "grading reliability" page per class showing teacher agreement.
+- Public methodology and an evaluation report per release.
+- A promise: no grade leaves the platform without a teacher's confirmation.
+
+This is a trust differentiator that fits the regulatory direction in the EU  and TEA's human-review precedent. Effort: M, after M4. [uniwise](https://uniwise.eu/resources/blog/the-eu-ai-act-and-assessment-december-2027-is-not-a-snooze-button)
+
+#### D3. Standards alignment you can inspect
+
+Alignment tools often give a label without a reason. Papertrail's TEKS checker should show:
+- The standard's actual text from the authoritative source .
+- The matched verb and the demand level of the question.
+- A quoted reason, a confidence level and what would improve alignment.
+- Coverage and gap views.
+- A version stamp.
+
+Offer it as a **review tool** ("here's what might be off") and not as certification. Because Texas is transitioning to a new assessment programme in 2027–28, version-aware alignment will be useful for teachers retooling materials. Effort: M. [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8)
+
+#### D4. Process visibility for problem solving, not just writing
+
+Turnitin's process capture is writing-centred. For maths and science, show a timeline of attempts, hints used, steps shown, and revision. That gives teachers diagnostic insight (where did the reasoning go wrong?) without proctoring. Effort: M. [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity)
+
+#### D5. A motivation-aware default experience
+
+The earlier SDT-based design (feedback-first, revision, practice, skill map, no leaderboards, no predictions by default , teacher "noticed" notes) is a genuine point of difference. Convert it into evidence:
+- Run a pilot comparing feedback-first with grade-first on revision rates and self-reported sense of competence.
+- Publish results, including nulls.
+
+If the effects are real, this becomes the product's proof. If they're small, you've learned it cheaply. Effort: S to M.
+
+#### D6. Teacher-set AI behaviour with student-visible rules
+
+Turnitin offers assignment-level AI controls. Papertrail's four levels (off, hints, coach, open) plus a plain statement to the student ("For this task the assistant gives hints, not answers") is a clean, understandable version. Add one more element: a per-task **"AI use note"** where the teacher explains why the level was chosen, which fits the autonomy-supportive practice of giving rationales. Effort: S. [guides.turnitin](https://guides.turnitin.com/hc/en-us/articles/29645383597965-Turnitin-product-updates)
+
+#### D7. A low-identity, privacy-first mode
+
+Exam.net's exam keys without accounts  show demand for minimal data. A Papertrail mode where students join with a code, no stored identity beyond the session, and results exported to the teacher, would serve both small schools and DPDP-sensitive deployments. Effort: M. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+
+### 4.4 A feature-by-feature gap register
+
+| ID | Feature | Priority | Evidence | Effort |
+|---|---|---|---|---|
+| M1 | Resilient exam delivery (autosave, offline, reconnect) | Must |  [assessprep](https://www.assessprep.com/features/deliver) | M |
+| M2 | Lockdown decision (build, partner or skip) | Must (decision) |  [assessprep](https://www.assessprep.com/features/deliver) | S / L |
+| M3 | Compliance and governance pack | Must |  [dpdpr](https://dpdpr.in/rights/schools-edtech/) | M |
+| M4 | Calibrated, auditable AI grading | Must |  [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254) | M–L |
+| M5 | Gentle process visibility | Must |  [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity) | M |
+| M6 | Accommodations and accessibility | Must |  | M |
+| M7 | Classroom, LMS and standards integrations | Must |  | M–L |
+| M8 | Reliable AI operations and honest failure | Must |  | S–M |
+| S1 | Dynamic rubrics and answer grouping | Should |  | M |
+| S2 | Paper mode | Should |  [onatlas](https://www.onatlas.com/assessprep) | L |
+| S3 | Standards-tagged question bank | Should |  [onatlas](https://www.onatlas.com/assessprep) | L |
+| S4 | Live class view | Should |  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | M |
+| S5 | Teacher analytics | Should | General | M |
+| S6 | Parent view | Should |  | M |
+| S7 | Regrade flow | Should | General | S |
+| S8 | Content safety escalation | Should | General | M |
+| D1 | Assessment-to-learning loop | Differentiator | Section 3.7 | M |
+| D2 | Transparent grading reliability | Differentiator |  [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254) | M |
+| D3 | Inspectable standards alignment | Differentiator |  [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8) | M |
+| D4 | Process view for problem solving | Differentiator |  [in.turnitin](https://in.turnitin.com/products/feedback-studio/clarity) | M |
+| D5 | Motivation-aware defaults, evidenced | Differentiator |  | S–M |
+| D6 | AI behaviour per task, with note | Differentiator |  [guides.turnitin](https://guides.turnitin.com/hc/en-us/articles/29645383597965-Turnitin-product-updates) | S |
+| D7 | Low-identity mode | Differentiator |  [europeanpurpose](https://europeanpurpose.com/tool/exam-net) | M |
+
+### 4.5 Detailed specs for the three highest-leverage items
+
+#### Spec A: Calibrated AI grading (M4 plus D2)
+
+**Problem.** Teachers can't tell whether AI drafts are reliable for their class, and regulators and parents increasingly ask.
+
+**Users.** Teachers (daily), administrators (periodic review), parents (on request).
+
+**Flow.**
+1. The teacher sets up a rubric and, optionally, uploads 5–10 previously marked examples as "anchor" work. This calibrates the model with in-context examples and creates a baseline.
+2. The AI drafts scores per criterion with quoted evidence.
+3. The teacher reviews. Each accept, edit or reject is recorded with the size of the change.
+4. After 15 or more reviewed responses per criterion, Papertrail shows an agreement figure and a bias indicator ("AI tends to score 0.4 points higher than you on Criterion B").
+5. If agreement falls below the teacher's or school's threshold, the criterion's AI draft is switched to "suggestion only" with a visible label, or disabled.
+6. Extremes go first in the queue. [cam.ac](https://www.cam.ac.uk/stories/ai-university-essay-grading)
+7. A monthly summary lists drift and any model version changes.
+
+**Rules.**
+- No criterion is auto-finalised.
+- AI scores are never shown to students until the teacher confirms.
+- A model change triggers a re-run on the anchor set, and the result is stored.
+
+**Metrics.** Agreement rate, mean signed difference, share of extreme cases corrected, teacher time per response.
+
+**Risks.** Small samples make agreement noisy early, so show confidence ranges and wait for enough data. Teachers may rubber-stamp, so track edit rates and flag suspiciously low edit rates on high-stakes work.
+
+#### Spec B: Gentle process visibility (M5 plus D4)
+
+**Problem.** Teachers want evidence of how work was produced. Students fear surveillance and false accusation. [arxiv](https://arxiv.org/pdf/2609.34618.pdf)
+
+**Principles.** Student sees first. Purpose is learning. Evidence supports a conversation. No automated verdicts.
+
+**Captured (per assignment, with the setting shown to students in advance):**
+- Version snapshots at intervals and at key events.
+- Active time versus idle time.
+- Large paste events with source size, not content origin.
+- Hint and AI-assistant use, with the level that was allowed.
+- Revision steps after feedback.
+
+**Not captured:** keystroke contents beyond versions, webcam, microphone, other applications, or anything outside the assignment.
+
+**Student view:** a simple timeline with a line like "You spent 42 minutes across 3 sessions, and your argument section changed most after feedback." They can use it as evidence in their favour.
+
+**Teacher view:** a one-screen summary with "points worth a conversation" (for example, a large paste, a very short active time compared with the document length). Each point has a suggested neutral question. No scores.
+
+**Compliance notes.** State the educational purpose, keep retention short, honour deletion requests, and avoid use outside the school's educational purpose given DPDP limits on behavioural monitoring of children. Get counsel to confirm. [dpdpr](https://dpdpr.in/rights/schools-edtech/)
+
+**Metrics.** Teacher-reported usefulness, rate of conversations that resolved without escalation, student-reported fairness in a short, optional pulse about the task, not feelings.
+
+#### Spec C: Inspectable standards alignment (D3)
+
+**Problem.** Teachers need to know that an assessment really covers the standards it claims, and AI labels without reasons aren't trustworthy.
+
+**Data.** TEKS imported from the CASE-based source , versioned. Mappings store: question id, standard id, standards version, verdict, confidence, reason, evidence span, who confirmed, when.
+
+**Method.** Retrieve candidates within grade and subject, rerank with a model, then run deterministic checks on verb demand, format and coverage. Present results as suggestions.
+
+**UI.** A question-by-standard matrix, a side panel showing standard text, the question, and the reason. A gaps list and a "rewrite to align" helper.
+
+**Safeguards.**
+- Label as "Suggested alignment."
+- Confirm before reports count it.
+- Re-check mappings when standards are updated, and flag affected assessments.
+- Don't claim compliance or certification.
+
+**Metrics.** Teacher acceptance rate, share of changed mappings, time saved building a blueprint.
+
+### 4.6 Smaller but important additions
+
+- **A teacher onboarding path** that gets a first assessment out in under ten minutes. Exam.net's pitch rests on ease. Include a sample class and a sample exam. [education.toolsinfo](https://education.toolsinfo.com/tool/exam-net)
+- **Templates by subject** with sensible criteria and timing defaults (the AI time suggestion from the timer design).
+- **Bulk operations:** copy an assessment to another class, shift dates, apply an accommodation set across classes.
+- **Versioning for assessments:** edits after release create a new version, with the old kept for audit.
+- **Backup and export:** schools must be able to export all their data in standard formats.
+- **A sandbox or demo mode** with fake students for evaluation by school leaders.
+- **Status and release notes** so teachers know what changed, especially when AI behaviour changes.
+- **Localisation:** language, date formats and curriculum names per region.
+- **Mobile layouts** for students and teachers. Real classrooms use phones and low-end laptops.
+- **Print and PDF export** of feedback and reports for parent meetings.
+
+### 4.7 What not to build
+
+Resisting features is part of the strategy.
+
+- **Webcam or microphone proctoring.** Exam.net's no-camera stance is a deliberate positioning, the privacy and bias risks are high, and it conflicts with child-data regimes  and with Papertrail's autonomy principle. [europeanpurpose](https://europeanpurpose.com/tool/exam-net)
+- **AI-written-text detection as a verdict.** Detection tools are contentious, and the market is moving toward process transparency. If you offer any signal, present it as a conversation starter. [westoahu.hawaii](https://westoahu.hawaii.edu/library/2026/08/18/new-lamaku-tool-for-navigating-ai-in-student-writing-turnitin-clarity-upcoming-workshop)
+- **Leaderboards, streaks and public ranking.** Against the motivation design.
+- **Auto-finalised AI grades.** Against the research  and the regulatory direction. [cam.ac](https://www.cam.ac.uk/stories/ai-university-essay-grading)
+- **A general-purpose chatbot.** Google and others will win that. Keep Papertrail's assistant bound to the task, the rubric and the student's skill context.
+- **Emotion inference or wellbeing scoring.** Outside scope, legally delicate and against the earlier principles.
+- **Deep LMS replacement.** Integrate instead.
+
+***
+
+## 5. Roadmap, positioning, risks and measures
+
+### 5.1 Positioning statement
+
+A plain version to test with teachers: **"Papertrail is the assessment tool that makes marked work lead to learning. Teachers get fast, standards-aligned, human-confirmed marking. Students get feedback first, a chance to revise, and practice that targets what they missed."**
+
+What it deliberately isn't: a lockdown-browser company, a plagiarism detector or a replacement for Google Classroom or Canvas.
+
+### 5.2 Target segments
+
+| Segment | Why | Key requirements |
+|---|---|---|
+| Individual teachers and small departments | Fast adoption, no procurement | Easy start, free or low-cost tier, no accounts for exams |
+| Schools using Google Classroom | Natural integration, large base | Classroom integration, privacy pack |
+| Texas schools preparing for the 2027–28 assessment shift | Timely, with machine-readable standards  [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8) | TEKS alignment, adaptive practice, formative focus |
+| Indian schools | Large market, new compliance regime  [dpdpr](https://dpdpr.in/rights/schools-edtech/) | Consent flows, data minimisation, multilingual support |
+| International curriculum schools (IB, IGCSE) | AssessPrep's turf  [g2](https://www.g2.com/sellers/assessprep) | Content depth, secure exams. Likely a later segment |
+
+I'd lead with the first three. Entering IB-heavy international schools means competing directly with AssessPrep's content and lockdown investment. [g2](https://www.g2.com/sellers/assessprep)
+
+### 5.3 A phased roadmap
+
+**Phase 0 (now to six weeks): stabilise and de-risk**
+- Finish M8: the reliable AI gateway and honest failure messages.
+- Decide the lockdown question (M2) and the business and data-fiduciary model (M3).
+- Build the evaluation sets for grading, alignment and hints.
+- Stop adding visible features until the 503-class failures are handled.
+
+**Phase 1 (months 2–3): make it safe to use in a real class**
+- M1 resilient delivery, M6 accommodations, M3 first version of the governance pack.
+- M4 teacher-agreement tracking (the first, simplest version).
+- S7 regrade flow and D6 AI-use notes.
+- Pilot with two or three teachers.
+
+**Phase 2 (months 4–6): make it better than the free alternatives**
+- D1 the assessment-to-learning loop, as a complete experience.
+- D3 inspectable standards alignment.
+- S1 dynamic rubrics and grouping.
+- M7 Google Classroom integration.
+- M5 gentle process visibility, first version.
+
+**Phase 3 (months 7–12): breadth and scale**
+- S2 paper mode, S3 question bank growth, S4 live class view, S5 analytics, S6 parent view.
+- LTI and other LMS integrations.
+- D7 low-identity mode and consent infrastructure for DPDP, ahead of May 2027. [privybyidfy](https://www.privybyidfy.com/blog/dpdpa-for-schools-and-edtechs-the-2026-guide-to-childrens-data-compliance)
+- Prepare EU documentation if serving Europe, ahead of December 2027. [digital-strategy.ec.europa](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai)
+
+**Phase 4 (beyond):** a lockdown option if demand justifies, deeper adaptive and content work, and a published reliability report.
+
+### 5.4 Risks
+
+**Commodity risk.** Google and others are building quiz generation, rubric generation and guided learning into a free-to-schools platform. Defence: depth in loop, calibration, alignment and compliance, and integration, not generation. [workspaceupdates.googleblog](https://workspaceupdates.googleblog.com/search/label/Google%20Classroom)
+
+**Trust risk from AI errors.** Studies show inconsistent and sometimes biased AI grading. One public failure could end a pilot. Defence: M4, teacher confirmation, honest messaging. [tandfonline](https://www.tandfonline.com/doi/full/10.1080/14703297.2026.2699254)
+
+**Compliance risk.** DPDP enforcement from May 2027  and EU duties from December 2027  require infrastructure that takes time. Defence: start the pack now, get counsel, and make privacy choices early (no free-tier model APIs for student data ). [digital-strategy.ec.europa](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai)
+
+**Surveillance perception risk.** Process visibility can feel punitive. Defence: student-first design, clear purpose, no verdicts. [arxiv](https://arxiv.org/pdf/2609.34618.pdf)
+
+**Scope risk.** Papertrail already spans exam delivery, grading, tutoring, adaptive practice and standards alignment. Defence: the "must-add" discipline above, and saying no (Section 4.7).
+
+**Evidence risk.** Several pedagogical choices (feedback-first, no class comparison, no predictions) rest on research from different ages and contexts . Defence: run local pilots and publish results.
+
+**Source risk in this report.** Competitor information comes from vendor pages and review sites, which are promotional by nature. Policy information comes partly from law-firm and compliance-vendor blogs. Check primary texts and get legal review before acting on dates or obligations.
+
+**Execution risk.** The earlier AI Studio experiences described in this conversation show repeated problems with feature creep, skipped steps and fragile integrations. A gated, test-first process with a human reviewer at each stage matters more than the roadmap itself.
+
+### 5.5 Measures of success
+
+| Area | Measure | Why |
+|---|---|---|
+| Adoption | Teachers who run a second assessment within two weeks | Real use beyond a demo |
+| Reliability | Exam sessions completed without data loss; AI fallback success rate | Core trust |
+| Grading | Teacher agreement per criterion; edit size; share of extremes corrected | Calibration  [ai.cam.ac](https://www.ai.cam.ac.uk/assets/images/uploads/opraise-report-2026.pdf) |
+| Learning loop | Share of marked work followed by revision or practice; improvement between attempts | Differentiator |
+| Alignment | Teacher acceptance rate of suggested mappings; coverage gaps found | Value of D3 |
+| Integrity | Conversations opened from process points that resolved without escalation | Gentle design |
+| Equity | Accommodation usage without teacher intervention; score distribution by group (aggregate) | Fairness |
+| Compliance | Time to answer a school's privacy questionnaire; consent completion rate | Procurement readiness |
+| Student experience | Short optional task-focused pulse: "I know what to work on next" | SDT competence |
+| Teacher time | Minutes per submission, before and after | Efficiency |
+
+### 5.6 Decisions you need to make
+
+1. **Who is the data fiduciary or controller?** School, Papertrail, or both. This sets the consent model.
+2. **Which region first?** India, Texas or both. Each has distinct standards and rules.
+3. **Lockdown: build, partner or skip?**
+4. **Where does Papertrail sit relative to Google Classroom?** Alongside, with deep integration, is my recommendation.
+5. **What is the minimum accuracy bar for AI draft grading,** and who decides when a criterion is switched to suggestion-only?
+6. **Which model providers are approved for student data,** given the free-tier privacy terms ?
+7. **What is the pricing model?** Free for teachers with paid school tiers would match the market, but I haven't researched competitor pricing in this round.
+
+### 5.7 What I couldn't establish
+
+- Papertrail's actual current state, user base and pricing.
+- Independent accuracy evidence for AssessPrep's, Exam.net's or Google's AI features. The available information is vendor-supplied or review-site content.
+- Verified current details for Gradescope, Canvas, Formative and the quiz-game tools beyond the earlier roundup and background knowledge.
+- Whether the Texas SST will include features that overlap with Papertrail's practice layer. TEA's materials describe an instructionally supportive programme, and the final design may change. [tea2.tea.texas](https://tea2.tea.texas.gov/taa-letters/overview-house-bill-8)
+- The exact legal reading of DPDP's school exemption for a third-party platform, and the EU classification of each Papertrail feature.
+- Pricing, market share and customer counts for any competitor.
+
+If you tell me the region, the age range, and whether Papertrail is currently a live app or a prototype, I can turn Sections 4 and 5 into a scored backlog with a first-release scope and a one-page pitch for a pilot school.

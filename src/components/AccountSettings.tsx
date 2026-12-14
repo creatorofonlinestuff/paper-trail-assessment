@@ -17,6 +17,11 @@ import {
   applyCustomPaletteToDom,
   detectModeFromHex,
 } from '../lib/customPaletteEngine';
+import {
+  clearPersistedActiveTheme,
+  persistActiveThemeLocally,
+  readPersistedActiveTheme,
+} from '../lib/themePersistenceEngine';
 import { CustomPaletteStudio } from './CustomPaletteStudio';
 import { QuotaAccessConsole } from './QuotaAccessConsole';
 import { TeacherAvatarCustomizer } from './TeacherAvatarWidget';
@@ -180,10 +185,12 @@ function DisplayPreferences({
 }) {
   const [preferences, setPreferences] = useState<DisplayPrefs>(() => {
     const local = readLocalJson<Partial<DisplayPrefs>>(displayPreferencesKey(profile.id)) || {};
+    const activeCustom = readPersistedActiveTheme(profile.id);
     return {
       ...DISPLAY_DEFAULTS,
       ...local,
       palette: normalizePalette(local.palette || profile.palette),
+      customPaletteId: activeCustom?.id ?? local.customPaletteId ?? null,
     };
   });
 
@@ -197,6 +204,7 @@ function DisplayPreferences({
     setPreferences((current) => ({ ...current, [key]: value }));
     if (key === 'palette' && typeof value === 'string') {
       const normalized = normalizePalette(value);
+      clearPersistedActiveTheme(profile.id);
       applyCustomPaletteToDom(null);
       setPreferences((current) => ({ ...current, palette: normalized, customPaletteId: null }));
       const picked = USER_PALETTES.find((p) => p.id === normalized);
@@ -211,7 +219,7 @@ function DisplayPreferences({
         ]);
       }
       onPaletteChange?.(normalized);
-      workspace.updateProfile({ palette: normalized }).catch(() => {});
+      workspace.updateProfile({ palette: normalized, custom_theme: null }).catch(() => {});
     }
   };
 
@@ -335,10 +343,14 @@ function DisplayPreferences({
       activeCustomId={preferences.customPaletteId || null}
       presetEvents={presetTasteEvents}
       onSelectCustomPalette={(pal: CustomPaletteDefinition) => {
+        const saved = persistActiveThemeLocally(pal, profile.id);
         setPreferences((current) => ({ ...current, customPaletteId: pal.id }));
+        window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: saved } }));
       }}
       onClearCustomPalette={() => {
+        clearPersistedActiveTheme(profile.id);
         setPreferences((current) => ({ ...current, customPaletteId: null }));
+        window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
       }}
     />
     </>

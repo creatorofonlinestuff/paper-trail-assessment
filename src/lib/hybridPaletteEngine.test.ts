@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CURATED_STUDIO_PRESETS,
+  buildLocalSemanticPalette,
   exportPaletteAsCss,
   exportPaletteAsJson,
   generateLocalPaletteCandidates,
   solveSemanticContrast,
 } from './hybridPaletteEngine';
+import { contrastRatio } from './customPaletteEngine';
 
 test('generateLocalPaletteCandidates produces 3 WCAG AA accessible palettes with zero AI calls', () => {
   const dark = generateLocalPaletteCandidates({
@@ -34,6 +37,61 @@ test('generateLocalPaletteCandidates produces 3 WCAG AA accessible palettes with
     assert.ok(p.contrast.textOnSurface >= 4.5);
     assert.equal(p.contrast.passesAA, true);
   }
+});
+
+test('CURATED_STUDIO_PRESETS all pass WCAG AA, mutedText >= 4.5:1, and button label >= 4.5:1', () => {
+  assert.ok(CURATED_STUDIO_PRESETS.length >= 6);
+  for (const preset of CURATED_STUDIO_PRESETS) {
+    assert.equal(preset.contrast.passesAA, true, `${preset.name} must pass WCAG AA`);
+    assert.ok(
+      contrastRatio(preset.mutedText, preset.surface) >= 4.5,
+      `${preset.name} mutedText on surface ${contrastRatio(preset.mutedText, preset.surface)}`,
+    );
+    assert.ok(
+      contrastRatio(preset.mutedText, preset.canvas) >= 4.5,
+      `${preset.name} mutedText on canvas ${contrastRatio(preset.mutedText, preset.canvas)}`,
+    );
+    assert.ok(
+      contrastRatio(preset.onAccent, preset.accent) >= 4.5,
+      `${preset.name} onAccent contrast ${contrastRatio(preset.onAccent, preset.accent)}`,
+    );
+    assert.ok(
+      contrastRatio(preset.onPrimary, preset.primary) >= 4.5,
+      `${preset.name} onPrimary contrast ${contrastRatio(preset.onPrimary, preset.primary)}`,
+    );
+  }
+});
+
+test('editorial harmony derives hue-responsive companion accents across cool vs warm seeds', () => {
+  const coolBlue = buildLocalSemanticPalette({
+    id: 'test-cool-blue',
+    name: 'Cool Blue',
+    subtitle: 'Test cool seed',
+    seedHex: '#1D4ED8',
+    mode: 'light',
+    harmony: 'editorial',
+    source: 'hex',
+  });
+  const warmWine = buildLocalSemanticPalette({
+    id: 'test-warm-wine',
+    name: 'Warm Wine',
+    subtitle: 'Test warm seed',
+    seedHex: '#7C1D35',
+    mode: 'light',
+    harmony: 'editorial',
+    source: 'hex',
+  });
+  const sageGreen = buildLocalSemanticPalette({
+    id: 'test-sage-green',
+    name: 'Sage Green',
+    subtitle: 'Test green seed',
+    seedHex: '#2D6A4F',
+    mode: 'dark',
+    harmony: 'editorial',
+    source: 'hex',
+  });
+  assert.notEqual(coolBlue.accent, warmWine.accent);
+  assert.notEqual(warmWine.accent, sageGreen.accent);
 });
 
 test('solveSemanticContrast gently fixes pale gray text on white while logging an adjustment', () => {
@@ -73,3 +131,4 @@ test('locked semantic roles are preserved across local regeneration and exporter
   const parsed = JSON.parse(exportPaletteAsJson(cands[0]));
   assert.equal(parsed.tokens.primary, '#16283C');
 });
+

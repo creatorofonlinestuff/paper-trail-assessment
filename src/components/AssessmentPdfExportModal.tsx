@@ -5,10 +5,12 @@ import {
   FileDown,
   FileText,
   Grid3X3,
+  ImagePlus,
   Link2,
   Printer,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -26,6 +28,14 @@ import {
   persistAchievementScale,
   validateAchievementBands,
 } from '../lib/achievementScale';
+import {
+  ACADEMIC_EMBLEM_OPTIONS,
+  type AcademicEmblemId,
+  convertLogoFileToPngDataUrl,
+  loadSavedSchoolBranding,
+  persistSchoolBranding,
+} from '../lib/schoolBranding';
+import { AcademicLogoMark } from './AcademicLogoMark';
 import { Button, Field, Notice, Toggle } from './UI';
 
 const PRESETS: Array<{
@@ -89,6 +99,7 @@ export function AssessmentPdfExportModal({
   institutionName?: string;
   onExported?: (filename: string) => void;
 }) {
+  const [savedBranding] = useState(() => loadSavedSchoolBranding(institutionName));
   const [preset, setPreset] = useState<AssessmentPdfPreset>(defaultPreset);
   const [scale, setScale] = useState<AchievementScaleDefinition>(() =>
     loadSavedAchievementScale(assessment?.id),
@@ -96,8 +107,13 @@ export function AssessmentPdfExportModal({
   const [showBandEditor, setShowBandEditor] = useState(false);
   const [sampleScorePct, setSampleScorePct] = useState(68);
   const [versionLabel, setVersionLabel] = useState('v1.0');
-  const [brandName, setBrandName] = useState(institutionName);
-  const [accentHex, setAccentHex] = useState('#1C2E4A');
+  const [brandName, setBrandName] = useState(savedBranding.schoolName);
+  const [departmentLine, setDepartmentLine] = useState(savedBranding.departmentLine);
+  const [emblemId, setEmblemId] = useState<AcademicEmblemId>(savedBranding.emblemId);
+  const [logoDataUrl, setLogoDataUrl] = useState(savedBranding.logoDataUrl);
+  const [accentHex, setAccentHex] = useState(savedBranding.accentHex || '#1C2E4A');
+  const [showGovernanceFooter, setShowGovernanceFooter] = useState(savedBranding.showGovernanceFooter);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [permittedMaterials, setPermittedMaterials] = useState(
     'Blue/black pen, ruler, calculator (where permitted by subject rules).',
   );
@@ -114,9 +130,27 @@ export function AssessmentPdfExportModal({
     if (open) {
       setPreset(defaultPreset);
       setScale(loadSavedAchievementScale(assessment?.id));
+      const latest = loadSavedSchoolBranding(institutionName);
+      setBrandName(latest.schoolName);
+      setDepartmentLine(latest.departmentLine);
+      setEmblemId(latest.emblemId);
+      setLogoDataUrl(latest.logoDataUrl);
+      setAccentHex(latest.accentHex);
+      setShowGovernanceFooter(latest.showGovernanceFooter);
       setError('');
     }
-  }, [open, assessment?.id, defaultPreset]);
+  }, [open, assessment?.id, defaultPreset, institutionName]);
+
+  useEffect(() => {
+    persistSchoolBranding({
+      schoolName: brandName,
+      departmentLine,
+      emblemId,
+      logoDataUrl,
+      accentHex,
+      showGovernanceFooter,
+    });
+  }, [brandName, departmentLine, emblemId, logoDataUrl, accentHex, showGovernanceFooter]);
 
   const totalPoints = useMemo(() => {
     const sum = questions.reduce((acc, q) => acc + (Number(q?.marks ?? q?.max_marks ?? 0) || 0), 0);
@@ -168,6 +202,10 @@ export function AssessmentPdfExportModal({
         scale,
         versionLabel,
         institutionName: brandName,
+        departmentLine,
+        emblemId,
+        logoDataUrl,
+        showGovernanceFooter,
         authorName,
         accentHex,
         permittedMaterials,
@@ -390,17 +428,138 @@ export function AssessmentPdfExportModal({
           </div>
 
           <div className="eyebrow" style={{ marginTop: '0.9rem' }}>
-            3 · DOCUMENT DETAILS, BRANDING &amp; COMMENTS
+            3 · SCHOOL NAME, ACADEMIC LOGO HEADER &amp; PRINT DETAILS
           </div>
-          <div className="pdf-meta-grid">
-            <Field label="School / studio header">
+
+          <div
+            className="pdf-letterhead-preview"
+            data-testid="pdf-letterhead-preview"
+            style={{ borderTopColor: /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#1C2E4A' }}
+          >
+            <div className="pdf-letterhead-left">
+              <AcademicLogoMark
+                emblemId={emblemId}
+                schoolName={brandName}
+                accentHex={/^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#1C2E4A'}
+                logoDataUrl={logoDataUrl}
+                size={40}
+              />
+              <div className="pdf-letterhead-titles">
+                <strong style={{ color: /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#1C2E4A' }}>
+                  {(brandName || 'Papertrail Academic Studio').toUpperCase()}
+                </strong>
+                {departmentLine && <span>{departmentLine}</span>}
+              </div>
+            </div>
+            <div className="pdf-letterhead-right">
+              <strong style={{ color: /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#1C2E4A' }}>
+                {PRESETS.find((p) => p.id === preset)?.label.toUpperCase()}
+              </strong>
+              <span>
+                {[authorName, versionLabel || 'v1.0', 'Page 1'].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+          </div>
+
+          <div className="pdf-meta-grid-2" style={{ marginTop: '0.65rem' }}>
+            <Field label="School / academy name">
               <input
                 type="text"
+                data-testid="pdf-school-name-input"
                 value={brandName}
                 onChange={(e) => setBrandName(e.target.value)}
-                placeholder="Papertrail Academic Studio"
+                placeholder="e.g. Westlake Preparatory Academy"
               />
             </Field>
+            <Field label="Department / header subtitle">
+              <input
+                type="text"
+                data-testid="pdf-department-input"
+                value={departmentLine}
+                onChange={(e) => setDepartmentLine(e.target.value)}
+                placeholder="e.g. Department of Assessment & Sciences"
+              />
+            </Field>
+          </div>
+
+          <div className="pdf-logo-picker-block">
+            <div className="pdf-logo-picker-head">
+              <div>
+                <strong>Academic logo header</strong>
+                <small className="muted-copy">
+                  Pick a vector school crest or upload your campus crest (PNG, JPG, WebP, or SVG). Saved automatically.
+                </small>
+              </div>
+              <div className="pdf-logo-upload-actions">
+                <label className="button secondary small" style={{ cursor: uploadingLogo ? 'wait' : 'pointer' }}>
+                  <ImagePlus size={14} />
+                  {uploadingLogo ? 'Processing…' : logoDataUrl ? 'Replace logo image' : 'Upload school logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    hidden
+                    disabled={uploadingLogo}
+                    data-testid="pdf-logo-upload-input"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setUploadingLogo(true);
+                      setError('');
+                      try {
+                        const pngUrl = await convertLogoFileToPngDataUrl(file);
+                        setLogoDataUrl(pngUrl);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not load school logo image.');
+                      } finally {
+                        setUploadingLogo(false);
+                      }
+                    }}
+                  />
+                </label>
+                {logoDataUrl && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setLogoDataUrl('')}
+                    data-testid="pdf-logo-clear-btn"
+                  >
+                    <Trash2 size={13} /> Use vector crest
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="pdf-crest-grid" role="radiogroup" aria-label="Built-in academic emblem">
+              {ACADEMIC_EMBLEM_OPTIONS.map((opt) => {
+                const selected = !logoDataUrl && emblemId === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className={`pdf-crest-chip ${selected ? 'selected' : ''}`}
+                    onClick={() => {
+                      setLogoDataUrl('');
+                      setEmblemId(opt.id);
+                    }}
+                    title={opt.description}
+                  >
+                    <AcademicLogoMark
+                      emblemId={opt.id}
+                      schoolName={brandName}
+                      accentHex={/^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#1C2E4A'}
+                      size={24}
+                    />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pdf-meta-grid" style={{ marginTop: '0.65rem' }}>
             <Field label="Version label">
               <input
                 type="text"
@@ -422,6 +581,13 @@ export function AssessmentPdfExportModal({
                   onChange={(e) => setAccentHex(e.target.value)}
                 />
               </div>
+            </Field>
+            <Field label="Oversight footer">
+              <Toggle
+                label="Show human-confirmed note"
+                checked={showGovernanceFooter}
+                onChange={setShowGovernanceFooter}
+              />
             </Field>
           </div>
 

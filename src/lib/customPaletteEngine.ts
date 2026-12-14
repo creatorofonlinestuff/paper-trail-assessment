@@ -18,6 +18,11 @@ export interface CustomPaletteDefinition {
   surface: string;  // --surface
   accent: string;   // --action
   ink?: string;     // --ink (auto-computed for WCAG AA if omitted)
+  primary?: string;
+  secondary?: string;
+  success?: string;
+  warning?: string;
+  error?: string;
   mode: 'dark' | 'light';
   source: 'custom' | 'ai' | 'preset';
   createdAt: number;
@@ -216,6 +221,47 @@ export function harmonizeFromSeedHex(
   return { canvas, surface, accent, ink };
 }
 
+function solveMutedContrast(inkHex: string, surfaceHex: string, canvasHex: string, isDark: boolean): string {
+  let candidate = isDark ? mixHex(inkHex, surfaceHex, 0.3) : mixHex(inkHex, surfaceHex, 0.36);
+  if (contrastRatio(candidate, surfaceHex) >= 4.6 && contrastRatio(candidate, canvasHex) >= 4.6) {
+    return candidate;
+  }
+  const { h, s } = hexToHsl(candidate);
+  for (let i = 0; i < 16; i += 1) {
+    const l = isDark ? Math.min(0.95, 0.62 + i * 0.022) : Math.max(0.08, 0.44 - i * 0.022);
+    candidate = hslToHex(h, Math.min(s, 0.28), l);
+    if (contrastRatio(candidate, surfaceHex) >= 4.6 && contrastRatio(candidate, canvasHex) >= 4.6) {
+      return candidate;
+    }
+  }
+  return mixHex(inkHex, surfaceHex, 0.14);
+}
+
+function solveActionContrast(rawAccent: string, surfaceHex: string): { accent: string; onAction: string } {
+  const darkInk = '#11161D';
+  const lightInk = '#FAF8F5';
+  let accent = rawAccent;
+  let onAction =
+    contrastRatio(darkInk, accent) >= contrastRatio(lightInk, accent) ? darkInk : lightInk;
+  if (contrastRatio(onAction, accent) >= 4.5 && contrastRatio(accent, surfaceHex) >= 3.0) {
+    return { accent, onAction };
+  }
+  const { h, s, l } = hexToHsl(accent);
+  const preferDarkText = onAction === darkInk;
+  for (let step = 1; step <= 14; step += 1) {
+    const nextL = preferDarkText
+      ? Math.min(0.84, l + step * 0.03)
+      : Math.max(0.2, l - step * 0.03);
+    const candidate = hslToHex(h, Math.max(0.24, Math.min(0.76, s)), nextL);
+    const pairText =
+      contrastRatio(darkInk, candidate) >= contrastRatio(lightInk, candidate) ? darkInk : lightInk;
+    if (contrastRatio(pairText, candidate) >= 4.5 && contrastRatio(candidate, surfaceHex) >= 3.0) {
+      return { accent: candidate, onAction: pairText };
+    }
+  }
+  return { accent, onAction };
+}
+
 /**
  * Expand 3-4 hex colors into a full accessible CSS variable map.
  */
@@ -227,37 +273,31 @@ export function buildCustomPaletteTokens(input: {
 }): GeneratedPaletteTokens {
   const canvas = normalizeHex(input.canvas, '#14100E');
   const surface = normalizeHex(input.surface, '#1F1815');
-  const accent = normalizeHex(input.accent, '#E5A93C');
+  const rawAccent = normalizeHex(input.accent, '#E5A93C');
   const mode = detectModeFromHex(canvas);
   const isDark = mode === 'dark';
 
-  const defaultInk = isDark ? mixHex('#FFFFFF', canvas, 0.08) : mixHex('#0F172A', canvas, 0.06);
+  const defaultInk = isDark ? mixHex('#FAF8F5', canvas, 0.07) : mixHex('#11161D', canvas, 0.05);
   let ink = input.ink && isValidHex(input.ink) ? normalizeHex(input.ink) : defaultInk;
-  if (contrastRatio(ink, surface) < 4.5) {
-    ink = isDark ? '#F8FAFC' : '#0F172A';
+  if (contrastRatio(ink, surface) < 4.5 || contrastRatio(ink, canvas) < 4.5) {
+    ink = isDark ? '#F6F4EF' : '#11161D';
   }
 
-  const muted = isDark ? mixHex(ink, surface, 0.32) : mixHex(ink, surface, 0.42);
-  const soft = isDark ? mixHex(surface, '#FFFFFF', 0.06) : mixHex(canvas, ink, 0.045);
-  const line = isDark ? mixHex(surface, '#FFFFFF', 0.14) : mixHex(canvas, ink, 0.12);
-  const lineStrong = isDark ? mixHex(surface, '#FFFFFF', 0.26) : mixHex(canvas, ink, 0.24);
+  const { accent, onAction } = solveActionContrast(rawAccent, surface);
+  const muted = solveMutedContrast(ink, surface, canvas, isDark);
+  const soft = isDark ? mixHex(surface, '#FFFFFF', 0.055) : mixHex(canvas, ink, 0.045);
+  const line = isDark ? mixHex(surface, '#FFFFFF', 0.14) : mixHex(canvas, ink, 0.13);
+  const lineStrong = isDark ? mixHex(surface, '#FFFFFF', 0.25) : mixHex(canvas, ink, 0.25);
 
-  const actionStrong = isDark ? mixHex(accent, '#FFFFFF', 0.2) : mixHex(accent, '#000000', 0.2);
-  const actionSoft = isDark ? mixHex(canvas, accent, 0.22) : mixHex('#FFFFFF', accent, 0.15);
+  const actionStrong = isDark ? mixHex(accent, '#FFFFFF', 0.18) : mixHex(accent, '#000000', 0.18);
+  const actionSoft = isDark ? mixHex(surface, accent, 0.22) : mixHex('#FFFFFF', accent, 0.14);
 
-  const darkOnAction = '#111318';
-  const lightOnAction = '#FFFFFF';
-  const onAction =
-    contrastRatio(darkOnAction, accent) >= contrastRatio(lightOnAction, accent)
-      ? darkOnAction
-      : lightOnAction;
-
-  const asideBg = isDark ? mixHex(canvas, '#000000', 0.35) : mixHex(ink, accent, 0.12);
-  const asideInk = '#F8FAFC';
-  const asideMuted = mixHex('#F8FAFC', asideBg, 0.28);
+  const asideBg = isDark ? mixHex(canvas, '#000000', 0.34) : mixHex(ink, accent, 0.14);
+  const asideInk = '#F8F7F4';
+  const asideMuted = mixHex('#F8F7F4', asideBg, 0.26);
 
   const { r: pr, g: pg, b: pb } = hexToRgb(canvas);
-  const topbarBg = `rgba(${pr}, ${pg}, ${pb}, 0.93)`;
+  const topbarBg = `rgba(${pr}, ${pg}, ${pb}, 0.94)`;
 
   const inkOnCanvas = contrastRatio(ink, canvas);
   const inkOnSurface = contrastRatio(ink, surface);
@@ -280,18 +320,18 @@ export function buildCustomPaletteTokens(input: {
     '--aside-bg': asideBg,
     '--aside-ink': asideInk,
     '--aside-muted': asideMuted,
-    '--green': isDark ? '#6EE7B7' : '#0F766E',
-    '--green-dark': isDark ? '#D1FAE5' : '#115E59',
-    '--green-soft': isDark ? '#12352A' : '#DCFCE7',
-    '--mint': isDark ? '#6EE7B7' : '#2DD4BF',
-    '--berry': isDark ? mixHex(accent, '#F59E0B', 0.35) : mixHex(accent, '#9A3412', 0.3),
-    '--berry-dark': isDark ? '#FEF3C7' : '#7C2D12',
-    '--berry-soft': isDark ? mixHex(canvas, '#9A3412', 0.28) : '#FEF3C7',
-    '--warning': isDark ? '#FCD34D' : '#92400E',
-    '--warning-soft': isDark ? '#3A2B0E' : '#FEF3C7',
-    '--gold': isDark ? '#F5C35B' : '#B45309',
-    '--danger': isDark ? '#FDA4AF' : '#B91C1C',
-    '--danger-soft': isDark ? '#431820' : '#FEE2E2',
+    '--green': isDark ? '#68CFA0' : '#146C4A',
+    '--green-dark': isDark ? '#CBEFE0' : '#0E5037',
+    '--green-soft': isDark ? '#133126' : '#E2F4EB',
+    '--mint': isDark ? '#68CFA0' : '#2C8C68',
+    '--berry': isDark ? mixHex(accent, '#D98E46', 0.35) : mixHex(accent, '#8C4320', 0.3),
+    '--berry-dark': isDark ? '#FCEAD0' : '#6A2E14',
+    '--berry-soft': isDark ? mixHex(canvas, '#8C4320', 0.26) : '#FBEDE1',
+    '--warning': isDark ? '#ECC05E' : '#945608',
+    '--warning-soft': isDark ? '#362A10' : '#FDF1DA',
+    '--gold': isDark ? '#E3B258' : '#A66312',
+    '--danger': isDark ? '#F498A0' : '#A62126',
+    '--danger-soft': isDark ? '#3F181E' : '#FCE6E6',
     colorScheme: mode,
     contrastReport: {
       inkOnCanvas,
@@ -305,17 +345,24 @@ export function buildCustomPaletteTokens(input: {
 
 export const CUSTOM_PALETTE_CSS_KEYS = [
   '--paper',
+  '--bg',
   '--surface',
+  '--card',
   '--soft',
+  '--surface-2',
   '--topbar-bg',
   '--ink',
+  '--text',
   '--muted',
   '--line',
   '--line-strong',
+  '--border',
   '--action',
+  '--accent',
   '--action-strong',
   '--action-soft',
   '--on-action',
+  '--secondary',
   '--aside-bg',
   '--aside-ink',
   '--aside-muted',
@@ -331,6 +378,7 @@ export const CUSTOM_PALETTE_CSS_KEYS = [
   '--gold',
   '--danger',
   '--danger-soft',
+  '--focus-ring',
 ] as const;
 
 export function applyCustomPaletteToDom(palette: CustomPaletteDefinition | null): void {
@@ -342,6 +390,7 @@ export function applyCustomPaletteToDom(palette: CustomPaletteDefinition | null)
     }
     root.style.removeProperty('color-scheme');
     delete root.dataset.appCustomPalette;
+    root.removeAttribute('data-custom-palette');
     return;
   }
   const tokens = buildCustomPaletteTokens({
@@ -351,8 +400,32 @@ export function applyCustomPaletteToDom(palette: CustomPaletteDefinition | null)
     ink: palette.ink,
   });
   for (const key of CUSTOM_PALETTE_CSS_KEYS) {
-    root.style.setProperty(key, tokens[key]);
+    if (key in tokens) {
+      root.style.setProperty(key, (tokens as Record<string, any>)[key]);
+    }
   }
+  root.style.setProperty('--bg', tokens['--paper']);
+  root.style.setProperty('--card', tokens['--surface']);
+  root.style.setProperty('--surface-2', tokens['--soft']);
+  root.style.setProperty('--text', tokens['--ink']);
+  root.style.setProperty('--border', tokens['--line']);
+  root.style.setProperty('--accent', tokens['--action']);
+  if (palette.secondary && isValidHex(palette.secondary)) {
+    root.style.setProperty('--secondary', normalizeHex(palette.secondary));
+  }
+  if (palette.primary && isValidHex(palette.primary)) {
+    root.style.setProperty('--action-strong', normalizeHex(palette.primary));
+  }
+  if (palette.success && isValidHex(palette.success)) {
+    root.style.setProperty('--green', normalizeHex(palette.success));
+  }
+  if (palette.warning && isValidHex(palette.warning)) {
+    root.style.setProperty('--warning', normalizeHex(palette.warning));
+  }
+  if (palette.error && isValidHex(palette.error)) {
+    root.style.setProperty('--danger', normalizeHex(palette.error));
+  }
+  root.style.setProperty('--focus-ring', tokens['--action']);
   root.style.setProperty('color-scheme', tokens.colorScheme);
   root.dataset.appCustomPalette = palette.id;
 }

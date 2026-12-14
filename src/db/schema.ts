@@ -82,6 +82,7 @@ export const assessments = pgTable('assessments', {
   sebConfigKeyHash: text('seb_config_key_hash').notNull().default(''),
   sebRequireHash: boolean('seb_require_hash').notNull().default(false),
   sebQuitPasswordHash: text('seb_quit_password_hash').notNull().default(''),
+  sebAllowStandardBrowser: boolean('seb_allow_standard_browser').notNull().default(false),
   examStakes: text('exam_stakes').notNull().default('FA'),
   weightPercent: doublePrecision('weight_percent').notNull().default(100),
   scheduledStartAt: timestamp('scheduled_start_at'),

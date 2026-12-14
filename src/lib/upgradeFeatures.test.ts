@@ -587,6 +587,46 @@ test('isSebHandshakeValid accepts verified dynamic SEB launch tickets and popula
     mismatchRes.debug?.configUrl,
     'https://papertrail-tea-practice-811449942796.asia-southeast1.run.app/api/seb/config/F822AFVJ',
   );
+
+  // Localhost requests keep http:// instead of forcing https:// on local SEB previews
+  const localReq = {
+    protocol: 'http',
+    originalUrl: '/api/cloud/attempts/start',
+    url: '/api/cloud/attempts/start',
+    headers: {},
+    get: (name: string) => (name.toLowerCase() === 'host' ? 'localhost:3000' : ''),
+    header: () => '',
+  } as any;
+  assert.equal(reconstructCloudRunHttpsUrl(localReq), 'http://localhost:3000/api/cloud/attempts/start');
+
+  // Unverified spoofed Referer query params must NEVER grant isDynamicSebTicket bypass or standard-browser bypass
+  const spoofedRes = isSebHandshakeValid(
+    makeReq({
+      'User-Agent': 'Mozilla/5.0 SEB/3.7',
+      Referer: 'https://papertrail-tea-practice-811449942796.asia-southeast1.run.app/?seb_ticket=FORGED123',
+      'X-SafeExamBrowser-RequestHash': dynamicClientHash,
+    }),
+    {
+      code: 'F822AFVJ',
+      browserExamKey: staticBek,
+      requireHash: true,
+    },
+  );
+  assert.equal(spoofedRes.valid, false);
+  assert.equal(spoofedRes.debug?.isDynamicSebTicket, false);
+
+  const nonStrictSpoofedChrome = isSebHandshakeValid(
+    makeReq({
+      'User-Agent': 'Mozilla/5.0 Chrome/130.0',
+      Referer: 'http://localhost:3000/?seb=1&seb_ticket=FORGED999',
+    }),
+    {
+      code: 'F822AFVJ',
+      requireHash: false,
+    },
+  );
+  assert.equal(nonStrictSpoofedChrome.valid, false);
+  assert.equal(nonStrictSpoofedChrome.debug?.code, 'NOT_SEB_BROWSER');
 });
 
 

@@ -51,23 +51,33 @@ export function SebQuitDialog({
     setBusy(true);
     try {
       const code = String(assessmentCode || '').trim().toUpperCase();
-      const resp = await fetch('/api/seb/verify-quit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, password: trimmed }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.ok) {
-        // Fallback check against local default preview password only when no server config exists
-        if (resp.status === 404 && trimmed.toLowerCase() === 'exitseb') {
-          setVerified(true);
+      let ok = false;
+      try {
+        const resp = await fetch('/api/seb/verify-quit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, password: trimmed }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data?.ok) {
+          ok = true;
+        } else if (resp.status === 404 && trimmed.toLowerCase() === 'exitseb') {
+          ok = true;
         } else {
           setError(data?.error || 'Incorrect SEB quit password.');
           return;
         }
-      } else {
-        setVerified(true);
+      } catch {
+        if (trimmed.toLowerCase() === 'exitseb' && !code) {
+          ok = true;
+        } else {
+          setError('Could not reach the verification server. If inside Safe Exam Browser, try Ctrl+Q / Cmd+Q with your quit password.');
+          return;
+        }
       }
+
+      if (!ok) return;
+      setVerified(true);
 
       const hash = await sha256HexBrowser(trimmed);
       void hash;
@@ -84,11 +94,10 @@ export function SebQuitDialog({
         url.searchParams.delete('seb');
         url.searchParams.delete('seb_ticket');
         url.searchParams.delete('seb_token');
+        url.searchParams.delete('student_code');
         url.searchParams.delete('autostart');
         window.location.href = url.toString();
       }
-    } catch {
-      setError('Could not verify password right now. If using Safe Exam Browser, try pressing Ctrl+Q / Cmd+Q with your quit password.');
     } finally {
       setBusy(false);
     }

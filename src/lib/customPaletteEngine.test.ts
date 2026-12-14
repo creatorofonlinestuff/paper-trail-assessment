@@ -17,7 +17,7 @@ test('hex validation and normalization block injection strings', () => {
   assert.equal(normalizeHex('not-a-color', '#112233'), '#112233');
 });
 
-test('buildCustomPaletteTokens guarantees WCAG AA ink contrast even for poor ink input', () => {
+test('buildCustomPaletteTokens guarantees WCAG AA ink, muted text, and button label contrast', () => {
   const tokens = buildCustomPaletteTokens({
     canvas: '#121216',
     surface: '#1C1C22',
@@ -27,7 +27,20 @@ test('buildCustomPaletteTokens guarantees WCAG AA ink contrast even for poor ink
   assert.equal(tokens.colorScheme, 'dark');
   assert.ok(tokens.contrastReport.inkOnSurface >= 4.5, `Expected >=4.5 got ${tokens.contrastReport.inkOnSurface}`);
   assert.ok(tokens.contrastReport.onActionContrast >= 4.5, `Expected >=4.5 got ${tokens.contrastReport.onActionContrast}`);
+  assert.ok(contrastRatio(tokens['--muted'], tokens['--surface']) >= 4.5);
   assert.equal(tokens.contrastReport.passesAA, true);
+
+  const brightYellowAccent = buildCustomPaletteTokens({
+    canvas: '#FAF8F5',
+    surface: '#FFFFFF',
+    accent: '#F5E663', // poor contrast for white text or pale highlight
+    ink: '#181A20',
+  });
+  assert.ok(
+    contrastRatio(brightYellowAccent['--on-action'], brightYellowAccent['--action']) >= 4.5,
+    `Action button label contrast ${contrastRatio(brightYellowAccent['--on-action'], brightYellowAccent['--action'])}`,
+  );
+  assert.ok(contrastRatio(brightYellowAccent['--muted'], brightYellowAccent['--surface']) >= 4.5);
 });
 
 test('harmonizeFromSeedHex derives dark and light palettes cleanly', () => {

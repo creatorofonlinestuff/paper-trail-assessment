@@ -32,6 +32,7 @@ import {
 import {
   completeChatTextWithFallback,
   completeJsonWithFallback,
+  extractJsonFromText,
   type AiProviderId,
   type AiTaskKind,
 } from './src/server/aiGateway.ts';
@@ -41,6 +42,24 @@ import {
   buildOfflineChatReply,
   buildOfflineLearningTaskResult,
 } from './src/lib/offlineAiEngine.ts';
+import {
+  BUNDLED_TEKS_CASE_STANDARDS,
+  TEKS_CATALOG_VERSION,
+  canonicalizeTeksCode,
+  evaluateQuestionAlignmentLocal,
+  inferCognitiveDemand,
+  parseTeksCaseCsv,
+  verdictToPlainLabel,
+  type AlignmentVerdict,
+  type QuestionAlignmentSuggestion,
+  type TeksCaseStandard,
+} from './src/lib/teksAlignmentEngine.ts';
+import { buildStudentSystemPromptGuardrails } from './src/lib/vaguePromptEngine.ts';
+import { buildPlainAiBusyMessage } from './src/lib/aiRetryPolicy.ts';
+import {
+  decodeProfilePalettePayload,
+  encodeCompactCustomPaletteForProfile,
+} from './src/lib/themePersistenceEngine.ts';
 import {
   authenticateLocalUser,
   claimTeacherRole,
@@ -80,6 +99,7 @@ import {
   getAttemptSebConfig,
   getAttemptStatus,
   getPeerReviewMatrix,
+  getStudentAttemptDiagnostics,
   getStudentPersonalAnalytics,
   getStudentPublishedResults,
   getTeacherAnalyticsOverview,
@@ -118,6 +138,8 @@ import {
   updateAcademicResourceAnalysis,
   updateAcademicResourceMetadata,
   updateAssessmentPatch,
+  updateAssessmentSebTestingBypass,
+  updateAssessmentTimingBatch,
   updateCriterion,
   updateStudyCardReview,
   updateSubject,
@@ -226,6 +248,7 @@ function toAssessmentDto(a: any) {
     seb_browser_exam_key: a.sebBrowserExamKey || '',
     seb_config_key_hash: a.sebConfigKeyHash || '',
     seb_require_hash: Boolean(a.sebRequireHash),
+    seb_allow_browser: Boolean(a.sebAllowStandardBrowser),
     has_quit_password: Boolean(a.sebQuitPasswordHash),
     has_seb_key: Boolean(a.sebBrowserExamKey || a.sebConfigKeyHash),
     exam_stakes: a.examStakes || 'FA',
@@ -498,7 +521,8 @@ function buildLearningTask(
   onlineResearchContext = '',
   hierarchyResourceContext = '',
 ): LearningTaskSpec {
-  const task = String(body.task || '');
+  const rawTask = String(body.task || '');
+  const task = rawTask === 'paper_generate' ? 'paper' : rawTask;
 
   if (task === 'paper') {
     const sectionsSpec = Array.isArray(body.sections_spec) ? body.sections_spec : [];
@@ -1259,13 +1283,86 @@ function formatGeminiError(error: unknown, fallback: string): { status: number; 
       message: 'Gemini free-tier rate limit reached right now. Please wait a moment and try again.',
     };
   }
-  if (code === 503 || parsedMsg.toLowerCase().includes('high demand') || parsedMsg.toLowerCase().includes('unavailable')) {
+  if (
+    code === 503 ||
+    parsedMsg.toLowerCase().includes('high demand') ||
+    parsedMsg.toLowerCase().includes('unavailable') ||
+    raw.includes('TimeoutError') ||
+    raw.includes('AbortError') ||
+    raw.toLowerCase().includes('aborted')
+  ) {
     return {
       status: 503,
-      message: 'Gemini is experiencing temporary high demand. Please retry in a few seconds.',
+      message: 'Cloud AI took longer than usual and paused safely. Please retry in a few seconds.',
     };
   }
   return { status: code >= 400 && code < 600 ? code : 500, message: parsedMsg || fallback };
+}
+
+async function runPromiseWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`TimeoutError: ${label} exceeded ${timeoutMs}ms`)), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function extractTextAndImagesFromContents(contents: any): {
+  text: string;
+  images: Array<{ mimeType: string; data: string }>;
+  hasNonImageBinary: boolean;
+} {
+  if (typeof contents === 'string') {
+    return { text: contents, images: [], hasNonImageBinary: false };
+  }
+  const parts = Array.isArray(contents)
+    ? contents.flatMap((c) => (Array.isArray(c?.parts) ? c.parts : [c]))
+    : Array.isArray(contents?.parts)
+      ? contents.parts
+      : [contents];
+  const texts: string[] = [];
+  const images: Array<{ mimeType: string; data: string }> = [];
+  let hasNonImageBinary = false;
+  for (const part of parts) {
+    if (!part) continue;
+    if (typeof part === 'string') {
+      texts.push(part);
+    } else if (typeof part.text === 'string') {
+      texts.push(part.text);
+    } else if (part.inlineData?.data) {
+      const mime = String(part.inlineData.mimeType || '').toLowerCase();
+      if (mime.startsWith('image/')) {
+        images.push({ mimeType: mime, data: String(part.inlineData.data) });
+      } else {
+        hasNonImageBinary = true;
+      }
+    }
+  }
+  return { text: texts.join('\n\n'), images, hasNonImageBinary };
+}
+
+const serverModelCooldowns = new Map<string, number>();
+
+function isServerModelCooling(model: string): boolean {
+  const until = serverModelCooldowns.get(model);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    serverModelCooldowns.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function markServerModelCooldown(model: string, durationMs = 25_000): void {
+  serverModelCooldowns.set(model, Date.now() + durationMs);
+}
+
+function clearServerModelCooldown(model: string): void {
+  serverModelCooldowns.delete(model);
 }
 
 async function generateWithFallback(
@@ -1279,47 +1376,116 @@ async function generateWithFallback(
     maxOutputTokens?: number;
   },
 ) {
-  const delays = [400, 1000];
+  const effectiveThinking = params.thinkingLevel ?? ThinkingLevel.LOW;
+  const isHeavyPayload = Number(params.maxOutputTokens || 0) > 8192 || effectiveThinking !== ThinkingLevel.LOW;
+  const hydrogenTimeoutMs = effectiveThinking === ThinkingLevel.LOW ? 28_000 : 48_000;
+  const flashLiteTimeoutMs = isHeavyPayload ? 58_000 : 38_000;
   let lastErr: any = null;
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+
+  const baseSteps: Array<{ model: string; useThinking: boolean; timeout: number }> = [
+    { model: 'gemini-3.5-flash-lite', useThinking: false, timeout: flashLiteTimeoutMs },
+    { model: 'gemini-4-hydrogen', useThinking: true, timeout: hydrogenTimeoutMs },
+  ];
+  const readySteps = baseSteps.filter((s) => !isServerModelCooling(s.model));
+  const attempts =
+    readySteps.length > 0
+      ? [...readySteps, ...baseSteps.filter((s) => isServerModelCooling(s.model))]
+      : baseSteps;
+
+  for (const step of attempts) {
+    const controller = new AbortController();
+    const abortTimer = setTimeout(
+      () => controller.abort(new Error(`TimeoutError: ${step.model} exceeded ${step.timeout}ms`)),
+      step.timeout,
+    );
     try {
-      return await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: params.contents,
-        config: {
-          ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
-          ...(params.thinkingLevel ? { thinkingConfig: { thinkingLevel: params.thinkingLevel } } : {}),
-          ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
-          ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-          ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-        },
-      });
+      const response = await runPromiseWithTimeout(
+        ai.models.generateContent({
+          model: step.model,
+          contents: params.contents,
+          config: {
+            abortSignal: controller.signal,
+            ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+            ...(step.useThinking ? { thinkingConfig: { thinkingLevel: effectiveThinking } } : {}),
+            ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+            ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+          },
+        }),
+        step.timeout + 500,
+        step.model,
+      );
+      clearServerModelCooldown(step.model);
+      return response;
     } catch (err) {
       lastErr = err;
       const fmt = formatGeminiError(err, 'Gemini request failed.');
-      if (fmt.status !== 503 && fmt.status !== 429) {
+      const msg = String((err as any)?.message || '');
+      const retryable =
+        fmt.status === 503 ||
+        fmt.status === 429 ||
+        fmt.status === 404 ||
+        (step.model === 'gemini-4-hydrogen' && fmt.status === 400) ||
+        /TimeoutError|AbortError|503|429|404|UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND/i.test(msg);
+      if (retryable) {
+        markServerModelCooldown(step.model);
+      } else {
         throw err;
       }
-      if (attempt < delays.length) {
-        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    } finally {
+      clearTimeout(abortTimer);
+    }
+  }
+
+  // Cross-provider fallback to OpenAI if configured and payload is text/image
+  const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  if (openaiKey && !/^MY_.*_KEY$/i.test(openaiKey)) {
+    const extracted = extractTextAndImagesFromContents(params.contents);
+    if (!extracted.hasNonImageBinary && extracted.text.trim()) {
+      const wantsJson = params.responseMimeType === 'application/json';
+      const schemaHint =
+        wantsJson && params.responseSchema
+          ? `\nOutput valid JSON strictly matching these fields: ${JSON.stringify(params.responseSchema).slice(0, 3500)}`
+          : '';
+      const userContent: any = extracted.images.length
+        ? [
+            { type: 'text', text: extracted.text },
+            ...extracted.images.slice(0, 2).map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+            })),
+          ]
+        : extracted.text;
+      const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'gpt-4.1',
+          messages: [
+            ...(params.systemInstruction || schemaHint
+              ? [{ role: 'system', content: `${params.systemInstruction || ''}${schemaHint}`.trim() }]
+              : []),
+            { role: 'user', content: userContent },
+          ],
+          ...(wantsJson ? { response_format: { type: 'json_object' } } : {}),
+          max_tokens: Math.min(16384, params.maxOutputTokens || 4096),
+        }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (resp.ok) {
+        const json: any = await resp.json();
+        const text = String(json?.choices?.[0]?.message?.content || '').trim();
+        if (text) {
+          return { text } as any;
+        }
       }
     }
   }
 
-  try {
-    return await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: params.contents,
-      config: {
-        ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
-        ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
-        ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-        ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-      },
-    });
-  } catch (flashErr) {
-    throw lastErr || flashErr;
-  }
+  throw lastErr || new Error('AI service is temporarily busy. Please retry in a moment.');
 }
 
 async function startServer() {
@@ -1512,6 +1678,8 @@ async function startServer() {
         displayName: user.displayName,
         kind: parsed.kind,
         guestCode: parsed.guestCode || code || undefined,
+        sebTicket: parsed.sebTicket,
+        studentCode: parsed.studentCode,
       });
       res.json({
         token: freshToken,
@@ -1703,6 +1871,19 @@ async function startServer() {
     /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(String(value || '').trim());
 
   const resolveRequestOrigin = (req: express.Request): string => {
+    // 0. Honor explicit publicOrigin override from preflight / builder tools (HTTPS or local dev host)
+    const explicitPublicRaw = String(req.query?.publicOrigin || (req.body as any)?.publicOrigin || '').trim();
+    if (explicitPublicRaw) {
+      try {
+        const parsed = new URL(explicitPublicRaw);
+        if (parsed.protocol === 'https:' || isLocalHostName(parsed.host)) {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore invalid publicOrigin override
+      }
+    }
+
     // 1. Honor explicit live origin passed by client (?origin=https://... or body.origin)
     const explicitRaw = String(req.query?.origin || (req.body as any)?.origin || '').trim();
     if (explicitRaw) {
@@ -1851,6 +2032,7 @@ async function startServer() {
           kind: 'guest',
           guestCode: rawCode,
           studentCode,
+          sebTicket: true,
         },
         1.0,
       );
@@ -2053,17 +2235,20 @@ async function startServer() {
     }
   });
 
-  app.get('/api/seb/ping', (req, res) => {
+  app.get('/api/seb/ping', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const cleanCode = String(req.query?.code || '').trim().toUpperCase();
     const host = String(req.get('host') || '');
+    const dbCfg = cleanCode ? await lookupAssessmentSebConfig(cleanCode).catch(() => null) : null;
     res.json({
       ok: true,
       pong: true,
       serverTime: new Date().toISOString(),
       host,
       code: cleanCode || null,
-      allowStandardBrowser: cleanCode ? isSebTestingBypassEnabled(cleanCode) : false,
+      allowStandardBrowser: cleanCode
+        ? Boolean(dbCfg?.allowStandardBrowser || isSebTestingBypassEnabled(cleanCode))
+        : false,
     });
   });
 
@@ -2083,6 +2268,7 @@ async function startServer() {
         res.status(403).json({ error: 'Only the assessment teacher/owner can enable Standard Browser Testing Mode.' });
         return;
       }
+      await updateAssessmentSebTestingBypass(cleanCode, enabled).catch(() => false);
       const existing = sebSyncedRegistry.get(cleanCode);
       sebSyncedRegistry.set(cleanCode, {
         code: cleanCode,
@@ -2116,7 +2302,7 @@ async function startServer() {
         code: cleanCode,
         title: active?.title || '',
         deliveryMode: dbCfg?.deliveryMode || memCfg?.deliveryMode || 'standard',
-        allowStandardBrowser: Boolean(memCfg?.allowStandardBrowser),
+        allowStandardBrowser: Boolean(dbCfg?.allowStandardBrowser || memCfg?.allowStandardBrowser),
         configUrl,
         launchUrl,
         previewUrl: `${origin}/?code=${encodeURIComponent(cleanCode)}&seb=1`,
@@ -2139,14 +2325,7 @@ async function startServer() {
       const cleanCode = String(req.params.code || '').trim().toUpperCase();
       const dbCfg = cleanCode ? await lookupAssessmentSebConfig(cleanCode).catch(() => null) : null;
       const memCfg = cleanCode ? sebSyncedRegistry.get(cleanCode) || null : null;
-      const rawOverride = String(req.query?.publicOrigin || '').trim();
-      let origin = resolveRequestOrigin(req);
-      if (rawOverride) {
-        try {
-          const u = new URL(rawOverride);
-          if (u.protocol === 'https:' || isLocalHostName(u.host)) origin = u.origin;
-        } catch {}
-      }
+      const origin = resolveRequestOrigin(req);
       const active = dbCfg || memCfg;
       const customQuitParam = req.query?.customQuit === '1';
       const requireHashParam = req.query?.requireHash === '1';
@@ -2169,7 +2348,7 @@ async function startServer() {
         hasCustomQuitPassword,
         requireHashLock: requireHashParam || Boolean((dbCfg as any)?.sebRequireHash),
         configKeyHash: hashParam || String((dbCfg as any)?.sebConfigKeyHash || ''),
-        allowStandardBrowser: Boolean(memCfg?.allowStandardBrowser),
+        allowStandardBrowser: Boolean(dbCfg?.allowStandardBrowser || memCfg?.allowStandardBrowser),
         userAgent: String(req.get('user-agent') || ''),
         configKeyHeader: String(req.get('x-safeexambrowser-configkeyhash') || ''),
         requestHashHeader: String(req.get('x-safeexambrowser-requesthash') || ''),
@@ -2190,8 +2369,8 @@ async function startServer() {
   app.get('/api/seb/config/:code', async (req, res) => {
     try {
       const cleanCode = String(req.params.code || '').trim().replace(/\.seb$/i, '').toUpperCase().replace(/\s+/g, '');
-      const rawTicket = String(req.query?.ticket || req.query?.seb_ticket || '').trim().toUpperCase();
-      const ticketRec = rawTicket ? sebLaunchTickets.get(rawTicket) || null : null;
+      const rawTicket = String(req.query?.ticket || req.query?.seb_ticket || '').trim();
+      const ticketRec = rawTicket ? await resolveSebTicketRecord(rawTicket) : null;
       const dbCfg = await lookupAssessmentSebConfig(cleanCode).catch(() => null);
       const previewCfg = dbCfg ? null : await lookupAssessmentByCode(cleanCode).catch(() => null);
       const memCfg = sebSyncedRegistry.get(cleanCode) || null;
@@ -2363,6 +2542,7 @@ async function startServer() {
         displayName: user.displayName,
         kind: 'guest',
         guestCode: testCode,
+        studentCode: user.studentCode || studentCode,
       });
       res.json({
         token,
@@ -2422,39 +2602,36 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              suggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    code: { type: Type.STRING, description: 'Official code such as TEKS §110.36(b)(5)(C), STAAR-ECR-INFO, ELPS §74.4(c)(5), or MYP-SCI-C' },
-                    objective: { type: Type.STRING, description: 'Concise learning objective alignment statement (max 140 chars)' },
-                    framework: { type: Type.STRING, description: 'TEA STAAR, TEKS, TEA TELPAS, or IB MYP TEA' },
-                    confidence: { type: Type.NUMBER, description: '0.0 to 1.0 alignment confidence' },
-                  },
-                  required: ['code', 'objective', 'framework', 'confidence'],
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  code: { type: Type.STRING, description: 'Official code such as TEKS §110.36(b)(5)(C), STAAR-ECR-INFO, ELPS §74.4(c)(5), or MYP-SCI-C' },
+                  objective: { type: Type.STRING, description: 'Concise learning objective alignment statement (max 140 chars)' },
+                  framework: { type: Type.STRING, description: 'TEA STAAR, TEKS, TEA TELPAS, or IB MYP TEA' },
+                  confidence: { type: Type.NUMBER, description: '0.0 to 1.0 alignment confidence' },
                 },
-              },
-              keywords: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+                required: ['code', 'objective', 'framework', 'confidence'],
               },
             },
-            required: ['suggestions', 'keywords'],
+            keywords: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
           },
+          required: ['suggestions', 'keywords'],
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const parsed = extractJsonFromText(response.text || '{}');
       const suggestions = Array.isArray(parsed?.suggestions)
         ? parsed.suggestions
             .filter((s: any) => s?.code)
@@ -2472,9 +2649,358 @@ async function startServer() {
 
       res.json({ suggestions, keywords });
     } catch (error: any) {
-      const status = Number(error?.status) || 500;
-      res.status(status >= 400 && status < 600 ? status : 500).json({
-        error: error?.message || 'Could not auto-tag rubric with Gemini right now.',
+      const formatted = formatGeminiError(error, 'Could not auto-tag rubric right now.');
+      res.status(formatted.status).json({
+        error: formatted.message,
+      });
+    }
+  });
+
+  /* ---------- TEKS CASE Standards & Interactive Alignment Checker ---------- */
+
+  const importedTeksCatalog: TeksCaseStandard[] = [];
+
+  function getCombinedTeksCatalog(extraCatalog?: TeksCaseStandard[]): TeksCaseStandard[] {
+    const byKey = new Map<string, TeksCaseStandard>();
+    for (const s of BUNDLED_TEKS_CASE_STANDARDS) byKey.set(s.id, s);
+    for (const s of importedTeksCatalog) byKey.set(s.id, s);
+    if (Array.isArray(extraCatalog)) {
+      for (const s of extraCatalog) {
+        if (s?.id && s?.code && s?.expectationText) byKey.set(s.id, s);
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
+  app.get('/api/teks/standards', (req, res) => {
+    const subjectQ = String(req.query?.subject || '').trim().toLowerCase();
+    const gradeQ = String(req.query?.grade || '').trim().toLowerCase();
+    const q = String(req.query?.q || '').trim().toLowerCase();
+    const all = getCombinedTeksCatalog();
+    const filtered = all.filter((std) => {
+      if (subjectQ && !std.subject.toLowerCase().includes(subjectQ)) {
+        if (!(subjectQ.includes('math') && std.subject.toLowerCase().includes('math'))) return false;
+      }
+      if (gradeQ && !std.grade.toLowerCase().includes(gradeQ)) {
+        const gNum = gradeQ.match(/\b(1[0-2]|[1-9])\b/)?.[1];
+        const sNum = std.grade.match(/\b(1[0-2]|[1-9])\b/)?.[1];
+        if (gNum && sNum && gNum !== sNum) return false;
+      }
+      if (q) {
+        const hay = `${std.code} ${std.canonicalCode} ${std.subject} ${std.grade} ${std.strand} ${std.expectationText}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    res.json({
+      ok: true,
+      standardsVersion: TEKS_CATALOG_VERSION,
+      standards: filtered,
+      totalCount: all.length,
+    });
+  });
+
+  app.post('/api/teks/import', async (req, res) => {
+    try {
+      const csvText = String(req.body?.csvText || '').trim();
+      const caseItems = Array.isArray(req.body?.cfItems) ? req.body.cfItems : null;
+      const gatewayUrlRaw = String(req.body?.url || '').trim();
+      const defaultSubject = String(req.body?.subject || 'General').trim();
+      const defaultGrade = String(req.body?.grade || 'Grades 6–12').trim();
+
+      let parsed: TeksCaseStandard[] = [];
+      if (csvText) {
+        parsed = parseTeksCaseCsv(csvText, {
+          defaultSubject,
+          defaultGrade,
+          version: `${TEKS_CATALOG_VERSION}-IMPORT`,
+        });
+      } else if (caseItems && caseItems.length > 0) {
+        parsed = caseItems
+          .filter((it: any) => it && (it.fullStatement || it.abbreviatedStatement) && it.humanCodingScheme)
+          .slice(0, 200)
+          .map((it: any, idx: number): TeksCaseStandard => {
+            const code = String(it.humanCodingScheme).trim();
+            const expectationText = String(it.fullStatement || it.abbreviatedStatement || '').trim();
+            const demand = inferCognitiveDemand(expectationText);
+            return {
+              id: String(it.identifier || `case-json-${idx}-${canonicalizeTeksCode(code).toLowerCase()}`),
+              code,
+              canonicalCode: canonicalizeTeksCode(code),
+              grade: Array.isArray(it.educationLevel) ? String(it.educationLevel[0] || defaultGrade) : defaultGrade,
+              subject: String(it.subject || defaultSubject),
+              strand: String(it.CFItemType || 'Imported TEKS'),
+              readinessType: /readiness/i.test(String(it.notes || '')) ? 'Readiness' : 'Supporting',
+              expectationText,
+              verbs: demand.verbs,
+              cognitiveDemand: demand.cognitiveDemand,
+              requiresConstructedResponse: demand.requiresConstructedResponse,
+              version: `${TEKS_CATALOG_VERSION}-IMPORT`,
+              source: 'texas_gateway_case',
+            };
+          });
+      } else if (gatewayUrlRaw) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(gatewayUrlRaw);
+        } catch {
+          res.status(400).json({ error: 'Enter a valid https:// Texas Gateway CASE or CSV URL.' });
+          return;
+        }
+        const host = parsedUrl.hostname.toLowerCase();
+        const isSafeHost =
+          parsedUrl.protocol === 'https:' &&
+          (host.endsWith('texasgateway.org') || host.endsWith('tea.texas.gov') || host.endsWith('imsglobal.org'));
+        if (!isSafeHost) {
+          res.status(400).json({
+            error: 'Direct CASE imports accept verified TEA / Texas Gateway / IMS Global HTTPS URLs, or paste CASE CSV text directly.',
+          });
+          return;
+        }
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 5000);
+        try {
+          const upstream = await fetch(parsedUrl.toString(), { signal: controller.signal });
+          clearTimeout(t);
+          if (!upstream.ok) {
+            res.status(502).json({
+              error: 'That Texas Gateway address did not return a downloadable CASE file. Paste or upload the TEKS CSV instead.',
+            });
+            return;
+          }
+          const rawBody = await upstream.text();
+          if (rawBody.trim().startsWith('{') || rawBody.trim().startsWith('[')) {
+            const j = JSON.parse(rawBody);
+            const items = Array.isArray(j?.CFItems) ? j.CFItems : Array.isArray(j) ? j : [];
+            parsed = items
+              .filter((it: any) => it?.humanCodingScheme && (it?.fullStatement || it?.abbreviatedStatement))
+              .slice(0, 200)
+              .map((it: any, idx: number): TeksCaseStandard => {
+                const code = String(it.humanCodingScheme).trim();
+                const expectationText = String(it.fullStatement || it.abbreviatedStatement || '').trim();
+                const demand = inferCognitiveDemand(expectationText);
+                return {
+                  id: String(it.identifier || `gw-${idx}-${canonicalizeTeksCode(code).toLowerCase()}`),
+                  code,
+                  canonicalCode: canonicalizeTeksCode(code),
+                  grade: Array.isArray(it.educationLevel) ? String(it.educationLevel[0] || defaultGrade) : defaultGrade,
+                  subject: String(it.subject || defaultSubject),
+                  strand: String(it.CFItemType || 'Texas Gateway CASE'),
+                  readinessType: 'Supporting',
+                  expectationText,
+                  verbs: demand.verbs,
+                  cognitiveDemand: demand.cognitiveDemand,
+                  requiresConstructedResponse: demand.requiresConstructedResponse,
+                  version: `${TEKS_CATALOG_VERSION}-GW`,
+                  source: 'texas_gateway_case',
+                };
+              });
+          } else {
+            parsed = parseTeksCaseCsv(rawBody, {
+              defaultSubject,
+              defaultGrade,
+              version: `${TEKS_CATALOG_VERSION}-GW`,
+            });
+          }
+        } catch {
+          clearTimeout(t);
+          res.status(502).json({
+            error: 'Could not reach Texas Gateway directly from this workspace. Paste or upload a TEKS CSV export instead.',
+          });
+          return;
+        }
+      }
+
+      if (!parsed.length) {
+        res.status(400).json({
+          error: 'No valid TEKS rows found. Include code and Student Expectation text columns in your CSV.',
+        });
+        return;
+      }
+
+      const existingIds = new Set(importedTeksCatalog.map((s) => s.id));
+      for (const std of parsed) {
+        if (!existingIds.has(std.id)) {
+          importedTeksCatalog.push(std);
+          existingIds.add(std.id);
+        }
+      }
+      res.json({
+        ok: true,
+        importedCount: parsed.length,
+        standards: parsed,
+        standardsVersion: parsed[0]?.version || TEKS_CATALOG_VERSION,
+      });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Could not import TEKS standards.' });
+    }
+  });
+
+  app.post('/api/ai/teks-alignment', async (req, res) => {
+    try {
+      const rawQuestions = Array.isArray(req.body?.questions) ? req.body.questions : [];
+      const selectedIds = Array.isArray(req.body?.selectedStandardIds)
+        ? req.body.selectedStandardIds.map(String)
+        : [];
+      const customCatalog = Array.isArray(req.body?.customCatalog)
+        ? (req.body.customCatalog as TeksCaseStandard[])
+        : [];
+      const assessmentMeta = {
+        subject: req.body?.assessmentMeta?.subject ? String(req.body.assessmentMeta.subject) : undefined,
+        grade: req.body?.assessmentMeta?.grade ? String(req.body.assessmentMeta.grade) : undefined,
+      };
+      const catalog = getCombinedTeksCatalog(customCatalog);
+      const selectedStandards = selectedIds.length
+        ? catalog.filter((s) => selectedIds.includes(s.id) || selectedIds.includes(s.code))
+        : catalog.slice(0, 4);
+
+      const gradable = rawQuestions.filter(
+        (q: any) => q && q.question_type !== 'section' && q.question_type !== 'content',
+      );
+      if (!gradable.length || !selectedStandards.length) {
+        res.json({
+          ok: true,
+          standardsVersion: TEKS_CATALOG_VERSION,
+          suggestions: {},
+          fallbackTriggered: false,
+          modelUsed: 'papertrail-teks-deterministic-v1',
+        });
+        return;
+      }
+
+      const suggestions: Record<string, QuestionAlignmentSuggestion> = {};
+      for (const q of gradable) {
+        const qId = String(q.id || q.client_id || q.label || '');
+        for (const std of selectedStandards) {
+          const localEval = evaluateQuestionAlignmentLocal({
+            question: { ...q, id: qId },
+            standard: std,
+            catalog,
+            assessmentMeta,
+          });
+          suggestions[`${qId}::${std.id}`] = localEval;
+        }
+      }
+
+      const wantsAiRerank = req.body?.useAi !== false && gradable.length * selectedStandards.length <= 20;
+      let modelUsed = 'papertrail-teks-deterministic-v1';
+      let fallbackTriggered = false;
+      let fallbackNotice = '';
+
+      if (wantsAiRerank) {
+        try {
+          const pairList = gradable.slice(0, 8).flatMap((q: any) => {
+            const qId = String(q.id || q.client_id || q.label || '');
+            return selectedStandards.slice(0, 4).map((std) => {
+              const base = suggestions[`${qId}::${std.id}`];
+              return {
+                pairKey: `${qId}::${std.id}`,
+                questionLabel: String(q.label || qId),
+                questionType: String(q.question_type || 'short'),
+                questionPrompt: String(q.prompt || '').slice(0, 420),
+                standardCode: std.code,
+                standardExpectation: std.expectationText,
+                deterministicFlags: base.deterministic.flags,
+                formatSuitable: base.deterministic.formatSuitable,
+                subjectMatch: base.deterministic.subjectMatch,
+              };
+            });
+          });
+
+          const gw = await completeJsonWithFallback<{
+            evaluations?: Array<{
+              pairKey: string;
+              verdict: AlignmentVerdict;
+              quotedQuestionPhrase: string;
+              quotedStandardPhrase: string;
+              reason: string;
+              rewriteSuggestion?: string;
+            }>;
+          }>({
+            task: 'general_reasoning',
+            systemPrompt:
+              'You are a Texas Education Agency (TEA / TEKS) curriculum alignment reviewer. ' +
+              'Evaluate question-to-TEKS pairs strictly against the exact official TEKS Student Expectation text. ' +
+              'Never invent standard wording, never label anything "Verified" (suggestions only), and NEVER mark "aligned" if formatSuitable or subjectMatch is false. ' +
+              'Quote short exact phrases from both the question and the TEKS expectation.',
+            prompt:
+              `Assessment context: Subject=${assessmentMeta.subject || 'Unspecified'}, Grade=${assessmentMeta.grade || 'Unspecified'}\n` +
+              `Evaluate these pairs:\n${JSON.stringify(pairList, null, 2)}`,
+            geminiSchema: {
+              type: Type.OBJECT,
+              properties: {
+                evaluations: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      pairKey: { type: Type.STRING },
+                      verdict: { type: Type.STRING, enum: ['aligned', 'partly_aligned', 'not_aligned', 'unsure'] },
+                      quotedQuestionPhrase: { type: Type.STRING },
+                      quotedStandardPhrase: { type: Type.STRING },
+                      reason: { type: Type.STRING },
+                      rewriteSuggestion: { type: Type.STRING },
+                    },
+                    required: ['pairKey', 'verdict', 'quotedQuestionPhrase', 'quotedStandardPhrase', 'reason'],
+                  },
+                },
+              },
+              required: ['evaluations'],
+            } as any,
+            maxTokens: 3072,
+          });
+
+          const items = Array.isArray(gw.data?.evaluations) ? gw.data.evaluations : [];
+          if (items.length > 0) {
+            modelUsed = gw.model;
+            fallbackTriggered = gw.fallbackTriggered;
+            if (gw.fallbackNotice) fallbackNotice = buildPlainAiBusyMessage('alignment', 'teacher');
+            for (const ev of items) {
+              const existing = suggestions[ev.pairKey];
+              if (!existing) continue;
+              let safeVerdict: AlignmentVerdict = (['aligned', 'partly_aligned', 'not_aligned', 'unsure'].includes(
+                ev.verdict,
+              )
+                ? ev.verdict
+                : existing.verdict) as AlignmentVerdict;
+              // Hard deterministic safety lock: never pass aligned when format or subject check fails
+              if ((!existing.deterministic.formatSuitable || !existing.deterministic.subjectMatch) && safeVerdict === 'aligned') {
+                safeVerdict = existing.deterministic.formatSuitable ? 'not_aligned' : 'partly_aligned';
+              }
+              suggestions[ev.pairKey] = {
+                ...existing,
+                verdict: safeVerdict,
+                plainLabel: verdictToPlainLabel(safeVerdict),
+                statusBadge: 'Suggested alignment',
+                quotedQuestionPhrase: String(ev.quotedQuestionPhrase || existing.quotedQuestionPhrase).slice(0, 140),
+                quotedStandardPhrase: String(ev.quotedStandardPhrase || existing.quotedStandardPhrase).slice(0, 140),
+                reason: String(ev.reason || existing.reason).slice(0, 320),
+                rewriteSuggestion:
+                  safeVerdict === 'aligned'
+                    ? undefined
+                    : String(ev.rewriteSuggestion || existing.rewriteSuggestion || '').slice(0, 420) ||
+                      existing.rewriteSuggestion,
+                modelUsed: gw.model,
+              };
+            }
+          }
+        } catch {
+          fallbackTriggered = true;
+          fallbackNotice = buildPlainAiBusyMessage('alignment', 'teacher');
+        }
+      }
+
+      res.json({
+        ok: true,
+        standardsVersion: TEKS_CATALOG_VERSION,
+        suggestions,
+        modelUsed,
+        fallbackTriggered,
+        fallbackNotice: fallbackNotice || undefined,
+      });
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Could not run alignment check right now.',
       });
     }
   });
@@ -2486,7 +3012,8 @@ async function startServer() {
       const body = req.body || {};
       const bodyExamples = Array.isArray(body.training_examples) ? body.training_examples : [];
       let dbExamples: any[] = [];
-      const taskName = String(body.task || '');
+      const rawTaskName = String(body.task || '');
+      const taskName = rawTaskName === 'paper_generate' ? 'paper' : rawTaskName;
       if (taskName === 'grading_assist' || taskName === 'grade_whole_paper') {
         const uid = await resolveOptionalUid(req);
         if (uid) {
@@ -2522,16 +3049,39 @@ async function startServer() {
                 `Difficulty target: ${body.difficulty === 'toughest' ? 'Hardest unseen Paper-2/Paper-3/Olympiad/High-order challenge problems' : 'Standard exam questions'}.\n` +
                 `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
 
-          const groundRes = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: searchPrompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-          onlineResearchContext = String(groundRes.text || '').trim();
-          webSources = extractWebSources(groundRes);
+          const groundModel = isServerModelCooling('gemini-4-hydrogen')
+            ? 'gemini-3.5-flash-lite'
+            : 'gemini-4-hydrogen';
+          const groundController = new AbortController();
+          const groundTimer = setTimeout(
+            () => groundController.abort(new Error('TimeoutError: online grounding exceeded 14000ms')),
+            14_000,
+          );
+          try {
+            const groundRes = await runPromiseWithTimeout(
+              ai.models.generateContent({
+                model: groundModel,
+                contents: searchPrompt,
+                config: {
+                  abortSignal: groundController.signal,
+                  tools: [{ googleSearch: {} }],
+                  ...(groundModel === 'gemini-4-hydrogen'
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                },
+              }),
+              14_500,
+              `grounding-${groundModel}`,
+            );
+            clearServerModelCooldown(groundModel);
+            onlineResearchContext = String(groundRes.text || '').trim();
+            webSources = extractWebSources(groundRes);
+          } catch (searchErr) {
+            markServerModelCooldown(groundModel);
+            console.warn('Online syllabus grounding step skipped:', (searchErr as Error)?.message || searchErr);
+          } finally {
+            clearTimeout(groundTimer);
+          }
         } catch (searchErr) {
           console.warn('Online syllabus grounding step skipped:', (searchErr as Error)?.message || searchErr);
         }
@@ -2639,10 +3189,13 @@ async function startServer() {
         },
       });
     } catch (error) {
-      const formatted = formatGeminiError(error, 'Cloud AI providers were unreachable.');
+      formatGeminiError(error, 'Smart help is temporarily busy.');
       const fallback = buildOfflineLearningTaskResult(
         req.body || {},
-        `${formatted.message} Generated using Papertrail Offline Engine.`,
+        buildPlainAiBusyMessage(
+          String(req.body?.task || '').includes('grad') ? 'grading' : 'generic',
+          'teacher',
+        ),
       );
       res.json(fallback);
     }
@@ -2711,7 +3264,7 @@ async function startServer() {
         res.status(502).json({ error: 'Gemini returned an empty integrity audit.' });
         return;
       }
-      res.json(JSON.parse(text));
+      res.json(extractJsonFromText(text));
     } catch (error) {
       const formatted = formatGeminiError(error, 'Integrity audit failed.');
       res.status(formatted.status).json({ error: formatted.message });
@@ -2809,15 +3362,20 @@ async function startServer() {
         res.status(502).json({ error: 'AI Scriber returned an empty draft.' });
         return;
       }
-      res.json(JSON.parse(text));
+      res.json(extractJsonFromText(text));
     } catch (error) {
       const formatted = formatGeminiError(error, 'AI Scriber failed.');
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
-  app.post('/api/ai/analyze-diagram', async (req, res) => {
+  app.post('/api/ai/analyze-diagram', async (req, res, next) => {
     try {
+      // AutoAnalyzeDiagramCard sends `imageDataUrl` and expects the structured gateway route in adaptiveRoutes.ts
+      if (!req.body?.dataUrl && req.body?.imageDataUrl) {
+        next();
+        return;
+      }
       const ai = createGeminiClient();
       const dataUrl = String(req.body?.dataUrl || '').trim();
       const questionPrompt = String(req.body?.questionPrompt || '').trim();
@@ -2952,7 +3510,7 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse(response.text || '{}');
+      const parsed = extractJsonFromText(response.text || '{}');
       const parts: string[] = [];
       if (parsed.overview) {
         parts.push(`${parsed.diagram_type ? `[${parsed.diagram_type}] ` : ''}Diagram Overview: ${parsed.overview}`);
@@ -3136,14 +3694,44 @@ async function startServer() {
             (side ? ` (focusing on side: ${side})` : '') +
             '. Give: (1) 3 non-obvious, high-band thesis angles that go well beyond cliché textbook claims, (2) sharp counter-arguments & memorable rebuttals, (3) 3–4 verified real-world statistics/case studies from web search to anchor the reasoning, and (4) a brief sample top-band topic sentence.';
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: instruction,
-        config: {
-          tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        },
-      });
+      let response: any = null;
+      const searchModels = isServerModelCooling('gemini-4-hydrogen')
+        ? ['gemini-3.5-flash-lite']
+        : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+      for (const sModel of searchModels) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error(`TimeoutError: ${sModel} search`)), 14_000);
+        try {
+          response = await runPromiseWithTimeout(
+            ai.models.generateContent({
+              model: sModel,
+              contents: instruction,
+              config: {
+                abortSignal: controller.signal,
+                tools: [{ googleSearch: {} }],
+                ...(sModel === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
+                  : {}),
+              },
+            }),
+            14_500,
+            `search-stats-${sModel}`,
+          );
+          clearServerModelCooldown(sModel);
+          break;
+        } catch {
+          markServerModelCooldown(sModel);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      if (!response) {
+        response = await generateWithFallback(ai, {
+          contents: `${instruction}\n\nNote: Live web search is momentarily busy, so provide your strongest verified academic evidence, historical datasets, and analytical arguments cleanly.`,
+          thinkingLevel: ThinkingLevel.LOW,
+        });
+      }
 
       const candidate = response.candidates?.[0];
       const metadata: any = candidate?.groundingMetadata || {};
@@ -3190,9 +3778,22 @@ async function startServer() {
         }));
 
       const baseSystem = buildChatSystemInstruction(mode, roleContext, extraContext);
-      const systemInstruction = helpStyleMeta?.directive
+      const studentGuard =
+        roleContext === 'student'
+          ? buildStudentSystemPromptGuardrails(
+              message,
+              req.body?.studentContext && typeof req.body.studentContext === 'object'
+                ? (req.body.studentContext as Record<string, unknown>)
+                : { extraContext },
+            )
+          : null;
+
+      let systemInstruction = helpStyleMeta?.directive
         ? `${baseSystem}\n\nResponse style preference: ${helpStyleMeta.directive}`
         : baseSystem;
+      if (studentGuard?.systemAddendum) {
+        systemInstruction = `${systemInstruction}\n\n${studentGuard.systemAddendum}`;
+      }
 
       const result = await completeChatTextWithFallback({
         message: message.slice(0, 8000),
@@ -3210,7 +3811,7 @@ async function startServer() {
       const jsonMatch = text.match(/```json\s*([\s\S]*?)```/i);
       if (jsonMatch) {
         try {
-          const parsed = JSON.parse(jsonMatch[1]);
+          const parsed = extractJsonFromText(jsonMatch[1]);
           if (Array.isArray(parsed?.questions) && parsed.questions.length > 0) {
             draftedQuestions = parsed.questions;
           }
@@ -3218,6 +3819,13 @@ async function startServer() {
           draftedQuestions = null;
         }
       }
+
+      const vaguePromptMeta = studentGuard
+        ? (() => {
+            const { reply: _r, leakedFinalAnswer: _l, ...meta } = studentGuard.scaffold;
+            return meta;
+          })()
+        : undefined;
 
       res.json({
         reply: text,
@@ -3228,14 +3836,20 @@ async function startServer() {
         fallbackNotice: result.fallbackNotice,
         draftedQuestions,
         sources: result.sources,
+        ...(vaguePromptMeta ? { vaguePromptMeta } : {}),
       });
     } catch (error) {
-      const formatted = formatGeminiError(error, 'Cloud AI providers were unreachable.');
+      const roleCtx = req.body?.role === 'student' ? 'student' : 'teacher';
+      formatGeminiError(error, 'Smart help is temporarily busy.');
       const offline = buildOfflineChatReply({
         message: String(req.body?.message || ''),
         mode: String(req.body?.mode || 'general'),
-        role: req.body?.role === 'student' ? 'student' : 'teacher',
-        reasonNotice: `${formatted.message} Answered with Papertrail Offline Engine.`,
+        role: roleCtx,
+        studentContext:
+          req.body?.studentContext && typeof req.body.studentContext === 'object'
+            ? (req.body.studentContext as Record<string, unknown>)
+            : undefined,
+        reasonNotice: buildPlainAiBusyMessage('chat', roleCtx),
       });
       res.json(offline);
     }
@@ -3253,24 +3867,50 @@ async function startServer() {
       const lng = Number(req.body?.lng);
       const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
-          `Provide an IB Individuals & Societies / Geography fieldwork overview and notable real-world sites for: ${query}. ` +
-          'Include specific site characteristics, environmental or urban themes, and how students can investigate them.',
-        config: {
-          tools: [{ googleMaps: {} }],
-          ...(hasCoords
-            ? {
-                toolConfig: {
-                  retrievalConfig: {
-                    latLng: { latitude: lat, longitude: lng },
-                  },
-                },
-              }
-            : {}),
-        },
-      });
+      let response: any = null;
+      const mapContents =
+        `Provide an IB Individuals & Societies / Geography fieldwork overview and notable real-world sites for: ${query}. ` +
+        'Include specific site characteristics, environmental or urban themes, and how students can investigate them.';
+      if (!isServerModelCooling('gemini-4-hydrogen')) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error('TimeoutError: maps grounding')), 14_000);
+        try {
+          response = await runPromiseWithTimeout(
+            ai.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: mapContents,
+              config: {
+                abortSignal: controller.signal,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                tools: [{ googleMaps: {} }],
+                ...(hasCoords
+                  ? {
+                      toolConfig: {
+                        retrievalConfig: {
+                          latLng: { latitude: lat, longitude: lng },
+                        },
+                      },
+                    }
+                  : {}),
+              },
+            }),
+            14_500,
+            'maps-grounding',
+          );
+          clearServerModelCooldown('gemini-4-hydrogen');
+        } catch {
+          markServerModelCooldown('gemini-4-hydrogen');
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      if (!response) {
+        response = await generateWithFallback(ai, {
+          contents: mapContents,
+          thinkingLevel: ThinkingLevel.LOW,
+        });
+      }
 
       const candidate = response.candidates?.[0];
       const metadata: any = candidate?.groundingMetadata || {};
@@ -3292,8 +3932,8 @@ async function startServer() {
         widgetToken: metadata.googleMapsWidgetContextToken || null,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Maps grounding failed.';
-      res.status(msg.includes('not configured') ? 503 : 500).json({ error: msg });
+      const formatted = formatGeminiError(error, 'Maps grounding failed.');
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -3327,7 +3967,7 @@ async function startServer() {
         },
       });
 
-      const raw = JSON.parse(response.text || '{}');
+      const raw = extractJsonFromText(response.text || '{}');
       let svg = String(raw.svg || '').trim();
       if (!svg.startsWith('<svg')) {
         res.status(502).json({ error: 'Diagram synthesis did not produce valid SVG.' });
@@ -3450,7 +4090,7 @@ async function startServer() {
             required: ['summary', 'key_concepts', 'markdown_highlights', 'suggested_prompts'],
           },
         });
-        const raw = JSON.parse(response.text || '{}');
+        const raw = extractJsonFromText(response.text || '{}');
         res.json({
           mode: 'analyze',
           filename,
@@ -3526,7 +4166,7 @@ async function startServer() {
         },
       });
 
-      const parsedDraft = JSON.parse(draftRes.text || '{}');
+      const parsedDraft = extractJsonFromText(draftRes.text || '{}');
       const questionsList = Array.isArray(parsedDraft?.paper?.questions)
         ? parsedDraft.paper.questions.map((q: any) => {
             const dataUrl = includeDiagrams && q?.diagram_svg ? sanitizeInlineSvg(q.diagram_svg) : '';
@@ -3611,7 +4251,7 @@ async function startServer() {
           required: ['translated'],
         },
       });
-      const parsed = JSON.parse(response.text || '{}');
+      const parsed = extractJsonFromText(response.text || '{}');
       res.json({
         translated: String(parsed.translated || ''),
         targetLanguage,
@@ -3622,12 +4262,49 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ai/timing-explain', async (req, res) => {
+    const suggestedMinutes = Math.max(0, Math.min(300, Math.round(Number(req.body?.suggestedMinutes || 30))));
+    const fallbackExplanation = String(
+      req.body?.fallbackExplanation || `Suggested ${suggestedMinutes} min based on question mix and review margin.`,
+    ).trim();
+    const breakdown = req.body?.breakdown || {};
+    const totalMarks = Number(req.body?.totalMarks || 0);
+    const gradableCount = Number(req.body?.gradableCount || 0);
+    const title = String(req.body?.title || '').trim();
+    try {
+      const ai = createGeminiClient();
+      const response = await generateWithFallback(ai, {
+        contents:
+          `Exam title: ${title || 'Practice paper'}\n` +
+          `Suggested limit: ${suggestedMinutes} minutes\n` +
+          `Questions: ${gradableCount} (${totalMarks} marks total)\n` +
+          `Deterministic breakdown: ${JSON.stringify(breakdown)}\n` +
+          `Deterministic summary: ${fallbackExplanation}\n\n` +
+          `Write one warm, practical sentence (max 18 words) explaining why ${suggestedMinutes} minutes fits this exam for a busy teacher.`,
+        systemInstruction:
+          'You only explain an already computed exam duration in calm, plain teacher language. Never change the number of minutes and never output markdown or JSON.',
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+      const text = String(response.text || '').replace(/\s+/g, ' ').trim();
+      res.json({
+        explanation: text || fallbackExplanation,
+        source: 'ai',
+      });
+    } catch {
+      res.json({
+        explanation: fallbackExplanation,
+        source: 'template',
+      });
+    }
+  });
+
   /* ---------- Cloud SQL + Firebase Auth API (/api/cloud/*) ---------- */
 
   app.get('/api/cloud/me', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
       const teacherExists = await hasTeacherAccount();
+      const decodedTheme = decodeProfilePalettePayload(user.palette);
       res.json({
         profile: {
           id: user.uid,
@@ -3636,7 +4313,8 @@ async function startServer() {
           username: user.username,
           role: user.role,
           active_view: user.activeView || (user.uid.startsWith('guest_') ? 'student' : 'teacher'),
-          palette: user.palette,
+          palette: decodedTheme.presetPalette,
+          custom_theme: decodedTheme.customTheme,
           student_code: user.studentCode || undefined,
         },
         teacherExists,
@@ -3668,7 +4346,14 @@ async function startServer() {
       if (req.body?.active_view !== undefined) {
         patch.activeView = req.body.active_view === 'student' ? 'student' : 'teacher';
       }
-      if (req.body?.palette !== undefined) {
+      if (req.body?.custom_theme !== undefined) {
+        const currentUser = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
+        const existingDecoded = decodeProfilePalettePayload(currentUser.palette);
+        const basePreset = String(req.body?.palette || existingDecoded.presetPalette || 'espresso-gold');
+        patch.palette = req.body.custom_theme
+          ? encodeCompactCustomPaletteForProfile(basePreset, req.body.custom_theme)
+          : basePreset;
+      } else if (req.body?.palette !== undefined) {
         patch.palette = String(req.body.palette);
       }
       const updated = await updateUserProfile(req.uid!, patch);
@@ -3676,6 +4361,7 @@ async function startServer() {
         res.status(404).json({ error: 'Profile not found.' });
         return;
       }
+      const decodedTheme = decodeProfilePalettePayload(updated.palette);
       res.json({
         profile: {
           id: updated.uid,
@@ -3684,7 +4370,8 @@ async function startServer() {
           username: updated.username,
           role: updated.role,
           active_view: updated.activeView || (updated.uid.startsWith('guest_') ? 'student' : 'teacher'),
-          palette: updated.palette,
+          palette: decodedTheme.presetPalette,
+          custom_theme: decodedTheme.customTheme,
           student_code: updated.studentCode || undefined,
         },
       });
@@ -4113,6 +4800,32 @@ async function startServer() {
     }
   });
 
+  app.post('/api/cloud/assessments/:id/timing', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const result = await updateAssessmentTimingBatch(req.uid!, req.params.id, {
+        mode: req.body?.mode === 'add' ? 'add' : 'set_total',
+        minutes: Number(req.body?.minutes ?? 60),
+        scope:
+          req.body?.scope === 'selected' || req.body?.scope === 'accommodated'
+            ? req.body.scope
+            : 'all',
+        attemptIds: Array.isArray(req.body?.attempt_ids) ? req.body.attempt_ids : [],
+        multipliers:
+          req.body?.multipliers && typeof req.body.multipliers === 'object'
+            ? req.body.multipliers
+            : {},
+      });
+      res.json({
+        paper: toAssessmentDto(result.paper),
+        attempts: result.attempts.map(toAttemptDto),
+        affected_count: result.affectedCount,
+        server_now: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not update assessment timing.' });
+    }
+  });
+
   app.post('/api/cloud/attempts/:id/finalize', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const updated = await forceFinalizeAttempt(req.uid!, req.params.id);
@@ -4249,31 +4962,47 @@ async function startServer() {
     }
   });
 
+  const verifySebAttemptGate = (
+    req: AuthedRequest,
+    sebCfg: {
+      ownerUid?: string | null;
+      code: string;
+      deliveryMode?: string | null;
+      browserExamKey?: string | null;
+      configKeyHash?: string | null;
+      requireHash?: boolean | null;
+      allowStandardBrowser?: boolean | null;
+    } | null | undefined,
+  ) => {
+    if (!sebCfg || sebCfg.deliveryMode !== 'seb') {
+      return { valid: true as const };
+    }
+    const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
+    const guestCode = String((req as any).guestCode || '').toUpperCase();
+    const isDynamicSebTicket = Boolean(
+      req.isSebTicket && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
+    );
+    return isSebHandshakeValid(req, {
+      ...sebCfg,
+      ownerPreview,
+      allowStandardBrowser: Boolean(sebCfg.allowStandardBrowser || isSebTestingBypassEnabled(sebCfg.code)),
+      isDynamicSebTicket,
+    });
+  };
+
   app.post('/api/cloud/attempts/start', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const code = String(req.body?.code || '');
       const sebCfg = await lookupAssessmentSebConfig(code);
-      if (sebCfg?.deliveryMode === 'seb') {
-        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const guestCode = String((req as any).guestCode || '').toUpperCase();
-        const isDynamicSebTicket = Boolean(
-          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
-        );
-        const sebCheck = isSebHandshakeValid(req, {
-          ...sebCfg,
-          ownerPreview,
-          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
-          isDynamicSebTicket,
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
         });
-        if (!sebCheck.valid) {
-          res.status(403).json({
-            error: sebCheck.reason,
-            code: 'SEB_FORBIDDEN',
-            sebDebug: sebCheck.debug,
-            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
-          });
-          return;
-        }
+        return;
       }
       const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
       const attempt = await startOrResumeAttempt(req.uid!, user.displayName, code);
@@ -4325,7 +5054,7 @@ async function startServer() {
         res.status(404).json({ error: 'Attempt not found.' });
         return;
       }
-      res.json({ attempt: toAttemptDto(attempt) });
+      res.json({ attempt: toAttemptDto(attempt), server_now: new Date().toISOString() });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load attempt status.' });
     }
@@ -4334,27 +5063,15 @@ async function startServer() {
   app.get('/api/cloud/attempts/:id/bundle', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      if (sebCfg?.deliveryMode === 'seb') {
-        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const guestCode = String((req as any).guestCode || '').toUpperCase();
-        const isDynamicSebTicket = Boolean(
-          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
-        );
-        const sebCheck = isSebHandshakeValid(req, {
-          ...sebCfg,
-          ownerPreview,
-          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
-          isDynamicSebTicket,
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
         });
-        if (!sebCheck.valid) {
-          res.status(403).json({
-            error: sebCheck.reason,
-            code: 'SEB_FORBIDDEN',
-            sebDebug: sebCheck.debug,
-            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
-          });
-          return;
-        }
+        return;
       }
       const bundle = await getAttemptExamBundle(req.uid!, req.params.id);
       if (!bundle) {
@@ -4366,6 +5083,7 @@ async function startServer() {
         assessment: bundle.assessment,
         questions: bundle.questions,
         responses: bundle.responses,
+        server_now: new Date().toISOString(),
       });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load exam.' });
@@ -4375,27 +5093,15 @@ async function startServer() {
   app.put('/api/cloud/attempts/:id/responses', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      if (sebCfg?.deliveryMode === 'seb') {
-        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const guestCode = String((req as any).guestCode || '').toUpperCase();
-        const isDynamicSebTicket = Boolean(
-          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
-        );
-        const sebCheck = isSebHandshakeValid(req, {
-          ...sebCfg,
-          ownerPreview,
-          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
-          isDynamicSebTicket,
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
         });
-        if (!sebCheck.valid) {
-          res.status(403).json({
-            error: sebCheck.reason,
-            code: 'SEB_FORBIDDEN',
-            sebDebug: sebCheck.debug,
-            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
-          });
-          return;
-        }
+        return;
       }
       const items = Array.isArray(req.body?.items) ? req.body.items : [];
       const result = await upsertAttemptResponses(req.uid!, req.params.id, items);
@@ -4408,29 +5114,18 @@ async function startServer() {
   app.post('/api/cloud/attempts/:id/submit', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      if (sebCfg?.deliveryMode === 'seb') {
-        const ownerPreview = isVerifiedOwnerPreview(req, sebCfg.ownerUid);
-        const guestCode = String((req as any).guestCode || '').toUpperCase();
-        const isDynamicSebTicket = Boolean(
-          req.authKind === 'guest' && guestCode && guestCode === String(sebCfg.code || '').toUpperCase(),
-        );
-        const sebCheck = isSebHandshakeValid(req, {
-          ...sebCfg,
-          ownerPreview,
-          allowStandardBrowser: isSebTestingBypassEnabled(sebCfg.code),
-          isDynamicSebTicket,
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
         });
-        if (!sebCheck.valid) {
-          res.status(403).json({
-            error: sebCheck.reason,
-            code: 'SEB_FORBIDDEN',
-            sebDebug: sebCheck.debug,
-            sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
-          });
-          return;
-        }
+        return;
       }
-      const updated = await submitAttempt(req.uid!, req.params.id);
+      const pendingItems = Array.isArray(req.body?.items) ? req.body.items : undefined;
+      const updated = await submitAttempt(req.uid!, req.params.id, pendingItems);
       res.json({ attempt: toAttemptDto(updated), submitted: true });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not submit attempt.' });
@@ -4442,9 +5137,14 @@ async function startServer() {
   app.get('/api/exam/lookup/:code', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await lookupAssessmentSebConfig(req.params.code);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const preview = await lookupAssessmentByCode(req.params.code);
@@ -4462,9 +5162,14 @@ async function startServer() {
     try {
       const code = String(req.body?.code || '');
       const sebCfg = await lookupAssessmentSebConfig(code);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
@@ -4478,9 +5183,14 @@ async function startServer() {
   app.get('/api/exam/:id/status', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const attempt = await getAttemptStatus(req.uid!, req.params.id);
@@ -4488,7 +5198,7 @@ async function startServer() {
         res.status(404).json({ error: 'Attempt not found.' });
         return;
       }
-      res.json({ attempt: toAttemptDto(attempt) });
+      res.json({ attempt: toAttemptDto(attempt), server_now: new Date().toISOString() });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load exam status.' });
     }
@@ -4497,9 +5207,14 @@ async function startServer() {
   app.get('/api/exam/:id/bundle', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const bundle = await getAttemptExamBundle(req.uid!, req.params.id);
@@ -4512,6 +5227,7 @@ async function startServer() {
         assessment: bundle.assessment,
         questions: bundle.questions,
         responses: bundle.responses,
+        server_now: new Date().toISOString(),
       });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load exam.' });
@@ -4521,9 +5237,14 @@ async function startServer() {
   app.put('/api/exam/:id/responses', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const items = Array.isArray(req.body?.items) ? req.body.items : [];
@@ -4537,12 +5258,18 @@ async function startServer() {
   app.post('/api/exam/:id/submit', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
-      const updated = await submitAttempt(req.uid!, req.params.id);
+      const pendingItems = Array.isArray(req.body?.items) ? req.body.items : undefined;
+      const updated = await submitAttempt(req.uid!, req.params.id, pendingItems);
       res.json({ attempt: toAttemptDto(updated), submitted: true });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not submit exam.' });
@@ -4552,9 +5279,14 @@ async function startServer() {
   app.get('/api/exam/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const rows = await listAttemptMessages(req.uid!, req.params.id);
@@ -4567,9 +5299,14 @@ async function startServer() {
   app.post('/api/exam/:id/messages', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const sebCfg = await getAttemptSebConfig(req.uid!, req.params.id);
-      const sebCheck = isSebHandshakeValid(req, sebCfg || undefined);
-      if (!sebCheck.valid) {
-        res.status(403).json({ error: sebCheck.reason, code: 'SEB_FORBIDDEN' });
+      const sebCheck = verifySebAttemptGate(req, sebCfg);
+      if (!sebCheck.valid && sebCfg) {
+        res.status(403).json({
+          error: sebCheck.reason,
+          code: 'SEB_FORBIDDEN',
+          sebDebug: sebCheck.debug,
+          sebConfigUrl: `/api/seb/config/${encodeURIComponent(sebCfg.code)}`,
+        });
         return;
       }
       const user = await getOrCreateUser(req.uid!, req.email || '', req.displayName || '');
@@ -4591,6 +5328,15 @@ async function startServer() {
       res.json(results);
     } catch (error: any) {
       res.status(403).json({ error: error?.message || 'Results are not published yet.' });
+    }
+  });
+
+  app.get('/api/cloud/attempts/:id/diagnostics', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const diagnostics = await getStudentAttemptDiagnostics(req.uid!, req.params.id);
+      res.json(diagnostics);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Diagnostics are unavailable right now.' });
     }
   });
 
@@ -4937,7 +5683,7 @@ async function startServer() {
         },
       });
 
-      const analysis = JSON.parse(response.text || '{}');
+      const analysis = extractJsonFromText(response.text || '{}');
       for (const resRow of selected.slice(0, 12)) {
         await updateAcademicResourceAnalysis(req.uid!, resRow.id, {
           ...analysis,
@@ -5094,7 +5840,7 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse(response.text || '{}');
+      const parsed = extractJsonFromText(response.text || '{}');
       res.json({ paper: parsed });
     } catch (error: any) {
       const formatted = formatGeminiError(error, 'Blueprint exam generation failed.');
@@ -5138,7 +5884,7 @@ async function startServer() {
           required: ['question'],
         },
       });
-      res.json(JSON.parse(response.text || '{}'));
+      res.json(extractJsonFromText(response.text || '{}'));
     } catch (error: any) {
       const formatted = formatGeminiError(error, 'Question regeneration failed.');
       res.status(formatted.status).json({ error: formatted.message });
@@ -5206,7 +5952,7 @@ async function startServer() {
         },
       });
 
-      const report = JSON.parse(response.text || '{}');
+      const report = extractJsonFromText(response.text || '{}');
       const saved = await saveAttemptAiReport(req.uid!, attemptId, {
         ...report,
         generated_at: new Date().toISOString(),
@@ -5324,7 +6070,7 @@ async function startServer() {
         },
       });
 
-      const generated = JSON.parse(response.text || '{}');
+      const generated = extractJsonFromText(response.text || '{}');
       const saved = await createStudyArtifact(req.uid!, {
         artifact_type: mode,
         title: String(generated.title || `${subject}: ${topic}`),
@@ -5440,7 +6186,7 @@ async function startServer() {
             'Ask one focused question at a time, listen to their reasoning, point out one strength and one follow-up probe, and keep spoken turns brief.';
 
       liveSession = await ai.live.connect({
-        model: 'gemini-3.8-live',
+        model: 'gemini-4-live',
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {

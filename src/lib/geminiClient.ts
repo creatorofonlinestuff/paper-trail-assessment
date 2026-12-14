@@ -13,6 +13,7 @@ import {
   gradeAssessmentOffline,
   gradeQuestionOffline,
 } from './offlineGrader';
+import { buildPlainAiBusyMessage } from './aiRetryPolicy';
 
 function buildSmartOfflineLearningFallback(body: Record<string, unknown>, reason: string) {
   const task = String(body?.task || '');
@@ -92,7 +93,7 @@ function buildSmartOfflineLearningFallback(body: Record<string, unknown>, reason
   return buildOfflineLearningTaskResult(body, reason);
 }
 
-async function getOptionalAuthHeader(): Promise<Record<string, string>> {
+export async function getOptionalAuthHeader(): Promise<Record<string, string>> {
   try {
     const inMem = getInMemoryAuthSession();
     if (inMem?.token) {
@@ -124,11 +125,21 @@ export async function invokeLearningAI(
       label: queueLabel,
       endpoint: '/api/ai-learning',
       body,
-      error: { code: 503, message: 'Device offline — queued for automatic retry on reconnect.' },
+      error: { code: 503, message: 'Device offline — waiting for connection to retry.' },
     });
+    if (taskName === 'grade_whole_paper') {
+      return {
+        ok: false,
+        offlineFallback: true,
+        pausedForTeacherReview: true,
+        provider: 'local',
+        fallbackNotice: buildPlainAiBusyMessage('grading', 'teacher'),
+        grades: [],
+      };
+    }
     return buildSmartOfflineLearningFallback(
       body,
-      'You are offline — generated locally and queued for background sync when reconnected.',
+      buildPlainAiBusyMessage(taskName === 'grading_assist' ? 'grading' : 'generic', 'teacher'),
     );
   }
   try {
@@ -147,12 +158,22 @@ export async function invokeLearningAI(
           label: queueLabel,
           endpoint: '/api/ai-learning',
           body,
-          error: { code: 503, message: 'Cloud AI busy (503) — local result shown; queued for retry.' },
+          error: { code: 503, message: 'Smart help busy — waiting for background retry.' },
         });
-        if (taskName === 'grading_assist' || taskName === 'grade_whole_paper') {
+        if (taskName === 'grade_whole_paper') {
+          return {
+            ok: false,
+            offlineFallback: true,
+            pausedForTeacherReview: true,
+            provider: 'local',
+            fallbackNotice: buildPlainAiBusyMessage('grading', 'teacher'),
+            grades: [],
+          };
+        }
+        if (taskName === 'grading_assist') {
           return buildSmartOfflineLearningFallback(
             body,
-            'Cloud AI busy (503) — provisional local grading ready and cloud review queued.',
+            buildPlainAiBusyMessage('grading', 'teacher'),
           );
         }
       }
@@ -164,7 +185,6 @@ export async function invokeLearningAI(
       if (!error && data && !data.error) return data;
     }
 
-    const payload = await response.json().catch(() => ({}));
     if (isRetryableHttpStatus(response.status)) {
       enqueueBackgroundSyncTask({
         type: taskName.includes('grad') ? 'ai_grading' : 'generic_ai',
@@ -173,13 +193,23 @@ export async function invokeLearningAI(
         body,
         error: {
           code: response.status,
-          message: `HTTP ${response.status} — queued for background retry with backoff.`,
+          message: 'Waiting for background retry.',
         },
       });
     }
+    if (taskName === 'grade_whole_paper') {
+      return {
+        ok: false,
+        offlineFallback: true,
+        pausedForTeacherReview: true,
+        provider: 'local',
+        fallbackNotice: buildPlainAiBusyMessage('grading', 'teacher'),
+        grades: [],
+      };
+    }
     return buildSmartOfflineLearningFallback(
       body,
-      `${payload?.error || `Cloud AI busy (${response.status}).`} Switched to local offline engine and queued retry.`,
+      buildPlainAiBusyMessage(taskName === 'grading_assist' ? 'grading' : 'generic', 'teacher'),
     );
   } catch {
     enqueueBackgroundSyncTask({
@@ -187,11 +217,21 @@ export async function invokeLearningAI(
       label: queueLabel,
       endpoint: '/api/ai-learning',
       body,
-      error: { code: 503, message: 'Network unreachable — queued for automatic sync.' },
+      error: { code: 503, message: 'Connection interrupted — waiting for background sync.' },
     });
+    if (taskName === 'grade_whole_paper') {
+      return {
+        ok: false,
+        offlineFallback: true,
+        pausedForTeacherReview: true,
+        provider: 'local',
+        fallbackNotice: buildPlainAiBusyMessage('grading', 'teacher'),
+        grades: [],
+      };
+    }
     return buildSmartOfflineLearningFallback(
       body,
-      'Network unavailable — generated locally and queued for background sync.',
+      buildPlainAiBusyMessage(taskName === 'grading_assist' ? 'grading' : 'generic', 'teacher'),
     );
   }
 }
@@ -221,6 +261,7 @@ export async function sendChatMessage(params: {
   provider?: string;
   preset?: string;
   helpStyle?: string;
+  studentContext?: Record<string, unknown>;
   history: ChatTurnInput[];
   role?: 'teacher' | 'student';
   context?: string;
@@ -234,13 +275,30 @@ export async function sendChatMessage(params: {
   fallbackNotice?: string;
   draftedQuestions: any[] | null;
   sources?: WebSourceLink[];
+  vaguePromptMeta?: {
+    understoodSummary: string;
+    action: 'answer' | 'answer_with_options' | 'ask_one_question';
+    clarifyingQuestion?: string;
+    clarifyingOptions?: Array<{ label: string; prompt: string }>;
+    alternativeOptions?: Array<{ label: string; prompt: string }>;
+    followupChips?: string[];
+    phrasingTip?: string;
+    qualityNudge?: {
+      currentBandHint: string;
+      upgradeHint: string;
+      ctaLabel: string;
+      pushPrompt: string;
+    };
+  };
 }> {
+  const safeRole = params.role === 'student' ? 'student' : 'teacher';
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return buildOfflineChatReply({
       message: params.message,
       mode: params.mode,
-      role: params.role,
-      reasonNotice: 'You are currently offline — answered using Papertrail Offline Engine.',
+      role: safeRole,
+      studentContext: params.studentContext,
+      reasonNotice: buildPlainAiBusyMessage('chat', safeRole),
     });
   }
   try {
@@ -258,7 +316,7 @@ export async function sendChatMessage(params: {
           label: `Chat refinement: ${params.message.slice(0, 38)}`,
           endpoint: '/api/ai/chat',
           body: params,
-          error: { code: 503, message: 'Cloud AI busy (503) — local answer shown; retry queued.' },
+          error: { code: 503, message: 'Smart help busy — waiting for background check.' },
         });
       }
       return payload;
@@ -269,21 +327,23 @@ export async function sendChatMessage(params: {
         label: `Chat refinement: ${params.message.slice(0, 38)}`,
         endpoint: '/api/ai/chat',
         body: params,
-        error: { code: response.status, message: `HTTP ${response.status} — queued for retry.` },
+        error: { code: response.status, message: 'Waiting for background retry.' },
       });
     }
     return buildOfflineChatReply({
       message: params.message,
       mode: params.mode,
-      role: params.role,
-      reasonNotice: `${payload?.error || 'Cloud AI unreachable.'} Answered locally and queued for retry.`,
+      role: safeRole,
+      studentContext: params.studentContext,
+      reasonNotice: buildPlainAiBusyMessage('chat', safeRole),
     });
   } catch {
     return buildOfflineChatReply({
       message: params.message,
       mode: params.mode,
-      role: params.role,
-      reasonNotice: 'Network unreachable — answered using Papertrail Offline Engine.',
+      role: safeRole,
+      studentContext: params.studentContext,
+      reasonNotice: buildPlainAiBusyMessage('chat', safeRole),
     });
   }
 }
@@ -449,9 +509,10 @@ export async function suggestRubricTeaTags(params: {
 }
 
 export async function transcribeAudio(params: { audioBase64: string; mimeType: string }): Promise<{ text: string }> {
+  const authHeader = await getOptionalAuthHeader();
   const response = await fetch('/api/ai/transcribe', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeader },
     body: JSON.stringify(params),
   });
   const payload = await response.json().catch(() => ({}));
@@ -467,9 +528,10 @@ export async function scribeExamText(params: {
   grade?: string;
   criteria?: Array<{ id?: string; name?: string; max_level?: number }>;
 }): Promise<{ paper: any }> {
+  const authHeader = await getOptionalAuthHeader();
   const response = await fetch('/api/ai/scribe', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeader },
     body: JSON.stringify(params),
   });
   const payload = await response.json().catch(() => ({}));
@@ -484,9 +546,10 @@ export async function searchStatsAndArguments(params: {
   mode?: 'real_stats' | 'standout_arguments';
   side?: string;
 }): Promise<{ text: string; sources: WebSourceLink[]; queries: string[] }> {
+  const authHeader = await getOptionalAuthHeader();
   const response = await fetch('/api/ai/search-stats', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeader },
     body: JSON.stringify(params),
   });
   const payload = await response.json().catch(() => ({}));
@@ -508,9 +571,10 @@ export async function searchMapsGrounding(params: {
   lat?: number;
   lng?: number;
 }): Promise<{ text: string; places: MapsGroundingPlace[]; widgetToken: string | null }> {
+  const authHeader = await getOptionalAuthHeader();
   const response = await fetch('/api/ai/maps-grounding', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeader },
     body: JSON.stringify(params),
   });
   const payload = await response.json().catch(() => ({}));
@@ -788,3 +852,163 @@ export async function trainCalculusModel(params: {
   }
   return payload as CalculusTrainingResult;
 }
+
+export async function ocrHandwrittenMath(params: {
+  imageDataUrl: string;
+  hint?: string;
+}): Promise<{ latex: string; plainTextSteps: string; confidenceNote: string; offlineFallback?: boolean }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/math-ocr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not scan handwritten math right now.');
+  }
+  return payload;
+}
+
+export interface MistakePinpointResult {
+  hasMistake: boolean;
+  brokenLineIndex: number;
+  brokenStepText: string;
+  diagnosis: string;
+  guidingQuestion: string;
+  nextStepHint: string;
+  offlineFallback?: boolean;
+}
+
+export async function pinpointMistakeStep(params: {
+  prompt: string;
+  studentSteps: string;
+  answerKey?: string;
+  subject?: string;
+}): Promise<MistakePinpointResult> {
+  const authHeader = await getOptionalAuthHeader();
+  try {
+    const response = await fetch('/api/ai/mistake-pinpoint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeader },
+      body: JSON.stringify(params),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok) return payload;
+  } catch {}
+  const lines = params.studentSteps.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return {
+    hasMistake: true,
+    brokenLineIndex: Math.max(0, lines.length - 1),
+    brokenStepText: lines[Math.max(0, lines.length - 1)] || params.studentSteps.slice(0, 120),
+    diagnosis: 'Check the transition, algebraic signs, and units on this final working line.',
+    guidingQuestion: 'If you re-check each step back from your premise, where could a sign or unit shift?',
+    nextStepHint: 'Verify your intermediate expression before finalizing.',
+    offlineFallback: true,
+  };
+}
+
+export interface TwinPracticeQuestion {
+  prompt: string;
+  question_type: string;
+  options: string[];
+  marks: number;
+  answer_key: string;
+  explanation: string;
+  criterion_focus: string;
+}
+
+export async function generateTwinPracticeQuestion(params: {
+  prompt: string;
+  question_type: string;
+  options?: string[];
+  marks?: number;
+  answer_key?: string;
+  subject?: string;
+  criterion?: string;
+}): Promise<{ twin: TwinPracticeQuestion; offlineFallback?: boolean }> {
+  const authHeader = await getOptionalAuthHeader();
+  try {
+    const response = await fetch('/api/ai/twin-question', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeader },
+      body: JSON.stringify(params),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok && payload?.twin) return payload;
+  } catch {}
+  const perturbed = params.prompt.replace(/\b(\d+)\b/g, (m) => {
+    const n = Number(m);
+    return Number.isFinite(n) && n > 0 && n < 500 ? String(n + 3) : m;
+  });
+  return {
+    offlineFallback: true,
+    twin: {
+      prompt: perturbed !== params.prompt ? perturbed : `Practice variant: ${params.prompt}`,
+      question_type: params.question_type === 'mcq' ? 'short' : params.question_type,
+      options: [],
+      marks: Math.max(1, Number(params.marks || 2)),
+      answer_key: 'Apply the same underlying theorem/method cleanly with full justification.',
+      explanation: 'Practice variants test transfer of reasoning without memorizing exact numbers.',
+      criterion_focus: params.criterion || 'Concept Mastery',
+    },
+  };
+}
+
+export async function rebalancePaperRigour(params: {
+  title: string;
+  subject: string;
+  duration_minutes: number;
+  questions: Array<Record<string, any>>;
+}): Promise<{
+  estimatedMinutes: number;
+  bloomBalance: string;
+  summary: string;
+  adjustments: Array<{
+    questionIndex: number;
+    recommendedMarks: number;
+    recommendedBloom: string;
+    suggestion: string;
+  }>;
+}> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/rebalance-paper', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not rebalance paper pacing right now.');
+  }
+  return payload;
+}
+
+export interface SourceStudyKit {
+  title: string;
+  studyGuide: string;
+  flashcards: Array<{ front: string; back: string }>;
+  miniQuiz: Array<{ question: string; answer: string }>;
+  mindMap: {
+    root: string;
+    branches: Array<{ label: string; subpoints: string[] }>;
+  };
+}
+
+export async function generateSourceStudyKit(params: {
+  notesText: string;
+  subject?: string;
+}): Promise<{ kit: SourceStudyKit; offlineFallback?: boolean }> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/source-study-kit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.kit) {
+    throw new Error(payload?.error || 'Could not synthesize study kit right now.');
+  }
+  return payload;
+}
+

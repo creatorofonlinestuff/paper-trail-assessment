@@ -28,6 +28,7 @@ import {
 import {
   BRAND_MOOD_PRESETS,
   BrandMoodKey,
+  CURATED_STUDIO_PRESETS,
   PaletteAvoidRule,
   PaletteConstraints,
   PaletteMode,
@@ -49,7 +50,8 @@ import { auth } from '../lib/firebase';
 import { getInMemoryAuthSession } from '../lib/cloudClient';
 import { PAPERTRAIL_IDENTITY_TOKENS, PapertrailLogo } from './PapertrailBrand';
 import { SmudgeColorCanvas } from './SmudgeColorCanvas';
-import { enqueueBackgroundSyncTask } from '../lib/syncQueueEngine';
+import { enqueueBackgroundSyncTask, type QueuedSyncTask } from '../lib/syncQueueEngine';
+import { buildPlainAiBusyMessage } from '../lib/aiRetryPolicy';
 import { Button, Notice } from './UI';
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -95,6 +97,11 @@ function toLegacyDefinition(p: SemanticPalette): CustomPaletteDefinition {
     surface: p.surface,
     accent: p.accent,
     ink: p.text,
+    primary: p.primary,
+    secondary: p.secondary,
+    success: p.success,
+    warning: p.warning,
+    error: p.error,
     source: p.source === 'ai' ? 'ai' : 'custom',
     createdAt: p.createdAtIso ? Date.parse(p.createdAtIso) || Date.now() : Date.now(),
   };
@@ -303,6 +310,42 @@ export function CustomPaletteStudio({
     setNoticeTone('success');
   };
 
+  useEffect(() => {
+    const onApplyImprovement = (evt: Event) => {
+      const task = (evt as CustomEvent<{ task?: QueuedSyncTask }>).detail?.task;
+      if (!task || task.type !== 'palette_refine') return;
+      const rawPalettes = task.staged_result?.palettes;
+      if (!Array.isArray(rawPalettes) || rawPalettes.length === 0) return;
+      const improved: SemanticPalette[] = rawPalettes.map((raw: any, idx: number) =>
+        solveSemanticContrast({
+          id: `improved-${Date.now()}-${idx}`,
+          name: String(raw.name || `Improved ${idx + 1}`),
+          subtitle: String(raw.whyItFits || raw.subtitle || 'Improved palette from background check'),
+          mode: raw.mode === 'light' ? 'light' : 'dark',
+          harmony: 'editorial',
+          source: 'ai',
+          primary: isValidHex(raw.accent) ? normalizeHex(raw.accent) : activePreview.primary,
+          secondary: activePreview.secondary,
+          accent: isValidHex(raw.accent) ? normalizeHex(raw.accent) : '#C08A3E',
+          canvas: isValidHex(raw.canvas) ? normalizeHex(raw.canvas) : '#141920',
+          surface: isValidHex(raw.surface) ? normalizeHex(raw.surface) : '#1D242E',
+          text: isValidHex(raw.ink) ? normalizeHex(raw.ink) : '#F7F5F0',
+          success: raw.mode === 'light' ? '#16794C' : '#43B581',
+          warning: raw.mode === 'light' ? '#A15C07' : '#E3A43B',
+          error: raw.mode === 'light' ? '#A32020' : '#E56B6F',
+          border: activePreview.border,
+          focus: isValidHex(raw.accent) ? normalizeHex(raw.accent) : '#C08A3E',
+        }),
+      );
+      setCandidates(improved);
+      setActivePreview(improved[0]);
+      setNotice('Applied your improved background palettes (contrast verified).');
+      setNoticeTone('success');
+    };
+    window.addEventListener('papertrail:apply-sync-improvement', onApplyImprovement);
+    return () => window.removeEventListener('papertrail:apply-sync-improvement', onApplyImprovement);
+  }, [activePreview]);
+
   const handleOptionalAiRefine = async () => {
     setAiBusy(true);
     setNotice('');
@@ -319,6 +362,8 @@ export function CustomPaletteStudio({
           seedHex,
           mood: moodPrompt.trim() || `${mood} ${subjectKey} academic studio`,
           moodPrompt: moodPrompt.trim() || `${mood} ${subjectKey} academic studio`,
+          preferredMode: mode,
+          constraints: { temperature, saturationShift, depthShift, avoid: avoidRules },
           count: 3,
         }),
       });
@@ -362,14 +407,14 @@ export function CustomPaletteStudio({
           },
           error: {
             code: 503,
-            message: 'Cloud AI busy (503) — local WCAG AA palettes applied; queued for background retry.',
+            message: 'Smart help is busy — ready-to-use palettes loaded; waiting to improve in background.',
           },
         });
       }
       setNotice(
         data.offlineFallback
-          ? 'Cloud AI is busy (503) — built 3 WCAG AA-verified palettes locally and queued cloud refinement in Sync Status.'
-          : 'Curated 3 refined palettes from your taste profile (all auto-verified for WCAG AA).',
+          ? buildPlainAiBusyMessage('palette')
+          : 'Curated 3 refined palettes from your taste profile (all auto-verified for contrast).',
       );
       setNoticeTone(data.offlineFallback ? 'info' : 'success');
     } catch {
@@ -385,13 +430,11 @@ export function CustomPaletteStudio({
         },
         error: {
           code: 503,
-          message: 'Offline or cloud busy (503) — queued for automatic retry when reconnected.',
+          message: 'Offline or smart help busy — waiting to improve automatically.',
         },
       });
       regenerateLocal({ seedHex, mood, source: 'mood', mode });
-      setNotice(
-        'Offline or cloud AI busy — refreshed 3 accessible palettes on your device and queued cloud refinement for background sync.',
-      );
+      setNotice(buildPlainAiBusyMessage('palette'));
       setNoticeTone('info');
     } finally {
       setAiBusy(false);
@@ -508,9 +551,44 @@ export function CustomPaletteStudio({
         </Notice>
       )}
 
-      {/* 4 Equally Prominent Entry Points */}
+      {/* Curated Studio Presets (1-Click Editorial & Darkroom Themes) */}
       <div>
-        <div className="eyebrow" style={{ marginBottom: '0.45rem' }}>START WITH (NO AI QUOTA REQUIRED)</div>
+        <div className="eyebrow" style={{ marginBottom: '0.45rem' }}>CURATED STUDIO PALETTES (1-CLICK PREVIEW OR APPLY)</div>
+        <div className="curated-studio-grid">
+          {CURATED_STUDIO_PRESETS.map((preset) => {
+            const isSelected = activePreview.id === preset.id;
+            return (
+              <button
+                type="button"
+                key={preset.id}
+                className={'curated-preset-chip ' + (isSelected ? 'selected' : '')}
+                onClick={() => {
+                  setActivePreview(preset);
+                  setMode(preset.mode);
+                  setSeedHex(preset.primary);
+                  handleApplyToWorkspace(preset);
+                }}
+                title={`${preset.name} — ${preset.subtitle}`}
+              >
+                <span className="curated-preset-swatches" aria-hidden="true">
+                  <span style={{ background: preset.canvas }} />
+                  <span style={{ background: preset.surface }} />
+                  <span style={{ background: preset.primary }} />
+                  <span style={{ background: preset.accent }} />
+                </span>
+                <span className="curated-preset-copy">
+                  <strong>{preset.name}</strong>
+                  <small>{preset.mode === 'high_contrast' ? 'AAA High Contrast' : preset.mode === 'light' ? 'Daylight' : 'Darkroom'}</small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 5 Entry Points */}
+      <div>
+        <div className="eyebrow" style={{ marginBottom: '0.45rem' }}>OR CRAFT FROM SCRATCH (NO AI QUOTA REQUIRED)</div>
         <div className="palette-entry-grid has-five">
           {(
             [
@@ -1054,7 +1132,13 @@ export function CustomPaletteStudio({
             aria-label="Optional AI mood prompt"
             value={moodPrompt}
             onChange={(e) => setMoodPrompt(e.target.value)}
-            placeholder="e.g. Make this feel more premium like an Oxford archive, keep the teal…"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !aiBusy) {
+                e.preventDefault();
+                void handleOptionalAiRefine();
+              }
+            }}
+            placeholder="e.g. Make this feel like an Oxford archive, or deep sea-glass night study…"
             maxLength={140}
           />
           <Button type="button" variant="secondary" onClick={() => void handleOptionalAiRefine()} disabled={aiBusy}>

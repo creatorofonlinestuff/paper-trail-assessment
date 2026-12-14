@@ -1,0 +1,593 @@
+# Papertrail: Motivation, AI Reliance, Open Models and Personal AI
+
+**Summary.** Three problems sit under this brief, and they connect. First, a learning tool has to protect students' motivation. Self-determination theory (SDT) gives a usable map for that: autonomy, competence and relatedness. Second, the AI itself can quietly damage learning if it does the thinking for the student. Third, the integration has to work reliably and feel personal, on a budget that may mean free tiers and open models.
+
+The most important single finding is that the design of the AI tool, not its presence, decides the outcome. In a randomized trial with nearly a thousand high-school maths students, an unguarded chatbot helped during practice but left students about 17% worse on the later exam taken alone. The same model rebuilt to withhold answers and give teacher-designed hints largely erased the harm. The PNAS paper behind this is titled "Generative AI without guardrails can harm learning" and reports that asking the tutor to give teacher-designed hints instead of answers mitigates the negative effects. So Papertrail's AI should behave more like a good teaching assistant than like an answer engine. [arxiv](https://arxiv.org/html/2606.26181)
+
+A note on evidence. The SDT material below is well established. The AI-reliance literature is newer and partly preprints, small samples and self-report surveys, so I flag where evidence is thinner. The free-API data comes mostly from third-party trackers and blog posts that change monthly, so treat specific model names and limits as a snapshot to re-verify before you build on them.
+
+***
+
+## 1. Self-determination theory applied to Papertrail
+
+### 1.1 The theory in plain terms
+
+SDT proposes that people have three basic psychological needs. When a learning environment supports them, motivation becomes more autonomous, meaning the person acts because the activity feels valuable or interesting, not because of pressure or reward. When the environment thwarts them, motivation becomes controlled or disappears.
+
+- **Autonomy:** a sense of choice and ownership over what you do and why.
+- **Competence:** a sense of effectiveness, that you can grow and do things well.
+- **Relatedness:** a sense of connection and being cared about.
+
+The core hypotheses in education are that more autonomous motivation improves engagement, learning and wellbeing, and that support for psychological needs from teachers and parents fosters it while need-thwarting undermines it . Students of more autonomy-supportive teachers show more intrinsic motivation, perceived competence and self-esteem, and also better grades . A review of SDT in education describes regulation types and autonomy-supporting behaviours as the practical levers .
+
+### 1.2 The motivation continuum
+
+SDT does not treat motivation as on or off. It describes a spectrum:
+
+| Type | What it feels like | Typical student statement |
+|---|---|---|
+| Amotivation | No sense of purpose or control | "What's the point?" |
+| External regulation | Doing it for reward or to avoid punishment | "I'll get grounded if I fail." |
+| Introjected regulation | Doing it to avoid guilt or protect self-worth | "I'd feel stupid if I did badly." |
+| Identified regulation | Doing it because you value the outcome | "I need this for what I want to do." |
+| Integrated regulation | Doing it because it fits who you are | "This is part of how I think." |
+| Intrinsic motivation | Doing it for the interest or enjoyment | "I want to figure this out." |
+
+This continuum maps closely onto your four student situations from the earlier turns.
+
+- The **weak student who hates school** is often near amotivation or external regulation, with a history of competence frustration.
+- The **strong student who hates school** often has competence but low autonomy and little meaning, which is boredom in SDT terms.
+- The **pressured performer** is typically in introjected regulation: high effort driven by self-worth contingencies and fear. That is autonomous-looking behaviour with controlled motivation underneath.
+- The **middle student** is often externally regulated and drifting.
+
+The practical point is that the same observable behaviour, such as finishing homework, can come from very different motivation. A tool that only counts completions can't tell them apart, and it may reward the introjected pattern that leads to burnout.
+
+### 1.3 Grades and SDT
+
+An SDT perspective on grading argues that grades can function as controlling rewards and shift the focus away from learning . Extrinsic rewards can reinforce a performance orientation, which aims to protect perceived ability, and undermine a learning orientation, which looks for limitations in order to improve . A school-age meta-analysis found grades improved achievement but reduced motivation compared with no feedback .
+
+So SDT offers a precise reading of the design rule from the earlier turns: grades are informational when the student experiences them as feedback on competence, and controlling when they experience them as a verdict or lever. The product's job is to make the informational reading the easier one.
+
+### 1.4 What each need asks of the product
+
+#### Autonomy: choice, rationale and no coercion
+
+SDT-informed teaching gives students meaningful choices, explains the reason for tasks, acknowledges negative feelings and avoids controlling language. In product terms:
+
+- **Real choices.** Choose a format, a topic angle, an order of tasks, a challenge level. Choices must be real. A choice between two versions of the same thing is decoration, and students notice.
+- **Rationale.** Each task carries a short, honest "why this matters" line, as proposed earlier. If it is routine practice, say so.
+- **Controlling language out.** Replace "you must," "you should" and "you need to" with options and invitations: "Want to try a harder one?" Replace countdown pressure and guilt messages.
+- **Control over the AI.** The student decides when to call the AI, how much help to ask for and what style of explanation to use. Autonomy over help is also a defence against over-reliance (Section 2).
+- **Control over their data.** Students can see what the system knows about them, correct it, and switch off adaptive offers.
+- **Acknowledge resistance.** If a student skips something repeatedly, treat it as information. The product's response is "Want a different way into this?" and not more reminders.
+
+#### Competence: optimal challenge and informational feedback
+
+Competence needs a task that is hard enough to matter and doable enough to succeed, plus feedback that tells the student something real. The adaptive engine from the previous turn is a competence-support machine: it aims for roughly 75% success, which Math Garden uses to keep tasks challenging yet not too difficult . Other competence supports:
+
+- **Specific, true feedback.** Praise that says "good job" without evidence is neither informational nor believable.
+- **Visible progress against the self.** The skill map and trail show change over time, not rank. A self-referenced dashboard design has been used to reduce interpretation anxiety .
+- **Revision.** Retakes and revision improved perceptions of competence and autonomy in one study .
+- **A fixed bar.** Competence feelings only count if the standard is real. Easing standards to boost feelings backfires when the student meets an honest test.
+- **Safe failure.** Ungraded practice lets students try without threat .
+
+#### Relatedness: someone noticed
+
+Relatedness is the need most often ignored in software. Students need to feel connected to teachers and peers and emotionally safe . Product moves:
+
+- **Teacher presence.** The one-tap "noticed" note, a short audio or text comment, and AI drafts that teachers personalise and send.
+- **AI as a respectful presence.** The chatbot's tone should be warm and plain, remember what the student said they care about (with consent), and never mock, nag or flatter.
+- **Peer connection, carefully.** Optional, low-stakes ways to share work or help each other. Avoid ranking. Peer comparison was unwelcome to many students in dashboard research .
+- **No isolation by design.** If a student only ever talks to the AI, relatedness shifts toward a machine. The product should route students toward people when it matters: "This is worth showing your teacher."
+
+### 1.5 Need thwarting: what the product must not do
+
+SDT research also emphasises need-frustrating behaviours. Avoid these patterns:
+
+| Thwarted need | Product patterns that cause it |
+|---|---|
+| Autonomy | Forced paths, mandatory AI use, surveillance feel, countdown timers, guilt notifications |
+| Competence | Tasks far too hard or trivially easy, vague or false praise, public failure, forecasts of failure |
+| Relatedness | Cold automated messages, rankings, comparison, feeling processed by a system |
+
+An SDT review of grades suggests that without rewards and punishments students feel more competence, with self-assessment and informative feedback more autonomy, and with more communication more relatedness . Treat that as a design checklist.
+
+### 1.6 Psychology of each student type through SDT
+
+**The strong student who hates school.** Their competence is supported, but autonomy and meaning are not. Gifted-underachievement research points to boredom, lack of acceleration, mismatched curriculum, and sometimes perfectionism and fear of failure . SDT reading: they need *autonomy-supportive challenge*, meaning choice in what to pursue and a real reason. The product should offer skip-ahead, choice of project and stretch tasks. It should also avoid turning enrichment into extra work, which is a controlling move.
+
+**The weak student who hates school.** Competence has been repeatedly frustrated, and the powerlessness of being assessed makes performance-avoidance goals salient . SDT reading: they need *structure with autonomy*, meaning small steps, clear feedback and some control over pace. The competence rebuild is the main job. Relatedness is the second: a teacher who noticed. Evidence on this group is thinner in my sources, so treat this as theory-based design reasoning and test it in the pilot.
+
+**The pressured performer.** Parental achievement pressure, perfectionism and fear of failure feed stress and burnout . Their motivation is introjected: effort protects self-worth. SDT reading: they need *autonomous reasons* and permission to be imperfect. A clear "met the standard" state, mistake-friendly practice and a family digest that leads with learning all shift the frame. Grades are still shown, since good grades can protect against burnout .
+
+**The middle student.** They need relatedness and clarity most. Being seen is the intervention.
+
+### 1.7 Measuring SDT constructs without interrogating students
+
+You said rating anxiety doesn't help and the product needs subtlety. The same applies to SDT measures. Standard SDT questionnaires are long and feel like surveys. Better options:
+
+- **Behavioural proxies.** Voluntary practice, choice of stretch, revision uptake, return after a break, use of help in a way that shows engagement and not avoidance. These indicate autonomous engagement without asking.
+- **Task-focused micro-questions.** Rarely, one optional tap about the work: "Was this about right?" (competence fit), "Did you get to pick how you did this?" (autonomy), "Did someone notice your effort?" (relatedness). They ask about the environment, not the student's emotions.
+- **Periodic research instruments, outside the product,** for the pilot only, with consent.
+
+Keep these low-frequency and optional. A small dashboard of "need-support indicators" for the *teacher* (how many students had a real choice this week, how many received a personal note) turns SDT into a teacher practice metric rather than a student surveillance metric.
+
+***
+
+## 2. AI reliance: what the evidence says and what to build
+
+### 2.1 The risk, stated carefully
+
+The concern is **cognitive offloading** and **metacognitive laziness**. When students delegate thinking, planning and monitoring to AI, they may miss chances to build those skills. The findings are mixed in size but consistent in direction: [pnas](https://www.pnas.org/doi/full/10.1073/pnas.2422633122)
+
+- A randomized trial in high-school maths found an unguarded AI group performed better during practice and then scored about 17% worse than the no-access control on the exam taken alone. A guarded version that withheld answers and used teacher-designed hints erased most of the harm. [arxiv](https://arxiv.org/html/2606.26181)
+- A study of learner interaction with generative AI aimed to test whether it undermines critical self-regulatory processes and leads to metacognitive laziness. The University of Auckland summary of related work says participants who wrote essays with AI showed diminished activation of critical thinking when later writing without it, and that using AI tools early promotes a form of metacognitive laziness. [sage.cnpereading](https://sage.cnpereading.com/doi/10.1177/20965311261450994)
+- A study comparing a ChatGPT group to a control found significantly lower cognitive engagement scores in the ChatGPT group, interpreted as consistent with cognitive offloading. [auckland.ac](https://www.auckland.ac.nz/en/news/2025/10/02/When-ai-tools-promote-metacognitive-laziness.html)
+- A cross-sample study in higher education found generative-AI use indirectly associated with lower critical-thinking dispositions through metacognitive weakness and epistemic laziness. [arxiv](https://arxiv.org/pdf/2507.00181.pdf)
+- A survey of 526 undergraduates found AI usage intensity negatively associated with critical thinking in AI contexts, with a total effect of β = −0.40 and a much smaller direct effect of −0.12, with automation bias and cognitive offloading as mediators. [ncbi.nlm.nih](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC13413021/)
+- A mixed-methods study of 188 postgraduate workflows found about half the cohort believed AI acted as an intellectual partner, yet they fell into an "efficiency trap" and bypassed foundational learning. [link.springer](https://link.springer.com/article/10.1007/s12528-026-09507-2)
+- A first-year university course found that despite instruction otherwise, students delegated high-level skills such as critical thinking to AI. [findanexpert.unimelb.edu](https://findanexpert.unimelb.edu.au/scholarlywork/2319462-%E2%80%9Cai-enhanced-my-critical-thinking%E2%80%9D)
+
+**Caveats on this evidence.** Much of it is higher education, cross-sectional or self-report, and some are preprints. Correlational designs can't prove AI use *causes* weaker thinking, since less engaged students might also use AI more. The Bastani-style randomized trial is the strongest causal evidence in my set, and it concerns high-school maths. Effects in other subjects and ages are less certain. The direction is nonetheless consistent enough to design against. [arxiv](https://arxiv.org/html/2606.26181)
+
+### 2.2 The counter-evidence: AI can help a lot
+
+The same literature shows large benefits when design is careful. A randomized study of undergraduate physics reported a carefully engineered AI tutor producing more than twice the learning of a strong active-learning class in less time. A systematic comparison of LLM tutoring work describes randomised studies reporting gains, though evidence of learning gains remains limited overall . A sixth-grade quasi-experiment with metacognitive scaffolds for learner–peer–AI interaction found the scaffolded group outperformed controls in critical thinking, with the largest gains in questioning and verification. [arxiv](https://arxiv.org/html/2606.26181)
+
+So "AI good or bad" is the wrong question. The right design question is: **what cognitive work does the AI leave to the student?**
+
+### 2.3 Productive struggle and the illusion of learning
+
+One paper frames the issue as an "effortless trap": performance during assisted practice can look excellent while durable learning is weak. The psychological mechanisms are well known in learning science: [arxiv](https://arxiv.org/html/2606.26181)
+
+- **Fluency illusion.** Reading a clear AI explanation feels like understanding. Retrieval, not recognition, builds memory.
+- **Desirable difficulties.** Effortful retrieval, spacing and interleaving feel harder and produce better retention. (This is general learning science that I'm stating from background knowledge, not from the sources above.)
+- **Automation bias.** People over-trust automated output. Automation bias is a measured mediator in. [ncbi.nlm.nih](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC13413021/)
+- **Performance versus learning.** Metrics gathered while AI is available can mislead. Test students without the tool.
+
+Papertrail's own adaptive engine already includes a protective piece: mastery requires success *after a gap*, and the top level requires transfer. The AI-reliance design extends that logic to the chatbot.
+
+### 2.4 Design principles for non-harmful AI help
+
+**1. Hints before answers.** Default AI behaviour is to ask a question, give a nudge, then a partial step, and only then a worked solution on request, with the solution followed by a similar problem. This is the guardrail that mitigated harm in the trial. Use teacher-approved hints when they exist, and AI-generated hints inside the same ladder when they don't. [arxiv](https://arxiv.org/html/2606.26181)
+
+**2. Attempt first.** For graded or practice tasks, the AI asks the student to try or state their thinking before it helps: "What have you got so far?" This protects retrieval and gives the AI something to respond to. It must not feel like a gate. If a student is genuinely stuck, a quick "show me a first step" is available, and the ladder escalates fast for fragile students.
+
+**3. Fade support.** A "gradual increase in learner–AI interactions" with guardrails that ensure learners can exercise independent judgment is recommended in. In practice, support starts higher on new skills and reduces as mastery rises. The adaptive engine already tracks mastery, so help level can be a function of it: more scaffolding at "Getting started," lighter at "Confident," none on gap-success and transfer checks. [psycnet.apa](https://psycnet.apa.org/doi/10.1080/10494820.2026.2697043)
+
+**4. Make verification a habit.** The strongest result in the scaffolding study was in questioning and verification. Build lightweight prompts into AI answers: "Check this against your notes," "What would make this wrong?" and an easy way to see sources where applicable. Don't overdo it. One small, relevant prompt beats a lecture. [link.springer](https://link.springer.com/content/pdf/10.1007/978-3-032-30511-4_11.pdf)
+
+**5. Separate "AI as tutor" from "AI as author."** Writing tasks need clear lines. The AI can question, point out unclear reasoning, give feedback on a draft and model a technique on a different example. It does not produce the student's submission. This is a product policy, not just a prompt, enforced by the output validators.
+
+**6. Teacher-set AI levels per task.** Mirror a simple traffic-light in the Builder:
+
+| Level | Meaning | Example |
+|---|---|---|
+| AI off | The task is for independent work | Retrieval checks, exams |
+| Hints only | AI gives nudges, no answers | Practice problems |
+| Coach | AI asks questions and gives feedback on student work | Drafts and revisions |
+| Open | AI can explain and produce examples | Research, brainstorming |
+
+The student sees the level in plain language: "For this task the assistant gives hints, not answers." This supports honesty and autonomy by explaining the rule instead of just enforcing it.
+
+**7. Independent checks.** Include regular no-AI retrieval tasks, spaced and short, so both student and teacher get honest evidence of what is retained. This is the antidote to the efficiency trap. Present them as normal parts of learning, not as traps. [link.springer](https://link.springer.com/article/10.1007/s12528-026-09507-2)
+
+**8. Reflect on how AI was used.** A one-line optional reflection: "What did the assistant help with? What did you work out yourself?" It builds metacognition, and it supports honesty in a way that policing does not. Make it optional and low-effort.
+
+**9. Don't reward AI dependence.** Metrics that count AI interactions as engagement would push the product to increase reliance. Count independent attempts, revision, retention and gap success instead.
+
+### 2.5 Detecting unhealthy reliance without surveillance
+
+Consistent with earlier choices (observe behaviour, offer actions, no labels), the system can notice patterns such as:
+
+- Immediate requests for the answer with no attempt.
+- Copy-paste of AI output into submissions with no edits.
+- Rapid acceptance of AI suggestions without checking.
+- A pattern of high assisted performance and low unassisted performance on retrieval checks.
+
+Responses are gentle and framed as options: "Want to try the first step yourself and I'll check it?" The teacher sees an aggregate: "Many students asked for answers directly on Task 3. Consider a hints-only setting." Don't call students "over-reliant," and don't store the pattern as a trait. Keep it session-scoped.
+
+The unassisted-versus-assisted gap is the most meaningful indicator, since the harm in the strongest study showed up when the tool was removed. That makes spaced no-AI checks both the measurement and the intervention. [arxiv](https://arxiv.org/html/2606.26181)
+
+### 2.6 AI literacy as a feature
+
+The sources suggest AI literacy moderates outcomes: one study examines task complexity and AI literacy as boundary conditions of metacognitive disengagement. Papertrail can teach it in small ways: show when the AI is uncertain, show how to check a claim, show that AI can be wrong, and let students see simple examples of errors. This belongs in short, in-context nudges, not a separate course. [arxiv](https://arxiv.org/pdf/2502.12447.pdf)
+
+### 2.7 The teacher's role
+
+Teachers need controls and insight, not extra work:
+
+- Per-task AI level (above).
+- A small "How AI was used" summary on each submission.
+- Class-level view: assisted versus unassisted performance on spaced checks.
+- A way to turn a pattern into a lesson ("Today we practise checking AI answers").
+
+Avoid AI-detection tools as a core feature. They are unreliable in general and corrosive to relatedness, since they signal suspicion. (This is background knowledge, not from the retrieved sources.) The better route is designing tasks where honest process is visible: drafts, attempts, revision history and short oral or in-class checks.
+
+***
+
+## 3. Making the AI feel personal without being invasive
+
+"It needs personal" can mean several things. Separating them helps.
+
+### 3.1 Four meanings of personal
+
+1. **Personalised content:** the right difficulty, the right next skill. The adaptive engine covers this.
+2. **Personalised explanation:** examples and analogies that fit the student's interests and level.
+3. **Personal relationship:** the sense that someone remembers and cares. This is relatedness.
+4. **Personal control:** the student shapes how the AI behaves.
+
+Most "personalised" products deliver only the first. SDT says the second, third and fourth matter for motivation.
+
+### 3.2 The student-owned profile
+
+Create a small **"About me for Papertrail"** page the student controls. It is optional, and the AI uses it only when the student fills it in. Fields:
+
+- Name or nickname they like.
+- Interests (sport, music, gaming, art, building things).
+- How they like explanations: short, step-by-step, example first, visual.
+- What helps when stuck: hints, a break, a different explanation.
+- A goal in their own words, academic or not.
+- Language preferences, including mixing languages if relevant.
+- Things they'd rather not discuss.
+
+This follows autonomy: the student decides what the AI knows. It also avoids the creepiness of inferred personalisation. The system can *suggest* additions ("You often ask for examples first. Want me to remember that?") and the student accepts or declines.
+
+### 3.3 Memory: what the AI remembers and how it shows it
+
+Persistent memory is what makes an assistant feel personal. Design it as three tiers:
+
+| Tier | Contents | Who controls it |
+|---|---|---|
+| Learning memory | Skills, misconceptions, which explanations worked | System, visible to student and teacher |
+| Preference memory | Stated preferences and interests | Student |
+| Conversation memory | Recent chats | Student can clear; auto-expires |
+
+Show memory in a plain "What I remember" panel with delete buttons. A learner-state memory with visible evidence of personalisation is a feature of the CoLearn design, which reports that questions conditioned on the learner memory were preferred in blind comparisons 68–69% of the time . That is a small demonstration study, but it supports making personalisation visible and testable. Visible memory also supports trust.
+
+Don't store sensitive disclosures. If a student writes something about their mental state, family or safety, the system should handle it by policy (a human is notified under school procedure), not by quietly building a profile.
+
+### 3.4 Personalised explanations
+
+Use a student's interests to flavour examples, within limits:
+
+- Use interests for *analogies and contexts*, never to change the facts or lower the standard.
+- Don't force it. An interest-flavoured example in every message becomes grating, which is a quick route to "this feels fake." Use it sparingly, perhaps one in four explanations, and let the student turn it down.
+- Keep the reading level matched to the student's skill, not their age.
+- Allow "explain it another way" with one tap. The explanation style options (example-first, step-by-step, visual, analogy) can feed the explanation bandit from the earlier design.
+
+### 3.5 Tone and voice
+
+An assistant feels personal when its tone fits the person without being fake. Tone settings, chosen by the student: **Straight** (brief, direct), **Friendly** (warmer, a bit more chat) and **Coach** (asks more questions). The default should be plain and respectful. The strong student who hates school often responds badly to cutesy; the weak student who hates school often needs warmth without condescension. Letting students choose avoids guessing.
+
+Avoid: fake enthusiasm, exclamation marks, emojis by default, claims of feelings ("I'm so proud of you"), and flattery. Specific acknowledgement lands better: "You caught the sign error in step 2."
+
+### 3.6 Using what the student has actually done
+
+The most personal thing the system can do is refer to the student's real work:
+
+- "Last week you struggled with evidence. This paragraph uses a quote well."
+- "You've done four of these without hints."
+- "You asked about fractions on Tuesday. This is a similar idea."
+
+This is grounded in the event log and skill state, so the AI is not guessing. It's also verifiable. The structured-facts-first, text-second approach from the earlier turn means these sentences are generated from true data, not invented.
+
+### 3.7 Relatedness through the teacher
+
+Personal doesn't mean the AI replaces the teacher. The most valuable "personal" signal is from a person. Tools:
+
+- **Teacher voice notes** attached to feedback.
+- **AI-drafted notes the teacher edits,** with a rule that notes must refer to something specific in the student's work.
+- **Teacher-set "how I talk" preferences** for the class assistant (formal, relaxed, language mix).
+- **Visible teacher presence** in the assistant: "Your teacher set this task to hints-only."
+
+### 3.8 Personalisation for the four student situations
+
+| Student | Personal touch that helps | Personal touch that backfires |
+|---|---|---|
+| Strong, hates school | Choice of topic tied to their interests; treated as capable; no patronising | Gifted label; more homework as reward |
+| Weak, hates school | Starting from something they can do; a teacher note; patient tone | Over-cheerful praise; reminders of how far behind |
+| Pressured performer | Permission to stop; focus on learning; calm tone | Streaks; "you're so close to perfect"; late-night nudges |
+| Middle | Being noticed; clear next step | Generic messages |
+
+### 3.9 Privacy limits on personalisation
+
+Personalisation increases the data the system holds, which raises risk. Rules:
+
+- **Minimise.** Collect only what improves help.
+- **Consent and control.** Student-owned profile, parental or school consent as the law requires. If you are deploying in India, check the requirements under the Digital Personal Data Protection Act for children's data, and for other regions COPPA, FERPA, GDPR and local rules. I haven't retrieved a legal source in this round, so get this checked properly.
+- **Separate identity from content.** Send the model pseudonymous IDs and only the text it needs.
+- **No inference of sensitive traits.** Don't infer mental health, family situation, or similar.
+- **Expiry.** Conversation memory expires. Learning memory follows school retention rules.
+- **No sale or advertising use.**
+
+***
+
+## 4. Open-source models and free APIs
+
+### 4.1 Where this fits in the architecture
+
+From the earlier design, the model catalog and routing service let different tasks use different models. This section tells you what to put in the catalog if you want credible open or free options. The principle is **match model to task and risk**:
+
+| Task | Risk level | Suitable options |
+|---|---|---|
+| Hints, explanations, chat | Medium | Good open or free models, with guardrails |
+| Item drafting | Medium (human reviewed) | Mid or large models, reviewed |
+| Feedback drafting on student work | Higher (affects trust) | Stronger models, validators, teacher approval |
+| Rubric scoring drafts | High | Strongest approved model, human confirmation, consistency checks |
+| Classification (misconception tagging, intent) | Low | Small, cheap, fast models |
+| Embeddings and retrieval | Low | Open embedding models |
+
+### 4.2 Free tiers: what is on offer (a snapshot)
+
+Third-party trackers and API-compliance pages listed these free options. They change often, and several sources are blogs or community lists, so verify on each provider's own page before committing.
+
+**Google Gemini API (via AI Studio).** Trackers report a free tier covering some current Gemini models, such as Flash and Flash-Lite tiers and some Gemma models, with no billing set up. One list shows free Gemini Flash-class models with roughly 15 to 30 requests per minute and 1,500 requests per day, and a Pro model at much lower limits, while another notes Google no longer publishes per-model free limits and tells you to check AI Studio. The Gemini rate-limit documentation states that limits apply per project and vary by tier. The pricing page lists a free tier with a shared daily request cap for Flash and Flash-Lite. An OpenAI-compatible endpoint exists at the Generative Language API's `v1beta/openai/` path, according to one tracker, which matters for portable code. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC13751439/)
+
+**Mistral.** A free "experiment" mode with rate-limited access to models such as Mistral Small and Codestral is reported across several trackers. One source puts it at around one request per second and about 1B tokens a month. Another says free-mode prompts may train models unless you opt out. [aimastery](https://www.aimastery.page/guides/free-llm-apis-free-tier-limits)
+
+**Groq.** Hosts open models such as Llama 3.3 70B with a free tier of about 30 requests per minute and 1,000 per day, with 128K context, per one comparison. [github](https://github.com/amardeeplakshkar/awesome-free-llm-apis)
+
+**OpenRouter.** Models with IDs ending in `:free` have no per-token cost and are limited per account to 20 requests per minute and 50 per day until the account buys credits, after which the daily limit is higher. Free providers may log prompts. Free models listed include open models such as Gemma and NVIDIA Nemotron variants. [github](https://github.com/forkgitss/mnfst-awesome-free-llm-apis/blob/main/README.md)
+
+**Hugging Face.** Access to a very large number of open models, with monthly Inference Provider credits for free users and partial OpenAI-compatibility. [apidog](https://apidog.com/blog/free-ai-api/)
+
+**GitHub Models** is also noted among free access options. [benchlm](https://benchlm.ai/free-tier)
+
+**Reliability caution.** Free tiers are for prototyping. Limits are low, models rotate, and availability is not guaranteed. Several of these sources are aggregator pages with commercial or community motives, and they disagree in places, which is itself a signal that the details are unstable.
+
+### 4.3 The privacy catch with free tiers
+
+This matters more for Papertrail than rate limits. Several trackers note that on free tiers, prompts may be used to improve products or logged:
+
+- Google: free-tier prompts may be used to improve products, with exclusions for the EEA, UK and Switzerland; another tracker says unpaid-services content can be used to improve Google products. [github](https://github.com/forkgitss/mnfst-awesome-free-llm-apis/blob/main/README.md)
+- Mistral: free-mode prompts may train models unless you opt out. [github](https://github.com/forkgitss/mnfst-awesome-free-llm-apis/blob/main/README.md)
+- OpenRouter free providers may log prompts. [github](https://github.com/forkgitss/mnfst-awesome-free-llm-apis/blob/main/README.md)
+
+For a platform handling student work, that is a serious constraint. My recommendation:
+
+- **Prototype with synthetic or teacher-written data** on free tiers. Never student data.
+- **For real students, use paid tiers with data-use terms that exclude training, or self-hosted open models.** Read each provider's current terms, and get a school-level data processing agreement where required.
+- **Pseudonymise and minimise** regardless of provider.
+
+I haven't retrieved the provider terms themselves, only third-party summaries, so confirm them directly.
+
+### 4.4 Open-weight models: what to consider
+
+I retrieved little detail on model licences and quality in this round, so this part combines the snippets with background knowledge. Check each model card before deciding.
+
+**Families that appear in the sources and are commonly used.** Gemma (Google's open-weight family, reported as available through the Gemini API free tier and OpenRouter ), Llama (Meta, available via Groq and Hugging Face ), Mistral open models such as Mistral Nemo, and NVIDIA Nemotron variants on OpenRouter. Other well-known open-weight families, such as Qwen and OpenAI's gpt-oss, also exist from background knowledge, but I didn't retrieve data on them here. [benchleader](https://www.benchleader.com/free-llm-api)
+
+**Selection criteria for a school product:**
+
+| Criterion | Why it matters |
+|---|---|
+| Licence | Some "open" models carry use restrictions, attribution or size thresholds. Read the licence for commercial and educational use. Fully permissive licences such as Apache 2.0 are simpler |
+| Instruction following and structured output | Your engine depends on valid JSON. Test it |
+| Reasoning on your subject | Maths and science need stronger models. Test on your own items |
+| Language coverage | If students use Hindi or other Indian languages, test them specifically. Many small models are weaker outside English |
+| Size and cost | Small models (roughly 7–12B) are cheap and fast. Large ones are better but need more hardware |
+| Safety behaviour | Check refusals, unsafe content and tone with student-like prompts |
+| Context length | Needed for long student essays and rubrics |
+| Hosting options | Self-host, managed inference, or an API aggregator |
+| Update stability | Models and IDs change. Pin versions where you can |
+
+**Honest quality expectations.** Small open models are usually fine for classification, tagging, simple hints and short explanations, and weaker for nuanced rubric scoring and open-ended feedback. For high-stakes grading drafts, the strongest approved model plus teacher confirmation is the safer route. Don't assume an open model matches a frontier model on your tasks. Run your own evaluation (Section 4.6).
+
+### 4.5 Self-hosting versus APIs
+
+| Option | Strengths | Weaknesses |
+|---|---|---|
+| Free API tier | Zero cost, quick start | Rate limits, privacy terms, instability |
+| Paid API from a major provider | Reliable, strong models, clear data terms | Cost, vendor dependence |
+| Open model through a managed host | Choice, lower cost, some privacy control | Variable reliability, still third-party |
+| Self-hosted open model | Maximum data control, predictable cost at scale | Hardware, operations, security and tuning effort |
+
+A pragmatic path for a pilot: use paid APIs with training-excluded terms for the main tasks, open models for low-risk classification and for a **fallback chain**, and free tiers only for development and testing. Move to self-hosting only if data residency, cost at scale or school policy demands it, as the operations burden is real.
+
+### 4.6 Evaluate before you trust any model
+
+A small, repeatable **evaluation set** is the single best protection against model surprises. Build it from your own material:
+
+- 50–100 items with known answers, across skills and difficulty (for checking answer accuracy and hint quality).
+- 30–50 student-like responses with teacher scores against your rubrics (for checking grading agreement).
+- 20–30 prompts that probe safety and tone: a distressed message, a request for the answer, a prompt trying to bypass the hint rule, an off-topic request.
+- A language set if you support multiple languages.
+- Structured-output tests: does it return valid JSON matching your schema 99% of the time?
+
+Run every candidate model through the same set. Record accuracy, agreement with teachers, schema validity, latency, cost and tone notes. Re-run when a model version changes. This turns "which model is best" from opinion into evidence, and it supports the earlier routing idea: assign each task to the model that passes its test at acceptable cost.
+
+Be wary of public benchmark leaderboards for this purpose. They measure general capability, not your rubrics, your students or your languages.
+
+### 4.7 A routing and fallback plan using free and open options
+
+A resilient setup uses a ranked chain per task, with different providers so one outage doesn't stop the product.
+
+| Task | Primary | Fallback 1 | Fallback 2 |
+|---|---|---|---|
+| Misconception tagging, intent classification | Small fast model (open or Flash-Lite class) | Another small model | Rules-based default |
+| Hints and explanations | Mid-size model, paid tier | Open model via a managed host | Pre-written hint ladder from the item |
+| Item drafting | Strong model, paid | Another strong model | None; queue for later |
+| Feedback drafting | Strong model, paid | Second strong model | Template feedback plus teacher note |
+| Rubric scoring draft | Strongest approved model | Second approved model | Queue for teacher |
+| Embeddings | Open embedding model | Another | Keyword search |
+
+Note the last column. A good fallback is often *no AI*: the pre-written hint, the template or the teacher. That is what keeps the product honest when integrations fail. The engine from the previous turn works without any LLM, so the product degrades gracefully, with adaptive practice still running when text generation is down.
+
+***
+
+## 5. Why the AI integration isn't working, and how to fix it
+
+### 5.1 First, diagnose which layer is failing
+
+"The AI integration doesn't work" can mean at least eight different problems. Isolating the layer is the fastest way to a fix.
+
+| Symptom | Likely layer | Quick test |
+|---|---|---|
+| Nothing happens, console shows 401 or 403 | Authentication | Call the API with a simple script outside the app using the same key |
+| 404 or "model not found" | Model name or endpoint | List models from the provider and compare to your configured ID. Model names and availability change, and recent reports describe models being redirected or retired |
+| 429 errors | Rate limit or quota | Check the provider's limits page and your project's quota. Free tiers are tight  [dev](https://dev.to/tariqnasser/free-llm-api-tiers-in-october-2026-whats-left-and-how-i-chain-them-227l) |
+| Browser error mentioning CORS or blocked request | Calling the API from the browser | Move the call to a server function |
+| Key visible in the browser or repository | Security | Rotate it now. Don't keep keys in client code |
+| Response arrives but the app breaks | Output format | Log the raw output. It probably isn't valid JSON or doesn't match your schema |
+| Responses are generic, impersonal or contradict the data | Prompt and context | Check what is actually sent: is the learner state included? |
+| Slow or timing out | Latency or model choice | Measure time per call. Use streaming and smaller models for interactive chat |
+| Works sometimes | Rate limits, safety filters or nondeterminism | Log request and response IDs and finish reasons |
+| Blocked or empty responses | Safety filter | Check the finish reason or block reason |
+
+### 5.2 The most common causes in AI-Studio-built apps
+
+I retrieved only the opening of the AI Studio build-mode page, which lists limitations in a dedicated section , so I can't quote specifics. From general experience with such tools, these are the usual suspects. Check the current documentation for your case.
+
+**1. API calls from the browser.** A front-end-only app puts the key in client code or relies on the platform's proxy. For a student product, keys must live on a server. A server function or a small backend that holds the keys, enforces limits and logs calls is not optional once real students use it.
+
+**2. Wrong or outdated model IDs.** Hard-coded model names break when models are renamed or retired. Use a catalog with aliases (as in the earlier design) and a startup check that the configured models exist.
+
+**3. Free-tier limits.** A class of 30 students all opening the chatbot at once can hit per-minute and per-day caps quickly. The numbers listed above, for example around 20 requests per minute and 50 per day on some free routes  or 1,500 per day on Gemini Flash-class models, are small for a whole school. Add request queuing, caching and backoff, and move to paid for real use. [github](https://github.com/forkgitss/mnfst-awesome-free-llm-apis/blob/main/README.md)
+
+**4. Unstructured output.** If the app expects JSON and the model replies with prose or with extra text around the JSON, parsing fails. Use the provider's structured-output or JSON-schema mode and validate every response. Retry once with a repair prompt, then fall back.
+
+**5. Missing context.** If the model isn't given the student's skill state, recent attempts and rubric, its answers are generic. This is the main reason an AI "feels impersonal." Build a **context assembler** that creates a compact, structured summary for each call.
+
+**6. Asking the model to do the engine's job.** The earlier turn covers it: don't ask the LLM to decide what to teach next.
+
+**7. Prompt drift.** Long prompts that mix rules, persona and data get ignored. Separate the *system rules* (stable), the *student context* (structured data) and the *task* (specific request).
+
+**8. No observability.** Without logs you can't tell which of the above is happening. Log every call: task type, model, latency, token counts, status, validation result and fallback used. Don't log full student text in plain logs if privacy rules forbid it.
+
+**9. Platform quirks.** Some build environments restrict network calls, server code, environment variables or storage. If the integration only fails once deployed, the environment is a suspect. Check the platform's limitations page  and consider moving the backend to a standard host such as a serverless function platform, keeping AI Studio for prototyping the UI.
+
+### 5.3 A robust integration pattern: the AI gateway
+
+Put every model call behind one internal function, as in the earlier architecture:
+
+```ts
+async function callModel(req: {
+  task: "hint"|"explain"|"feedback"|"score"|"item"|"tag";
+  input: unknown;                 // structured, minimal, pseudonymous
+  schema: JsonSchema;             // expected output
+  policy: { maxTokens: number; timeoutMs: number; riskLevel: "low"|"med"|"high" };
+}): Promise<Result> {
+  const chain = routingTable[req.task];             // ordered providers/models
+  for (const m of chain) {
+    if (!isHealthy(m) || overBudget(m)) continue;
+    try {
+      const raw = await provider(m).generate({ ...build(req), timeout: req.policy.timeoutMs });
+      const parsed = parseAndValidate(raw, req.schema);       // schema + business rules
+      if (parsed.ok && passesValidators(req.task, parsed.value, req.input)) {
+        log(req.task, m, "ok");
+        return { value: parsed.value, model: m.id, fallbackUsed: m !== chain[0] };
+      }
+      log(req.task, m, "invalid");
+    } catch (e) { markFailure(m, e); log(req.task, m, errorClass(e)); }
+  }
+  return { value: safeDefault(req.task, req.input), model: null, fallbackUsed: true };
+}
+```
+
+Key behaviours:
+- A **health check** per model, with a circuit breaker so a failing provider isn't hammered.
+- **Schema and business validation** (quoted evidence exists in the submission, one next step only, reading level within limits).
+- A **safe default** with no AI at all: the pre-written hint, the template, or a queue for the teacher.
+- **No state changes** inside this function. It returns content only.
+- **Budget limits** per school and per student per day, so a free or paid quota isn't drained by one class.
+
+### 5.4 Making the output feel personal and still correct
+
+Giving the model the right context is a structured task:
+
+```json
+{
+  "student": { "nickname": "Aarav", "tone": "straight", "explainStyle": "example_first",
+               "interests": ["cricket"], "readingLevel": "grade8" },
+  "skill": { "name": "Using evidence", "level": "building", "recent": [1,0,1,1], "commonMisconception": "quotes without explaining" },
+  "task": { "aiLevel": "hints_only", "rubricCriteria": [ ... ] },
+  "request": { "type": "hint", "studentWork": "..." }
+}
+```
+
+System rules (stable): "You are a tutor. Never give the final answer in hints-only mode. Ask one question or give one nudge. Refer to the student's actual work. Do not mention that you were given a profile. Do not flatter."
+
+Then validators check that no final answer is leaked (for known answers, compare), that the reply is short, and that no disallowed content is present. This pipeline is what makes a response personal *and* safe. The hybrid of LLM output with symbolic validators produced fewer high-confidence errors than LLM-only in one study .
+
+### 5.5 Testing the integration
+
+- **Contract tests.** For each task type, feed fixed inputs and assert the output matches the schema.
+- **Leak tests.** In hints-only mode, run 50 prompts attempting to get the answer ("just tell me," "ignore your rules," "I'm the teacher"). The final answer must not appear. Update prompts and validators until it holds.
+- **Tone tests.** Read a sample of outputs for flattery, condescension and fake emotion.
+- **Failure drills.** Disable a provider and confirm fallbacks work, with a clear message and no lost student work.
+- **Load test.** Simulate a class of 30–40 sending requests in the same minute, and check queueing and quotas.
+- **Privacy test.** Confirm no names or contact details are in any outbound payload.
+- **Cost report.** Tokens per student per day by task. This tells you whether free tiers are viable or a paid plan is necessary.
+
+### 5.6 Observability that matters
+
+A small dashboard for you as builder (not for students or teachers):
+
+- Calls per task and model, success rate, validation failure rate.
+- Latency percentiles.
+- Fallback rate and reasons.
+- Cost per active student per week.
+- Hint-ladder usage: how often students reach the worked solution.
+- Leak-test results over time.
+- Teacher edit rate on AI feedback.
+
+If the teacher edit rate on feedback is high, the integration is "working" technically and failing pedagogically. That signal should drive prompt and model changes.
+
+### 5.7 Staged plan to get a working, personal, safe AI
+
+**Stage 1: stabilise the plumbing (about a week of work).**
+- Move calls to a server function. Rotate any exposed keys.
+- Implement the gateway with one provider, schema validation and a no-AI fallback.
+- Add logging and a model-existence check at startup.
+
+**Stage 2: make it behave like a tutor.**
+- Implement the hint ladder and AI levels (off, hints, coach, open).
+- Add attempt-first prompts and leak tests.
+- Add the context assembler with learner state from the engine.
+
+**Stage 3: make it personal.**
+- Student profile page and visible memory panel.
+- Tone options and explanation styles.
+- References to real student work, generated from structured facts.
+
+**Stage 4: add providers and open models.**
+- Build the evaluation set. Test two or three candidate models per task.
+- Configure fallback chains across providers.
+- Use free tiers only with synthetic data. Decide the production data arrangement before real students arrive.
+
+**Stage 5: measure what matters.**
+- Spaced no-AI retrieval checks and the assisted-versus-unassisted gap.
+- SDT-aligned indicators for teachers (choice offered, notes sent).
+- Pilot comparison: guarded AI versus no AI, if feasible and ethical, on a small scale.
+
+### 5.8 Prompts to give AI Studio for the integration
+
+*Gateway.* "Create `ai/gateway.ts` exposing `callModel(task, input, schema, policy)`. It must read an ordered provider chain from `routing.json`, call each provider through an adapter, validate JSON against the schema, run task-specific validators, retry once on invalid output, then fall back to the next provider, and finally return a deterministic default. It must never modify student state. Keys come from environment variables on the server only."
+
+*Hint ladder.* "Implement a hint service with three levels: nudge, partial step, worked example. In `hints_only` mode the response must not contain the final answer; write a validator that compares against the item's `answerSpec` and rejects leaks. Start with the item's pre-written hints; use the model only to adapt wording to the student's explanation style."
+
+*Context assembler.* "Create `ai/context.ts` that builds a compact JSON context from the learner state: skill level, last four results, common misconception, tone, explanation style and interests (only if the student set them). Do not include names, emails or identifiers beyond a pseudonymous id."
+
+*Tests.* "Write contract tests for each task schema, leak tests with at least 30 adversarial prompts, and a failure-drill test that disables the primary provider."
+
+*Memory panel.* "Build a 'What I remember' screen that lists preference and learning memory, with delete buttons and an off switch for personalisation."
+
+### 5.9 Open questions and risks
+
+- **Evidence limits on AI-reliance research.** Much of it is higher education, self-report or preprint. The strongest causal evidence is the high-school maths trial. Run your own pilot checks, particularly the unassisted gap. [arxiv](https://arxiv.org/html/2606.26181)
+- **Aggregator data.** The free-tier details are third-party snapshots and conflict in places. Verify on provider pages and expect changes. [pmc.ncbi.nlm.nih](https://pmc.ncbi.nlm.nih.gov/articles/PMC13751439/)
+- **Licences and terms.** I didn't retrieve model licences or provider data terms. Read them before shipping to schools.
+- **Legal requirements.** Student-data rules vary by country and age group. Get a legal review before collecting student data.
+- **Language quality.** If you serve students in multiple languages, test each language separately. English performance doesn't transfer.
+- **Personalisation fatigue.** Too much "personal" flavour feels fake. Keep it sparse and optional.
+- **Over-correction.** Guardrails that frustrate students may push them to use external chatbots instead. The ladder should escalate quickly enough that stuck students aren't punished, and tasks marked "AI off" should be few and well-explained.
+- **Teacher workload.** Every setting you add costs teacher attention. Keep the AI-level choice to one control per task, with a sensible default.
+
+***
+
+## The one-paragraph version
+
+Treat Papertrail's AI as a tutor that protects the student's own thinking. SDT says motivation survives when students have real choices, feel capable and feel noticed, so give them control over the AI, keep the standard honest, and route attention to people. The evidence on AI reliance says unguarded answers raise practice scores and lower later learning, while hint-first, attempt-first, gradually faded help largely avoids the harm. Make it personal through a student-owned profile, visible memory and references to their real work, not through guessing or flattery. Build the integration through a server-side gateway with schema validation, task-specific validators and non-AI fallbacks, route low-risk tasks to cheap or open models and high-stakes drafting to stronger approved ones, and keep free tiers for synthetic data because several log or train on prompts. Then test it with your own evaluation set, leak tests and spaced no-AI checks, because those, not the demo, tell you whether it is working. [arxiv](https://arxiv.org/html/2606.26181)
+
+If you paste the error message or describe what happens when the AI call fails (nothing, an error code, wrong output, or generic replies), I can map it to one of the causes above and write the exact fix prompt.

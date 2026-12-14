@@ -85,10 +85,10 @@ export interface QuotaDecision {
 export const DEFAULT_ADMIN_EMAILS = ['garvitshimla12@gmail.com'];
 
 export const DEFAULT_QUOTA_POLICY: QuotaPolicyConfig = {
-  strangerDailyLimit: 5,
-  strangerPerMinuteLimit: 2,
-  standardDailyLimit: 20,
-  standardPerMinuteLimit: 6,
+  strangerDailyLimit: 40,
+  strangerPerMinuteLimit: 12,
+  standardDailyLimit: 100,
+  standardPerMinuteLimit: 20,
   defaultApprovedDailyLimit: 250,
   defaultApprovedPerMinuteLimit: 30,
   adminDailyLimit: 5000,

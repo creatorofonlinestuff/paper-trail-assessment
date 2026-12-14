@@ -14,6 +14,7 @@ import {
   type LocalCapabilityProbe,
   type QueuedSyncTask,
   TASK_CAPABILITY_MATRIX,
+  applyQueuedImprovement,
   cancelQueuedSyncTask,
   clearFinishedSyncTasks,
   probeLocalCapabilities,
@@ -51,7 +52,13 @@ function formatAgo(ts: number | null, now: number): string {
   return `${hrs}h ago`;
 }
 
-export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
+export function SyncStatusIndicator({
+  demoMode,
+  role = 'teacher',
+}: {
+  demoMode: boolean;
+  role?: 'teacher' | 'student';
+}) {
   const [probe, setProbe] = useState<LocalCapabilityProbe>(() => ({
     online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
     localStorageReady: true,
@@ -83,7 +90,7 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
   const flushQueue = useCallback(
     async (opts?: { onlyTaskId?: string; forceAll?: boolean }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        setLastLabel('Still offline — tasks stay safely queued until reconnected.');
+        setLastLabel('Offline right now — changes and waiting improvements stay saved safely on this device.');
         return;
       }
       setIsSyncing(true);
@@ -95,21 +102,21 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
           setLastSavedAt(Date.now());
           setLastProviderErrorCode(null);
           setLastLabel(
-            `Synced ${res.succeeded} queued task${res.succeeded === 1 ? '' : 's'} with cloud.`,
+            `${res.succeeded} improved version${res.succeeded === 1 ? ' is' : 's are'} ready — review and click Apply whenever you want.`,
           );
         } else if (res.requeued > 0) {
           setLastProviderErrorCode(503);
           setLastLabel(
-            `Cloud AI still busy (503) — ${res.requeued} task${res.requeued === 1 ? '' : 's'} scheduled for next retry.`,
+            `Smart help is still busy — ${res.requeued} improvement${res.requeued === 1 ? '' : 's'} waiting for background retry.`,
           );
         } else if (res.failed > 0) {
-          setLastLabel(`${res.failed} task${res.failed === 1 ? '' : 's'} reached retry limit.`);
+          setLastLabel(`${res.failed} background task${res.failed === 1 ? '' : 's'} could not finish automatically.`);
         } else {
           setLastSavedAt(Date.now());
           setLastLabel(
             demoMode
               ? 'Local-first storage verified.'
-              : 'All local & cloud records up to date.',
+              : 'All saved records are up to date.',
           );
         }
       } finally {
@@ -123,18 +130,24 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
     void refreshProbe();
     const onOnline = () => {
       void refreshProbe();
-      setLastLabel('Connection restored — checking queued background tasks…');
+      setLastLabel('Back online — checking waiting background improvements…');
       void flushQueue({ forceAll: true });
     };
     const onOffline = () => {
       void refreshProbe();
-      setLastLabel('Switched to offline local-first mode.');
+      setLastLabel('Offline — local-first mode active.');
     };
     const onCustomState = (evt: Event) => {
       const d = (evt as CustomEvent<SyncStatusEventDetail>).detail || {};
       if (typeof d.pendingCount === 'number') setPendingUploads(Math.max(0, d.pendingCount));
       if (typeof d.lastSavedAt === 'number') setLastSavedAt(d.lastSavedAt);
-      if (typeof d.label === 'string') setLastLabel(d.label);
+      if (typeof d.label === 'string') {
+        setLastLabel(
+          role === 'student'
+            ? d.label.replace(/\b503\b/gi, '').replace(/\bcloud\b/gi, 'smart')
+            : d.label,
+        );
+      }
       if ('lastProviderErrorCode' in d) {
         setLastProviderErrorCode(d.lastProviderErrorCode ?? null);
       }
@@ -153,7 +166,6 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
     window.addEventListener('papertrail:sync-state', onCustomState);
     window.addEventListener('papertrail:sync-queue-updated', onQueueUpdated);
 
-    // Gentle periodic retry tick when online and due tasks exist
     const interval = window.setInterval(() => {
       setNowTick(Date.now());
       const q = readSyncQueue();
@@ -170,7 +182,7 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
       window.removeEventListener('papertrail:sync-queue-updated', onQueueUpdated);
       window.clearInterval(interval);
     };
-  }, [refreshProbe, flushQueue]);
+  }, [refreshProbe, flushQueue, role]);
 
   useEffect(() => {
     if (!open) return;
@@ -216,6 +228,7 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
   const activeQueueCount = queuedTasks.filter(
     (t) => t.status === 'queued' || t.status === 'retrying',
   ).length;
+  const readyCount = queuedTasks.filter((t) => t.status === 'ready_to_apply').length;
   const finishedQueueCount = queuedTasks.filter(
     (t) => t.status === 'succeeded' || t.status === 'failed',
   ).length;
@@ -243,7 +256,9 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
           <CloudOff size={13} aria-hidden="true" />
         ) : resolved.state === 'syncing' || resolved.state === 'retrying' ? (
           <RefreshCw size={13} className="pt-spin" aria-hidden="true" />
-        ) : resolved.state === 'provider_error' || resolved.state === 'queued' ? (
+        ) : resolved.state === 'provider_error' ||
+          resolved.state === 'queued' ||
+          resolved.state === 'ready_to_apply' ? (
           <Clock3 size={13} aria-hidden="true" />
         ) : resolved.state === 'storage_low' || resolved.state === 'sync_failed' ? (
           <AlertTriangle size={13} aria-hidden="true" />
@@ -259,11 +274,11 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
         <div
           className="sync-popover sync-popover-wide pt-animate-in"
           role="dialog"
-          aria-label="Sync status and background queue"
+          aria-label="Sync status and waiting improvements"
           data-testid="sync-status-popover"
         >
           <div className="sync-popover-head">
-            <strong>Sync &amp; Local-First Status</strong>
+            <strong>Save &amp; Offline Status</strong>
             <span className={`sync-net-tag ${probe.online ? 'is-on' : 'is-off'}`}>
               {probe.online ? 'Online' : 'Offline'}
             </span>
@@ -287,7 +302,7 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
               onClick={() => setActivePanelTab('queue')}
               data-testid="sync-queue-tab"
             >
-              Queue {activeQueueCount > 0 ? `(${activeQueueCount})` : ''}
+              Waiting {activeQueueCount + readyCount > 0 ? `(${activeQueueCount + readyCount})` : ''}
             </button>
             <button
               type="button"
@@ -321,17 +336,17 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
                   <strong className={probe.storageLow ? 'is-warn' : ''}>{storageLabel}</strong>
                 </div>
                 <div>
-                  <span>IndexedDB queue</span>
+                  <span>Offline queue</span>
                   <strong>{probe.indexedDbReady ? 'Active' : 'Fallback'}</strong>
                 </div>
                 <div>
-                  <span>Offline AI &amp; grader</span>
+                  <span>Built-in study &amp; draft tools</span>
                   <strong className="is-ok">
                     <CheckCircle2 size={12} /> Ready
                   </strong>
                 </div>
                 <div>
-                  <span>Queued 503 tasks</span>
+                  <span>Improvements waiting</span>
                   <strong>{activeQueueCount}</strong>
                 </div>
                 <div>
@@ -351,8 +366,8 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
                 {!probe.online
                   ? 'Verify local snapshot'
                   : activeQueueCount > 0
-                    ? `Retry ${activeQueueCount} queued now`
-                    : 'Sync & probe now'}
+                    ? `Check ${activeQueueCount} waiting now`
+                    : 'Check status now'}
               </button>
             </>
           )}
@@ -361,8 +376,8 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
             <div className="sync-queue-panel">
               {queuedTasks.length === 0 ? (
                 <p className="sync-popover-copy">
-                  No queued background tasks. If a cloud AI call returns <strong>503</strong> or you
-                  go offline, it will automatically appear here and retry with exponential backoff.
+                  No improvements waiting. When smart help is busy or you go offline, background
+                  improvements appear here automatically without interrupting your work.
                 </p>
               ) : (
                 <ul className="sync-queue-list">
@@ -371,23 +386,40 @@ export function SyncStatusIndicator({ demoMode }: { demoMode: boolean }) {
                       <div className="sync-queue-main">
                         <strong>{t.label}</strong>
                         <span className="sync-queue-badge">
-                          {t.status === 'queued'
-                            ? t.error?.code
-                              ? `${t.error.code} · retry ${t.attempts}/${t.max_attempts}`
-                              : 'Queued'
-                            : t.status === 'retrying'
-                              ? 'Retrying…'
-                              : t.status === 'succeeded'
-                                ? 'Synced'
-                                : 'Failed'}
+                          {t.status === 'ready_to_apply'
+                            ? 'Ready to apply'
+                            : t.status === 'queued'
+                              ? `Waiting · try ${t.attempts}/${t.max_attempts}`
+                              : t.status === 'retrying'
+                                ? 'Checking…'
+                                : t.status === 'succeeded'
+                                  ? 'Applied'
+                                  : 'Needs check'}
                         </span>
                       </div>
                       <small>
-                        {t.status === 'succeeded'
-                          ? t.result_summary || 'Completed.'
-                          : t.error?.message || 'Waiting for next retry window.'}
+                        {t.status === 'ready_to_apply'
+                          ? t.result_summary ||
+                            'Improved version ready — your edits stay safe until you click Apply.'
+                          : t.status === 'succeeded'
+                            ? t.result_summary || 'Completed.'
+                            : t.error?.message || 'Waiting for next background check.'}
                       </small>
                       <div className="sync-queue-actions">
+                        {t.status === 'ready_to_apply' && (
+                          <button
+                            type="button"
+                            className="sync-apply-btn"
+                            data-testid={`apply-sync-improvement-${t.task_id}`}
+                            onClick={() => {
+                              applyQueuedImprovement(t.task_id);
+                              setLastLabel('Applied improved version.');
+                              setOpen(false);
+                            }}
+                          >
+                            Apply improved version
+                          </button>
+                        )}
                         {(t.status === 'queued' || t.status === 'failed') && (
                           <button
                             type="button"

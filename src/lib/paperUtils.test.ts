@@ -450,16 +450,22 @@ test('computeAttemptLifecycleState & computeExtendedDeadline handle joined, in_p
   );
 });
 
-test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 12 curated luxury palettes', () => {
+test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single questions and includes 18 curated luxury palettes', () => {
   const cleaned = cleanSingleQuestionFeedback('Feed Up: This assessment asks you to analyze trade. Feed Forward: Add concrete data.');
   assert.equal(cleaned.includes('assessment asks'), false);
   assert.equal(cleaned.includes('this question asks'), true);
   assert.equal(cleaned.includes('Feed Up:'), false);
-  assert.equal(USER_PALETTES.length, 12);
+  assert.equal(USER_PALETTES.length, 18);
   assert.ok(USER_PALETTES.some((p) => p.id === 'espresso-gold'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'oxford-ink'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'botanical-archive'));
+  assert.ok(USER_PALETTES.some((p) => p.id === 'burgundy-library'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'velvet-moss-dark'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'coastal-copper-mix'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'graphite-studio'));
+  for (const pal of USER_PALETTES) {
+    assert.equal(pal.swatches.length, 4, `${pal.id} must have 4 swatches`);
+  }
 });
 
 test('isSebHandshakeValid verifies BEK, ConfigKeyHash, proxy URLs, requireHash lock, and ownerPreview', () => {

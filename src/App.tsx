@@ -22,6 +22,13 @@ import {
   saveDisplayPreferences,
   withTimeout,
 } from './lib/storageUtils';
+import { applyCustomPaletteToDom } from './lib/customPaletteEngine';
+import {
+  clearPersistedActiveTheme,
+  persistActiveThemeLocally,
+  readPersistedActiveTheme,
+  type PersistedCustomTheme,
+} from './lib/themePersistenceEngine';
 import {
   classifyWorkspaceError,
   parseUrlAssessmentCode,
@@ -97,6 +104,8 @@ export default function App() {
             return next;
           });
         }
+      } else if (action === 'toggle_sidebar') {
+        window.dispatchEvent(new CustomEvent('papertrail:toggle-sidebar'));
       } else if (action === 'toggle_theme') {
         const currentDark = /night|midnight|obsidian|charcoal|dark/i.test(palette);
         const nextPalette = currentDark ? 'espresso-gold' : 'midnight-ink';
@@ -134,6 +143,7 @@ export default function App() {
         action === 'open_chatbot' ||
         action === 'open_palette' ||
         action === 'switch_view' ||
+        action === 'toggle_sidebar' ||
         action === 'toggle_theme'
       ) {
         runGlobalAction(action);
@@ -390,26 +400,56 @@ export default function App() {
     }
     const local = readLocalJson<any>(displayPreferencesKey(profile.id)) || {};
     const resolvedPalette = normalizePalette(local.palette || profile.palette);
+    const localCustom = readPersistedActiveTheme(profile.id);
+    const resolvedCustom = localCustom || ((profile as any).custom_theme as PersistedCustomTheme | null) || null;
+    if (resolvedCustom) {
+      applyCustomPaletteToDom(resolvedCustom);
+      persistActiveThemeLocally(resolvedCustom, profile.id);
+    }
     const merged = {
       ...DISPLAY_DEFAULTS,
       ...local,
       palette: resolvedPalette,
+      customPaletteId: resolvedCustom ? resolvedCustom.id : null,
     };
     saveDisplayPreferences(profile.id, merged);
     setPalette(resolvedPalette);
   }, [profile?.id, profile?.palette]);
+
+  useEffect(() => {
+    const onCustomThemeChange = (evt: Event) => {
+      const theme = (evt as CustomEvent<{ theme?: PersistedCustomTheme | null }>).detail?.theme ?? null;
+      if (theme) {
+        applyCustomPaletteToDom(theme);
+        persistActiveThemeLocally(theme, profile?.id);
+        if (profile?.id && workspace) {
+          workspace.updateProfile({ palette, custom_theme: theme }).catch(() => {});
+        }
+      } else {
+        applyCustomPaletteToDom(null);
+        clearPersistedActiveTheme(profile?.id);
+        if (profile?.id && workspace) {
+          workspace.updateProfile({ palette, custom_theme: null }).catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('papertrail:custom-theme-change', onCustomThemeChange);
+    return () => window.removeEventListener('papertrail:custom-theme-change', onCustomThemeChange);
+  }, [profile?.id, workspace, palette]);
 
   const handleChangePalette = (nextId: string) => {
     const normalized = normalizePalette(nextId);
     setPalette(normalized);
     if (profile?.id) {
       const local = readLocalJson<any>(displayPreferencesKey(profile.id)) || {};
+      clearPersistedActiveTheme(profile.id);
       saveDisplayPreferences(profile.id, {
         ...DISPLAY_DEFAULTS,
         ...local,
         palette: normalized,
+        customPaletteId: null,
       });
-      workspace?.updateProfile({ palette: normalized }).catch(() => {});
+      workspace?.updateProfile({ palette: normalized, custom_theme: null }).catch(() => {});
     } else {
       document.documentElement.setAttribute('data-app-palette', normalized);
     }
@@ -639,6 +679,7 @@ export default function App() {
                         prompt: hint.prompt,
                         mode: 'study_tips',
                         contextOverride: hint.contextOverride,
+                        studentContext: hint.studentContext,
                       });
                       setChatbotOpen(true);
                     }

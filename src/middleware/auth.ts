@@ -11,6 +11,7 @@ export interface AuthRequest extends Request {
   displayName?: string;
   authKind?: 'firebase' | 'credentials' | 'guest';
   guestCode?: string;
+  isSebTicket?: boolean;
 }
 
 export type AuthedRequest = AuthRequest;
@@ -32,6 +33,7 @@ export interface PapertrailTokenPayload {
   kind: 'credentials' | 'guest';
   guestCode?: string;
   studentCode?: string;
+  sebTicket?: boolean;
   exp: number;
 }
 
@@ -86,6 +88,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     req.displayName = parsed.displayName || 'Student';
     req.authKind = parsed.kind;
     req.guestCode = parsed.guestCode;
+    req.isSebTicket = Boolean(parsed.sebTicket);
     next();
     return;
   }

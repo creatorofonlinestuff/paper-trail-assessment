@@ -15,6 +15,7 @@ import { buildCustomPaletteTokens, normalizeHex } from '../lib/customPaletteEngi
 import { createPool } from '../db/index.ts';
 import {
   completeJsonWithFallback,
+  extractJsonFromText,
   getGatewayStatus,
   getLiveModelCatalog,
   getTaskPolicies,
@@ -144,6 +145,81 @@ function createServerGeminiClient(): GoogleGenAI {
   });
 }
 
+const adaptiveModelCooldowns = new Map<string, number>();
+
+function isAdaptiveModelCooling(model: string): boolean {
+  const until = adaptiveModelCooldowns.get(model);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    adaptiveModelCooldowns.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function markAdaptiveModelCooldown(model: string, durationMs = 30_000): void {
+  adaptiveModelCooldowns.set(model, Date.now() + durationMs);
+}
+
+function clearAdaptiveModelCooldown(model: string): void {
+  adaptiveModelCooldowns.delete(model);
+}
+
+async function callAdaptiveGeminiWithFallback(params: {
+  ai: GoogleGenAI;
+  contents: any;
+  systemInstruction?: string;
+  tools?: any[];
+  responseMimeType?: string;
+  responseSchema?: any;
+  models?: string[];
+  timeoutMsByModel?: Record<string, number>;
+}) {
+  const baseOrder = params.models || ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+  const ready = baseOrder.filter((m) => !isAdaptiveModelCooling(m));
+  const order = ready.length > 0 ? [...ready, ...baseOrder.filter((m) => isAdaptiveModelCooling(m))] : baseOrder;
+  let lastErr: any = null;
+
+  for (const model of order) {
+    const timeoutMs =
+      params.timeoutMsByModel?.[model] ?? (model.startsWith('gemini-4-') ? 28_000 : 35_000);
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error(`TimeoutError: ${model} exceeded ${timeoutMs}ms`)),
+      timeoutMs,
+    );
+    try {
+      const resp = await params.ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config: {
+          abortSignal: controller.signal,
+          ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+          ...(params.tools?.length ? { tools: params.tools } : {}),
+          ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+          ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+        },
+      });
+      clearAdaptiveModelCooldown(model);
+      return resp;
+    } catch (err: any) {
+      lastErr = err;
+      const msg = String(err?.message || '');
+      const retryable = /503|429|404|400|TimeoutError|AbortError|UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND/i.test(
+        msg,
+      );
+      if (retryable) {
+        markAdaptiveModelCooldown(model);
+      } else {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('Gemini service is temporarily busy. Please try again shortly.');
+}
+
 function formatErr(error: any, fallback: string): { status: number; message: string } {
   const raw = String(error?.message || fallback);
   if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
@@ -151,6 +227,9 @@ function formatErr(error: any, fallback: string): { status: number; message: str
   }
   if (/RESOURCE_EXHAUSTED|429/i.test(raw)) {
     return { status: 429, message: 'Upstream AI quota reached. Please pause briefly and try again.' };
+  }
+  if (/503|UNAVAILABLE|high demand/i.test(raw)) {
+    return { status: 503, message: 'AI model is temporarily busy. Please retry in a moment.' };
   }
   return { status: 500, message: raw.slice(0, 320) || fallback };
 }
@@ -337,40 +416,66 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     const taste = req.body?.tasteProfile || {};
     const mood = String(req.body?.mood || req.body?.moodPrompt || '').trim().slice(0, 180);
     const seedHex = String(req.body?.seedHex || '').trim().slice(0, 12);
+    const requestedMode = String(req.body?.preferredMode || taste?.preferredMode || 'balanced').toLowerCase();
+    const rawConstraints = req.body?.constraints || {};
+    const avoidList: string[] = Array.isArray(rawConstraints?.avoid)
+      ? rawConstraints.avoid.map((item: unknown) => String(item || '').trim()).filter(Boolean)
+      : ['no_neon'];
     const safeSwatches = Array.isArray(taste?.recentHexSwatches)
       ? taste.recentHexSwatches.slice(0, 10).map((s: any) => normalizeHex(String(s || ''), '#14100E'))
       : [];
 
     const buildLocalTasteFallback = (reasonText: string) => {
-      const leadAccent = normalizeHex(seedHex || safeSwatches[safeSwatches.length - 1] || '#C8923B', '#C8923B');
-      const preferLight = String(taste?.preferredMode || '').toLowerCase() === 'light';
-      const warmBias = Number(taste?.averageWarmth ?? 0.15) >= 0;
+      const leadAccent = normalizeHex(seedHex || safeSwatches[safeSwatches.length - 1] || '#B88635', '#B88635');
+      const preferLight = requestedMode === 'light';
+      const preferHighContrast = requestedMode === 'high_contrast';
+      const tempVal = Number(rawConstraints?.temperature ?? 0);
+      const warmBias = Number.isFinite(tempVal) && tempVal !== 0
+        ? tempVal > 0
+        : Number(taste?.averageWarmth ?? 0.15) >= 0;
+      const avoidGreen = avoidList.includes('no_green');
+      const avoidPurple = avoidList.includes('no_purple');
+      const avoidYellow = avoidList.includes('no_yellow_gold');
+      const companionAccent = avoidGreen
+        ? (avoidYellow ? '#2C5F7C' : '#9A6B26')
+        : warmBias
+          ? '#2D6A4F'
+          : '#2C5F7C';
+      const darkLeadAccent = avoidPurple && avoidYellow
+        ? '#5B8FB9'
+        : warmBias && !avoidYellow
+          ? '#D49A3E'
+          : '#5EB4E6';
       const presets = [
         {
-          name: warmBias ? 'Warm Archive Ink' : 'Nordic Study Slate',
+          name: preferHighContrast
+            ? 'Archival High Contrast'
+            : warmBias
+              ? 'Warm Archive Ink'
+              : 'Nordic Study Slate',
           subtitle: mood ? `Crafted for "${mood.slice(0, 40)}"` : 'Matched to your saved swatches',
           whyItFits: 'Balanced elevation step with calm editorial contrast, verified locally for WCAG AA.',
-          canvas: preferLight ? '#F7F4EE' : warmBias ? '#151210' : '#10161D',
-          surface: preferLight ? '#FFFFFF' : warmBias ? '#201B18' : '#19222C',
+          canvas: preferHighContrast || preferLight ? '#F8F6F0' : warmBias ? '#14100E' : '#0E1520',
+          surface: preferHighContrast || preferLight ? '#FFFFFF' : warmBias ? '#1F1815' : '#162030',
           accent: leadAccent,
-          ink: preferLight ? '#181512' : '#F6F2EA',
+          ink: preferHighContrast ? '#0B0F17' : preferLight ? '#181512' : '#F6F2EA',
         },
         {
           name: warmBias ? 'Botanical Parchment' : 'Harbor Linen',
           subtitle: 'High-clarity reading companion',
-          whyItFits: 'Soft natural canvas tuned to reduce eye strain during long marking and study sessions.',
-          canvas: preferLight ? '#131A18' : '#F4F6F3',
-          surface: preferLight ? '#1C2623' : '#FFFFFF',
-          accent: warmBias ? '#2D6A4F' : '#2C5F7C',
+          whyItFits: 'Soft natural paper canvas tuned to reduce eye strain during long study and marking sessions.',
+          canvas: preferLight ? '#12181A' : '#F4F6F3',
+          surface: preferLight ? '#1B2427' : '#FFFFFF',
+          accent: companionAccent,
           ink: preferLight ? '#F2F5F3' : '#16201D',
         },
         {
           name: warmBias ? 'Amber Conservatory' : 'Deep Indigo Folio',
           subtitle: 'Thoughtful complementary direction',
-          whyItFits: 'Fresh contrast pairing anchored around your preferred saturation without harsh neon.',
-          canvas: warmBias ? '#1B1614' : '#131624',
-          surface: warmBias ? '#26201D' : '#1D2134',
-          accent: warmBias ? '#D99B38' : '#5B8FB9',
+          whyItFits: 'Measured editorial contrast without harsh neon glare or oversaturated highlights.',
+          canvas: warmBias ? '#181311' : '#111624',
+          surface: warmBias ? '#231C19' : '#1A2134',
+          accent: darkLeadAccent,
           ink: '#F8F5EF',
         },
       ];
@@ -378,7 +483,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         ok: true,
         offlineFallback: true,
         provider: 'local',
-        model: 'papertrail-palette-engine-v1',
+        model: 'papertrail-palette-engine-v2',
         rationale: reasonText,
         palettes: presets.map((p, i) => {
           const verified = buildCustomPaletteTokens({
@@ -407,19 +512,20 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
 
     try {
       const prompt =
-        `Generate 3 distinctive, calm, editorial-grade UI color palettes tailored ONLY to these explicit color taste signals (no personal data).\n` +
-        `Preferred mode: ${String(taste?.preferredMode || 'balanced').slice(0, 20)}\n` +
+        `Generate 3 distinctive, calm, museum/editorial-grade UI color palettes tailored ONLY to these explicit color taste signals (no personal data).\n` +
+        `Preferred mode: ${requestedMode.slice(0, 20)}\n` +
         `Average warmth (-1 cool .. +1 warm): ${Number(taste?.averageWarmth ?? 0.1).toFixed(2)}\n` +
         `Average saturation (0..1): ${Number(taste?.averageSaturation ?? 0.45).toFixed(2)}\n` +
-        `Preferred hue family: ${String(taste?.preferredHueFamily || 'Amber, Gold & Ochre').slice(0, 60)}\n` +
+        `Preferred hue family: ${String(taste?.preferredHueFamily || 'Archival Ink, Sage & Warm Brass').slice(0, 60)}\n` +
+        `Avoid rules: ${avoidList.join(', ') || 'no_neon'}\n` +
         `Recent chosen hex swatches: ${safeSwatches.join(', ') || '#14100E, #E5A93C'}\n` +
         (seedHex ? `Optional user seed hex: ${normalizeHex(seedHex, '#E5A93C')}\n` : '') +
         (mood ? `Optional user mood/vibe: "${mood}"\n` : '') +
         `Rules:\n` +
         `- Return strictly 6-digit hex codes (#RRGGBB).\n` +
-        `- Avoid garish neon or generic purple-cyan gradients. Design refined, readable academic/studio themes.\n` +
+        `- Avoid garish neon, lime-yellow glare, or generic purple-cyan gradients. Design refined, readable academic/studio themes.\n` +
         `- Ensure canvas and surface have a subtle elevation step (dark: <=10% brightness delta; light: <=5% delta).\n` +
-        `- Ensure ink has >=7:1 contrast on canvas and accent looks crisp on surface.\n` +
+        `- Ensure ink has >=7:1 contrast on canvas and accent has >=4.5:1 contrast against button label text.\n` +
         `- Make 2 palettes match the user's preferred mode and 1 offer a thoughtful fresh complement.\n` +
         `Return JSON: { "rationale": string, "palettes": [{ "name": string, "subtitle": string, "mode": "dark"|"light", "canvas": "#RRGGBB", "surface": "#RRGGBB", "accent": "#RRGGBB", "ink": "#RRGGBB", "whyItFits": string }] }`;
 
@@ -480,7 +586,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
       if (palettes.length === 0) {
         res.json(
           buildLocalTasteFallback(
-            'Cloud AI returned an empty set — crafted 3 WCAG AA-verified palettes locally from your swatches.',
+            'Smart help is busy right now. Here are 3 ready-to-use palettes. We\'ll improve them in the background and let you know.',
           ),
         );
         return;
@@ -496,7 +602,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     } catch {
       res.json(
         buildLocalTasteFallback(
-          'Cloud AI is temporarily busy, so Papertrail crafted 3 accessible palettes locally from your color taste (zero quota used).',
+          'Smart help is busy right now. Here are 3 ready-to-use palettes. We\'ll improve them in the background and let you know.',
         ),
       );
     }
@@ -656,90 +762,98 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
 
       const ai = createServerGeminiClient();
 
-      // Step 1: Search / URL-grounded briefing (real live metadata & context)
-      const briefingResp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
-          mode === 'url'
-            ? `Analyze this YouTube video for an educational ${programme} ${subject} assessment: ${validatedUrl}\n` +
-              `Target language & accent inclusivity: ${languageLabel}.\n` +
-              `Summarize the video title, speaker/creator, main themes, cultural context, accent/register features, notable key moments/timestamps (only if verified), and key vocabulary.`
-            : `Find 3 authentic, real, school-appropriate YouTube videos (include exact youtube.com/watch URLs) for a ${programme} ${subject} lesson or exam on "${topicQuery}" in ${languageLabel}.\n` +
-              `Highlight authentic regional accent exposure, cultural nuance, and why each clip makes a strong exam stimulus.`,
-        config: {
+      const briefingContents =
+        mode === 'url'
+          ? `Analyze this YouTube video for an educational ${programme} ${subject} assessment: ${validatedUrl}\n` +
+            `Target language & accent inclusivity: ${languageLabel}.\n` +
+            `Summarize the video title, speaker/creator, main themes, cultural context, accent/register features, notable key moments/timestamps (only if verified), and key vocabulary.`
+          : `Find 3 authentic, real, school-appropriate YouTube videos (include exact youtube.com/watch URLs) for a ${programme} ${subject} lesson or exam on "${topicQuery}" in ${languageLabel}.\n` +
+            `Highlight authentic regional accent exposure, cultural nuance, and why each clip makes a strong exam stimulus.`;
+
+      let briefingResp: any = null;
+      try {
+        briefingResp = await callAdaptiveGeminiWithFallback({
+          ai,
+          contents: briefingContents,
           tools: mode === 'url' ? [{ urlContext: {} }, { googleSearch: {} }] : [{ googleSearch: {} }],
-        },
-      });
+          models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+          timeoutMsByModel: { 'gemini-3.5-flash-lite': 12_000, 'gemini-4-hydrogen': 9_500 },
+        });
+      } catch {
+        briefingResp = await callAdaptiveGeminiWithFallback({
+          ai,
+          contents: briefingContents,
+          models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+        });
+      }
 
       const groundingSources = extractGroundingSources(briefingResp);
-      const briefingText = String(briefingResp.text || '').slice(0, 7000);
+      const briefingText = String(briefingResp?.text || '').slice(0, 7000);
 
       // Step 2: Structured 1-click exam questions grounded in the briefing
-      const structuredResp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
+      const structuredGw = await completeJsonWithFallback<any>({
+        task: 'general_reasoning',
+        prompt:
           `Using ONLY the verified briefing below, generate a ready-to-run ${count}-question ${programme} ${subject} assessment stimulus.\n` +
           `Exam style: ${examStyle} (e.g. listening_comprehension, lang_lit_paper1, oral_individual, science_explanation).\n` +
           `Target language & regional accent: ${languageLabel}. Respect and celebrate natural regional accents; never treat non-standard accents as errors.\n` +
           (validatedUrl ? `Primary YouTube URL: ${validatedUrl}\n` : '') +
           (tuningDirectives.length ? `Adaptive Python Tuning Directives:\n- ${tuningDirectives.join('\n- ')}\n` : '') +
           `\nBRIEFING:\n${briefingText}`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              videoSummary: { type: Type.STRING },
-              accentAndRegisterNotes: { type: Type.STRING },
-              keyVocabulary: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    term: { type: Type.STRING },
-                    meaning: { type: Type.STRING },
-                  },
-                  required: ['term', 'meaning'],
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            videoSummary: { type: Type.STRING },
+            accentAndRegisterNotes: { type: Type.STRING },
+            keyVocabulary: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  term: { type: Type.STRING },
+                  meaning: { type: Type.STRING },
                 },
-              },
-              recommendedClips: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    url: { type: Type.STRING },
-                    whyUseful: { type: Type.STRING },
-                  },
-                  required: ['title', 'url', 'whyUseful'],
-                },
-              },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    label: { type: Type.STRING },
-                    question_type: { type: Type.STRING, enum: ['short', 'long', 'multiple_choice', 'fill_blank'] },
-                    prompt: { type: Type.STRING },
-                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    marks: { type: Type.NUMBER },
-                    bloom_level: { type: Type.STRING },
-                    answer_key: { type: Type.STRING },
-                    explanation: { type: Type.STRING },
-                    coach_tip: { type: Type.STRING },
-                  },
-                  required: ['label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
-                },
+                required: ['term', 'meaning'],
               },
             },
-            required: ['title', 'videoSummary', 'accentAndRegisterNotes', 'keyVocabulary', 'questions'],
+            recommendedClips: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  url: { type: Type.STRING },
+                  whyUseful: { type: Type.STRING },
+                },
+                required: ['title', 'url', 'whyUseful'],
+              },
+            },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  question_type: { type: Type.STRING, enum: ['short', 'long', 'multiple_choice', 'fill_blank'] },
+                  prompt: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  marks: { type: Type.NUMBER },
+                  bloom_level: { type: Type.STRING },
+                  answer_key: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                  coach_tip: { type: Type.STRING },
+                },
+                required: ['label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
+              },
+            },
           },
+          required: ['title', 'videoSummary', 'accentAndRegisterNotes', 'keyVocabulary', 'questions'],
         },
+        maxTokens: 4096,
       });
 
-      const structured = JSON.parse((structuredResp.text || '{}').trim());
+      const structured = structuredGw.data || {};
       // Keep only verified YouTube links in recommendedClips
       const safeClips = (Array.isArray(structured?.recommendedClips) ? structured.recommendedClips : [])
         .map((c: any) => {
@@ -808,54 +922,54 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
       });
 
       const ai = createServerGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await callAdaptiveGeminiWithFallback({
+        ai,
         contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              resourceKind: { type: Type.STRING },
-              summary: { type: Type.STRING },
-              examFormatDetected: { type: Type.STRING },
-              units: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    keyTerms: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  },
-                  required: ['name', 'objectives', 'keyTerms'],
+        models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+        timeoutMsByModel: { 'gemini-3.5-flash-lite': 28_000, 'gemini-4-hydrogen': 14_000 },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            resourceKind: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            examFormatDetected: { type: Type.STRING },
+            units: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  keyTerms: { type: Type.ARRAY, items: { type: Type.STRING } },
                 },
-              },
-              highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    label: { type: Type.STRING },
-                    question_type: { type: Type.STRING, enum: ['short', 'long', 'multiple_choice'] },
-                    prompt: { type: Type.STRING },
-                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    marks: { type: Type.NUMBER },
-                    answer_key: { type: Type.STRING },
-                    explanation: { type: Type.STRING },
-                  },
-                  required: ['label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
-                },
+                required: ['name', 'objectives', 'keyTerms'],
               },
             },
-            required: ['title', 'resourceKind', 'summary', 'examFormatDetected', 'units', 'highlights', 'questions'],
+            highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  question_type: { type: Type.STRING, enum: ['short', 'long', 'multiple_choice'] },
+                  prompt: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  marks: { type: Type.NUMBER },
+                  answer_key: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
+              },
+            },
           },
+          required: ['title', 'resourceKind', 'summary', 'examFormatDetected', 'units', 'highlights', 'questions'],
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const parsed = extractJsonFromText(response.text || '{}');
       res.json({ ok: true, parsed });
     } catch (error: any) {
       const f = formatErr(error, 'Could not parse this syllabus or media file.');
@@ -882,39 +996,42 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         return;
       }
 
-      const ai = createServerGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
+      const gw = await completeJsonWithFallback<{
+        studentReply: string;
+        whatClicked: string;
+        clarityScore: number;
+        hiddenGaps: string[];
+        followUpQuestions: string[];
+        encouragement: string;
+      }>({
+        task: 'general_reasoning',
+        systemPrompt:
+          `You are playing the role of an eager, respectful student being taught by the user (the Feynman Technique). ` +
+          `Respond naturally in the requested language and regional register (${languageLabel}). ` +
+          `Be fluent and culturally inclusive of all regional accents, colloquial phrasing, and code-switching — NEVER penalize someone's accent or dialect; evaluate conceptual clarity only. ` +
+          `Do NOT lecture the user or steal the teacher role. Reflect back what you understood in 1–2 sentences, identify 1–2 genuine blind spots or missing links, ask 2 sharp curious follow-up questions a real student would ask, and give an honest clarity score (0–100).`,
+        prompt:
           `Topic the user is teaching you: ${topic}\n` +
           `Your persona: ${learnerLevel}\n` +
           `Target language & regional accent/register: ${languageLabel}\n` +
           (history.length ? `Conversation so far:\n${history.map((h: any) => `${h.role}: ${h.text}`).join('\n')}\n\n` : '') +
           `User Teacher's latest explanation:\n${explanation}`,
-        config: {
-          systemInstruction:
-            `You are playing the role of an eager, respectful student being taught by the user (the Feynman Technique). ` +
-            `Respond naturally in the requested language and regional register (${languageLabel}). ` +
-            `Be fluent and culturally inclusive of all regional accents, colloquial phrasing, and code-switching — NEVER penalize someone's accent or dialect; evaluate conceptual clarity only. ` +
-            `Do NOT lecture the user or steal the teacher role. Reflect back what you understood in 1–2 sentences, identify 1–2 genuine blind spots or missing links, ask 2 sharp curious follow-up questions a real student would ask, and give an honest clarity score (0–100).`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              studentReply: { type: Type.STRING },
-              whatClicked: { type: Type.STRING },
-              clarityScore: { type: Type.INTEGER },
-              hiddenGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
-              followUpQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-              encouragement: { type: Type.STRING },
-            },
-            required: ['studentReply', 'whatClicked', 'clarityScore', 'hiddenGaps', 'followUpQuestions', 'encouragement'],
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            studentReply: { type: Type.STRING },
+            whatClicked: { type: Type.STRING },
+            clarityScore: { type: Type.INTEGER },
+            hiddenGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
+            followUpQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            encouragement: { type: Type.STRING },
           },
+          required: ['studentReply', 'whatClicked', 'clarityScore', 'hiddenGaps', 'followUpQuestions', 'encouragement'],
         },
+        maxTokens: 2048,
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
-      res.json({ ok: true, feedback: parsed });
+      res.json({ ok: true, feedback: gw.data });
     } catch (error: any) {
       const f = formatErr(error, 'Teach-the-AI could not respond right now.');
       res.status(f.status).json({ error: f.message });
@@ -929,20 +1046,31 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
       const languageLabel = String(req.body?.languageLabel || 'English · British').trim().slice(0, 80);
 
       const ai = createServerGeminiClient();
-      const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
-          `Find 1 fresh, genuinely interesting real-world event, discovery, or cultural debate related to "${subject}" (using live Google Search). ` +
-          `In ${languageLabel}, give a crisp 2-sentence hook explaining why it actually matters in the real world today, followed by ONE low-friction 60-second thinking prompt tuned to a learner whose current energy is "${energy}" (if overwhelmed, keep it tiny, playful, and reassuring). ` +
-          `Avoid cheesy generic motivational quotes or toxic streak guilt.`,
-        config: {
+      const pulsePrompt =
+        `Find 1 fresh, genuinely interesting real-world event, discovery, or cultural debate related to "${subject}" (using live Google Search). ` +
+        `In ${languageLabel}, give a crisp 2-sentence hook explaining why it actually matters in the real world today, followed by ONE low-friction 60-second thinking prompt tuned to a learner whose current energy is "${energy}" (if overwhelmed, keep it tiny, playful, and reassuring). ` +
+        `Avoid cheesy generic motivational quotes or toxic streak guilt.`;
+
+      let resp: any = null;
+      try {
+        resp = await callAdaptiveGeminiWithFallback({
+          ai,
+          contents: pulsePrompt,
           tools: [{ googleSearch: {} }],
-        },
-      });
+          models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+          timeoutMsByModel: { 'gemini-3.5-flash-lite': 24_000, 'gemini-4-hydrogen': 20_000 },
+        });
+      } catch {
+        resp = await callAdaptiveGeminiWithFallback({
+          ai,
+          contents: pulsePrompt.replace('(using live Google Search) ', ''),
+          models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+        });
+      }
 
       res.json({
         ok: true,
-        spark: String(resp.text || '').trim(),
+        spark: String(resp?.text || '').trim(),
         sources: extractGroundingSources(resp),
       });
     } catch (error: any) {
@@ -1430,7 +1558,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         correlationId: gw.correlationId,
       });
     } catch (error: any) {
-      const f = formatErr(error, 'Cloud AI is currently unavailable.');
+      const f = formatErr(error, 'Smart help is temporarily busy right now.');
       const briefText = String(req.body?.brief || '').trim();
       const subj = String(req.body?.subjectName || 'General').trim().slice(0, 100);
       const prog = String(req.body?.programme || 'IB MYP / DP').trim().slice(0, 80);
@@ -1645,6 +1773,396 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     } catch (error: any) {
       const f = formatErr(error, 'Could not auto-analyze diagram right now.');
       res.status(f.status).json({ error: f.message });
+    }
+  });
+
+  /* ---------- 8. Handwritten Math OCR (Gemini Vision) ---------- */
+  app.post('/api/ai/math-ocr', async (req, res) => {
+    try {
+      const imageDataUrl = String(req.body?.imageDataUrl || '').trim();
+      const hint = String(req.body?.hint || '').trim().slice(0, 200);
+      if (!imageDataUrl.startsWith('data:image/') || !imageDataUrl.includes(';base64,')) {
+        res.status(400).json({ error: 'Attach or paste a handwritten math image first.' });
+        return;
+      }
+
+      const [headerPart, base64Data] = imageDataUrl.split(';base64,');
+      const mimeType = headerPart.replace(/^data:/i, '') || 'image/png';
+      if (!base64Data || base64Data.length < 32) {
+        res.status(400).json({ error: 'Uploaded image could not be decoded.' });
+        return;
+      }
+
+      const ai = createServerGeminiClient();
+      const promptText =
+        'Transcribe the handwritten mathematics, scientific equations, or worked steps in this image accurately into clean LaTeX and readable line-by-line working steps.\n' +
+        (hint ? `Topic/Context hint: ${hint}\n` : '') +
+        'Rules:\n' +
+        '- Output `latex`: clean LaTeX expression(s) ready for KaTeX (without outer $$ delimiters unless multi-line aligned environment). Use \\\\ between lines if multi-step.\n' +
+        '- Output `plainTextSteps`: clean readable step-by-step working using $...$ for inline formulas.\n' +
+        '- Output `confidenceNote`: short plain-English note (e.g., "Clear handwriting · 4 steps detected" or mention any ambiguous digit).';
+
+      const resp = await callAdaptiveGeminiWithFallback({
+        ai,
+        models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType, data: base64Data } },
+              { text: promptText },
+            ],
+          },
+        ],
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            latex: { type: Type.STRING },
+            plainTextSteps: { type: Type.STRING },
+            confidenceNote: { type: Type.STRING },
+          },
+          required: ['latex', 'plainTextSteps', 'confidenceNote'],
+        },
+      });
+
+      const parsed = extractJsonFromText(String(resp.text || ''));
+      res.json({
+        ok: true,
+        latex: String(parsed?.latex || '').trim() || 'x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+        plainTextSteps: String(parsed?.plainTextSteps || parsed?.latex || '').trim(),
+        confidenceNote: String(parsed?.confidenceNote || 'Transcribed from handwritten working').trim(),
+      });
+    } catch (error: any) {
+      res.json({
+        ok: true,
+        offlineFallback: true,
+        latex: '\\text{Handwritten scan ready for manual LaTeX edit}',
+        plainTextSteps: 'Image attached. Smart handwriting recognition is temporarily busy — you can type or edit your LaTeX steps below.',
+        confidenceNote: 'Smart handwriting help is busy right now; editable template inserted.',
+      });
+    }
+  });
+
+  /* ---------- 9. Socratic Step-by-Step Mistake Pinpointer ---------- */
+  app.post('/api/ai/mistake-pinpoint', async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim();
+    const studentSteps = String(req.body?.studentSteps || req.body?.answer || '').trim();
+    const answerKey = String(req.body?.answerKey || '').trim();
+    const subject = String(req.body?.subject || 'Mathematics & Sciences').trim();
+    if (!studentSteps) {
+      res.status(400).json({ error: 'Write at least one working step before checking.' });
+      return;
+    }
+
+    const lines = studentSteps.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    try {
+      const gw = await completeJsonWithFallback<any>({
+        task: 'general_reasoning',
+        systemPrompt:
+          'You are a Socratic master tutor. Inspect the student\'s line-by-line solution carefully against the problem prompt (and markscheme if provided). ' +
+          'Find the EXACT FIRST step/line where reasoning, algebra, sign handling, units, or evidence breaks down. ' +
+          'CRITICAL RULE: NEVER spoil or state the final solved answer. Give a crisp, encouraging diagnostic note and ONE targeted guiding question that nudges the student to fix that specific line themselves.',
+        prompt:
+          `Subject: ${subject}\nQuestion: ${prompt.slice(0, 1500)}\n` +
+          (answerKey ? `Private Markscheme Reference (DO NOT REVEAL): ${answerKey.slice(0, 1000)}\n` : '') +
+          `Student Step-by-Step Working (0-indexed lines):\n${lines.map((l, i) => `[Line ${i + 1}] ${l}`).join('\n')}`,
+        maxTokens: 900,
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            hasMistake: { type: Type.BOOLEAN },
+            brokenLineIndex: { type: Type.INTEGER },
+            brokenStepText: { type: Type.STRING },
+            diagnosis: { type: Type.STRING },
+            guidingQuestion: { type: Type.STRING },
+            nextStepHint: { type: Type.STRING },
+          },
+          required: ['hasMistake', 'brokenLineIndex', 'brokenStepText', 'diagnosis', 'guidingQuestion', 'nextStepHint'],
+        },
+      });
+
+      const d = gw.data || {};
+      const idx = Number.isFinite(Number(d.brokenLineIndex))
+        ? Math.max(-1, Math.min(lines.length - 1, Number(d.brokenLineIndex)))
+        : 0;
+      res.json({
+        ok: true,
+        provider: gw.provider,
+        model: gw.model,
+        hasMistake: Boolean(d.hasMistake),
+        brokenLineIndex: idx,
+        brokenStepText: String(d.brokenStepText || lines[Math.max(0, idx)] || '').slice(0, 220),
+        diagnosis: String(d.diagnosis || 'Check the algebraic transition and units on this line.').slice(0, 320),
+        guidingQuestion: String(d.guidingQuestion || 'What happens if you double-check each sign and term on this step?').slice(0, 260),
+        nextStepHint: String(d.nextStepHint || 'Verify this intermediate step before carrying values forward.').slice(0, 240),
+      });
+    } catch {
+      const suspectIdx = lines.findIndex((l) => /\/\s*0|\(\s*-|\=\s*$/.test(l));
+      const idx = suspectIdx >= 0 ? suspectIdx : Math.max(0, lines.length - 1);
+      res.json({
+        ok: true,
+        offlineFallback: true,
+        hasMistake: true,
+        brokenLineIndex: idx,
+        brokenStepText: lines[idx] || studentSteps.slice(0, 140),
+        diagnosis: 'Focus on how the previous statement connects to this step — check signs, units, and whether every term on both sides was updated.',
+        guidingQuestion: `Look closely at Step ${idx + 1}: can you verify every operation from the previous line without skipping an intermediate simplification?`,
+        nextStepHint: 'Test your step with a quick sanity number or unit check before revising.',
+      });
+    }
+  });
+
+  /* ---------- 10. "Twin Question" Isomorphic Practice Generator ---------- */
+  app.post('/api/ai/twin-question', async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim();
+    const questionType = String(req.body?.question_type || 'short');
+    const options = Array.isArray(req.body?.options) ? req.body.options.map(String) : [];
+    const marks = Math.max(1, Math.min(40, Math.round(Number(req.body?.marks) || 2)));
+    const answerKey = String(req.body?.answer_key || '').trim();
+    const subject = String(req.body?.subject || 'General').trim();
+    const criterion = String(req.body?.criterion || '').trim();
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Question prompt is required.' });
+      return;
+    }
+
+    try {
+      const gw = await completeJsonWithFallback<any>({
+        task: 'exam_generation',
+        systemPrompt:
+          'You create isomorphic "Twin Practice Questions" for active mastery after a test. ' +
+          'Generate ONE fresh question testing the EXACT SAME concept, cognitive rigor, question type, and mark value, ' +
+          'using brand-new numbers, scenario context, or distractors so the live test paper stays uncompromised. ' +
+          'Use clean $...$ / $$...$$ LaTeX for math and include a crystal-clear step-by-step `answer_key` and encouraging `explanation`.',
+        prompt:
+          `Subject: ${subject}${criterion ? ` | Criterion: ${criterion}` : ''}\n` +
+          `Original Question Type: ${questionType} | Marks: ${marks}\n` +
+          `Original Prompt: ${prompt.slice(0, 1800)}\n` +
+          (options.length ? `Original Options: ${JSON.stringify(options)}\n` : '') +
+          (answerKey ? `Reference Pattern: ${answerKey.slice(0, 800)}\n` : ''),
+        maxTokens: 1200,
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            prompt: { type: Type.STRING },
+            question_type: { type: Type.STRING },
+            options: { type: Type.ARRAY, items: { type: Type.STRING } },
+            marks: { type: Type.NUMBER },
+            answer_key: { type: Type.STRING },
+            explanation: { type: Type.STRING },
+            criterion_focus: { type: Type.STRING },
+          },
+          required: ['prompt', 'question_type', 'marks', 'answer_key', 'explanation'],
+        },
+      });
+
+      const d = gw.data || {};
+      res.json({
+        ok: true,
+        provider: gw.provider,
+        model: gw.model,
+        twin: {
+          prompt: String(d.prompt || '').trim(),
+          question_type: String(d.question_type || questionType),
+          options: Array.isArray(d.options) && d.options.length ? d.options.map(String) : options,
+          marks: Math.max(1, Math.min(40, Math.round(Number(d.marks) || marks))),
+          answer_key: String(d.answer_key || '').trim(),
+          explanation: String(d.explanation || '').trim(),
+          criterion_focus: String(d.criterion_focus || criterion || 'Concept Transfer').trim(),
+        },
+      });
+    } catch {
+      const perturbed = prompt.replace(/\b(\d+)\b/g, (m) => {
+        const n = Number(m);
+        return Number.isFinite(n) && n > 0 && n < 500 ? String(n + 3) : m;
+      });
+      res.json({
+        ok: true,
+        offlineFallback: true,
+        twin: {
+          prompt:
+            perturbed !== prompt
+              ? `Twin Practice Variant: ${perturbed}`
+              : `Twin Practice Variant (${criterion || subject}): Apply the exact same method in an unfamiliar context — ${prompt}`,
+          question_type: questionType === 'mcq' ? 'short' : questionType,
+          options: [],
+          marks,
+          answer_key: 'Identify the core principle, substitute the updated quantities or context cleanly, justify each step, and verify units.',
+          explanation: 'Practicing an isomorphic twin strengthens transfer without memorizing exact test answers.',
+          criterion_focus: criterion || 'Concept Mastery',
+        },
+      });
+    }
+  });
+
+  /* ---------- 11. Exam Paper Rigor & Timing Rebalancer ---------- */
+  app.post('/api/ai/rebalance-paper', async (req, res) => {
+    const title = String(req.body?.title || 'Assessment').trim();
+    const subject = String(req.body?.subject || 'General').trim();
+    const durationMinutes = Math.max(0, Number(req.body?.duration_minutes ?? 60));
+    const rawQs = Array.isArray(req.body?.questions) ? req.body.questions : [];
+    const gradable = rawQs
+      .map((q: any, idx: number) => ({ idx, q }))
+      .filter(({ q }: { q: any }) => q && !['section', 'content'].includes(String(q.question_type || 'long')));
+
+    if (gradable.length === 0) {
+      res.status(400).json({ error: 'Add at least one question before rebalancing.' });
+      return;
+    }
+
+    try {
+      const gw = await completeJsonWithFallback<any>({
+        task: 'exam_generation',
+        systemPrompt:
+          'You are an experienced Examination Chair auditing paper balance, pacing, and Bloom cognitive spread. ' +
+          'Given the current questions and target exam duration, suggest crisp mark/Bloom adjustments so the paper flows smoothly from foundational recall to higher-order evaluation within the allotted minutes.',
+        prompt:
+          `Paper: ${title} (${subject}) | Target Duration: ${durationMinutes === 0 ? 'Untimed' : `${durationMinutes} mins`}\n` +
+          `Questions:\n${gradable
+            .slice(0, 30)
+            .map(({ idx, q }: { idx: number; q: any }) => `[idx:${idx}] (${q.question_type}, ${q.marks}m, Bloom:${q.bloom_level || 'Unset'}) ${String(q.prompt || '').slice(0, 220)}`)
+            .join('\n')}`,
+        maxTokens: 1200,
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            estimatedMinutes: { type: Type.NUMBER },
+            bloomBalance: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            adjustments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  questionIndex: { type: Type.INTEGER },
+                  recommendedMarks: { type: Type.NUMBER },
+                  recommendedBloom: { type: Type.STRING },
+                  suggestion: { type: Type.STRING },
+                },
+                required: ['questionIndex', 'recommendedMarks', 'recommendedBloom', 'suggestion'],
+              },
+            },
+          },
+          required: ['estimatedMinutes', 'bloomBalance', 'summary', 'adjustments'],
+        },
+      });
+      res.json({ ok: true, provider: gw.provider, model: gw.model, ...gw.data });
+    } catch {
+      const est = gradable.reduce((sum: number, { q }: any) => sum + Math.max(2, Math.round(Number(q.marks || 1) * 1.4)), 0);
+      const bloomCycle = ['Understand', 'Apply', 'Analyse', 'Evaluate'];
+      res.json({
+        ok: true,
+        offlineFallback: true,
+        estimatedMinutes: est,
+        bloomBalance: 'Scaffolded progression (Understand → Apply → Analyse → Evaluate)',
+        summary: `Local pacing estimate: ~${est} mins across ${gradable.length} questions. Rebalanced Bloom levels across progression.`,
+        adjustments: gradable.slice(0, 12).map(({ idx, q }: any, pos: number) => ({
+          questionIndex: idx,
+          recommendedMarks: Math.max(1, Number(q.marks || 1)),
+          recommendedBloom: q.bloom_level || bloomCycle[pos % bloomCycle.length],
+          suggestion: 'Aligned cognitive demand along exam progression.',
+        })),
+      });
+    }
+  });
+
+  /* ---------- 12. Source-Grounded Study Guide, Flashcards & Mind Map Synthesizer ---------- */
+  app.post('/api/ai/source-study-kit', async (req, res) => {
+    const notesText = String(req.body?.notesText || req.body?.text || '').trim();
+    const subject = String(req.body?.subject || 'Study Notes').trim();
+    if (notesText.length < 40) {
+      res.status(400).json({ error: 'Paste or upload at least a short paragraph of notes first.' });
+      return;
+    }
+
+    try {
+      const gw = await completeJsonWithFallback<any>({
+        task: 'general_reasoning',
+        systemPrompt:
+          'Synthesize a crisp, high-retention study kit strictly grounded in the provided notes (never invent external ungrounded facts). ' +
+          'Return: 1) `studyGuide` (structured markdown summary with key takeaways & exam traps), ' +
+          '2) `flashcards` (4-6 crisp front/back pairs), ' +
+          '3) `miniQuiz` (3 quick conceptual self-check questions with concise answers), ' +
+          '4) `mindMapNodes` (root label + 4-6 child branches with sub-points for SVG mind map rendering).',
+        prompt: `Subject: ${subject}\n\nSource Material:\n${notesText.slice(0, 14000)}`,
+        maxTokens: 2000,
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            studyGuide: { type: Type.STRING },
+            flashcards: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  front: { type: Type.STRING },
+                  back: { type: Type.STRING },
+                },
+                required: ['front', 'back'],
+              },
+            },
+            miniQuiz: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  answer: { type: Type.STRING },
+                },
+                required: ['question', 'answer'],
+              },
+            },
+            mindMap: {
+              type: Type.OBJECT,
+              properties: {
+                root: { type: Type.STRING },
+                branches: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      subpoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    },
+                    required: ['label', 'subpoints'],
+                  },
+                },
+              },
+              required: ['root', 'branches'],
+            },
+          },
+          required: ['title', 'studyGuide', 'flashcards', 'miniQuiz', 'mindMap'],
+        },
+      });
+      res.json({ ok: true, provider: gw.provider, model: gw.model, kit: gw.data });
+    } catch {
+      const sentences = notesText.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 20).slice(0, 6);
+      res.json({
+        ok: true,
+        offlineFallback: true,
+        kit: {
+          title: `${subject} · Grounded Study Kit`,
+          studyGuide: sentences.map((s, i) => `${i + 1}. ${s}`).join('\n\n'),
+          flashcards: sentences.slice(0, 4).map((s, i) => ({
+            front: `Key Concept ${i + 1} (${subject})`,
+            back: s,
+          })),
+          miniQuiz: sentences.slice(0, 3).map((s) => ({
+            question: `Explain the significance of: "${s.slice(0, 90)}..."`,
+            answer: s,
+          })),
+          mindMap: {
+            root: subject,
+            branches: sentences.slice(0, 4).map((s, i) => ({
+              label: `Concept ${i + 1}`,
+              subpoints: [s.slice(0, 68)],
+            })),
+          },
+        },
+      });
     }
   });
 }

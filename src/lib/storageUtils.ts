@@ -86,6 +86,8 @@ export interface DisplayPrefs {
   customPaletteId?: string | null;
   readingRuler?: boolean;
   ttsRate?: number;
+  calmTimer?: boolean;
+  paceHint?: boolean;
 }
 
 export const DISPLAY_DEFAULTS: DisplayPrefs = {
@@ -97,21 +99,16 @@ export const DISPLAY_DEFAULTS: DisplayPrefs = {
   customPaletteId: null,
   readingRuler: false,
   ttsRate: 0.95,
+  calmTimer: false,
+  paceHint: false,
 };
 
 const LEGACY_PALETTE_MAP: Record<string, string> = {
   'roseberry-mint': 'espresso-gold',
   'sea-glass': 'coastal-copper-mix',
   'citron-mint': 'verdant-mulberry-mix',
-  'linen-navy': 'nordic-sage-mix',
-  'slate-amber': 'terracotta-harbor-light',
   'terracotta-sage': 'terracotta-harbor-light',
-  'cobalt-chalk': 'nordic-sage-mix',
-  'oxford-ink': 'atelier-slate-mix',
-  'botanical-archive': 'verdant-mulberry-mix',
-  'burgundy-library': 'atelier-slate-mix',
   'iris-obsidian': 'prussian-jade-dark',
-  'nordic-midnight': 'prussian-jade-dark',
   sunrise: 'terracotta-harbor-light',
   lilac: 'velvet-moss-dark',
   night: 'espresso-gold',
@@ -119,6 +116,16 @@ const LEGACY_PALETTE_MAP: Record<string, string> = {
 
 const VALID_PALETTES = new Set([
   'espresso-gold',
+  'oxford-ink',
+  'botanical-archive',
+  'burgundy-library',
+  'nordic-midnight',
+  'graphite-studio',
+  'emerald-charcoal',
+  'linen-navy',
+  'terracotta-harbor-light',
+  'slate-amber',
+  'cobalt-chalk',
   'velvet-moss-dark',
   'petrol-copper-dark',
   'prussian-jade-dark',
@@ -127,9 +134,6 @@ const VALID_PALETTES = new Set([
   'coastal-copper-mix',
   'nordic-sage-mix',
   'verdant-mulberry-mix',
-  'terracotta-harbor-light',
-  'graphite-studio',
-  'emerald-charcoal',
 ]);
 
 export function normalizePalette(value?: string): string {
@@ -142,6 +146,9 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
   const normalizedPalette = normalizePalette(preferences.palette);
   const cleanPrefs = { ...preferences, palette: normalizedPalette };
   writeLocalJson(displayPreferencesKey(userId), cleanPrefs);
+  try {
+    window.localStorage.setItem('papertrail:last-palette', normalizedPalette);
+  } catch {}
   const root = document.documentElement;
   root.dataset.appTextSize = cleanPrefs.textSize || 'regular';
   root.dataset.appSpacing = cleanPrefs.lineSpacing || 'comfortable';
@@ -151,17 +158,33 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
   root.dataset.appPalette = normalizedPalette;
   if (typeof window !== 'undefined') {
     if (cleanPrefs.customPaletteId) {
-      const saved = readLocalJson<any[]>(`papertrail:custom-palettes:${userId}`) || [];
-      const found = saved.find((p) => p?.id === cleanPrefs.customPaletteId);
+      const saved = [
+        ...(readLocalJson<any[]>(`papertrail:custom-palettes:${userId}`) || []),
+        ...(readLocalJson<any[]>('papertrail_saved_palettes') || []),
+      ];
+      const activeDirect =
+        readLocalJson<any>('app_custom_theme_v1') ||
+        readLocalJson<any>('papertrail_active_theme');
+      const found =
+        (activeDirect?.id === cleanPrefs.customPaletteId ? activeDirect : null) ||
+        saved.find((p) => p?.id === cleanPrefs.customPaletteId);
       if (found) {
         import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
           applyCustomPaletteToDom(found);
         }).catch(() => {});
       }
-    } else if (root.dataset.appCustomPalette) {
-      import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
-        applyCustomPaletteToDom(null);
-      }).catch(() => {});
+    } else if (root.dataset.appCustomPalette || root.dataset.customPalette) {
+      const stillActive =
+        readLocalJson<any>('app_custom_theme_v1') ||
+        readLocalJson<any>('papertrail_active_theme');
+      if (!stillActive) {
+        import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
+          applyCustomPaletteToDom(null);
+        }).catch(() => {});
+        import('./hybridPaletteEngine').then(({ applySemanticPaletteToDom }) => {
+          applySemanticPaletteToDom(null);
+        }).catch(() => {});
+      }
     }
     window.dispatchEvent(new CustomEvent('papertrail:display-prefs', { detail: cleanPrefs }));
   }

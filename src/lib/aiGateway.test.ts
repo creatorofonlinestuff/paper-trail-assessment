@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ThinkingLevel } from '@google/genai';
 import {
+  buildGeminiCallConfig,
   computeProviderHealthScore,
   extractJsonFromText,
   formatFriendlyProviderError,
   getModelRegistry,
-} from '../server/aiGateway';
+  isGemini4Model,
+} from '../server/aiGateway.ts';
 
 test('model registry contains zero retired gemini-2.5-flash identifiers', () => {
   const reg = getModelRegistry();
@@ -18,6 +21,8 @@ test('model registry contains zero retired gemini-2.5-flash identifiers', () => 
       );
     }
   }
+  assert.equal(reg.gemini.models[0], 'gemini-3.5-flash-lite');
+  assert.ok(reg.gemini.models.includes('gemini-4-hydrogen'));
 });
 
 test('formatFriendlyProviderError maps raw OpenRouter 404 JSON into calm actionable text', () => {
@@ -64,4 +69,30 @@ test('computeProviderHealthScore penalizes failures & cooldowns and rewards fast
 test('extractJsonFromText parses raw JSON and markdown-fenced JSON cleanly', () => {
   assert.deepEqual(extractJsonFromText('{"marks":72}'), { marks: 72 });
   assert.deepEqual(extractJsonFromText('```json\n{"marks":72}\n```'), { marks: 72 });
+});
+
+test('buildGeminiCallConfig sets LOW/MEDIUM thinkingLevel on Gemini 4 and omits temperature', () => {
+  assert.equal(isGemini4Model('gemini-4-hydrogen'), true);
+  assert.equal(isGemini4Model('gemini-3.5-flash-lite'), false);
+
+  const fastCfg = buildGeminiCallConfig('gemini-4-hydrogen', {
+    task: 'palette_refinement',
+    temperature: 0.55,
+  });
+  assert.equal(fastCfg.temperature, undefined);
+  assert.equal(fastCfg.thinkingConfig?.thinkingLevel, ThinkingLevel.LOW);
+
+  const paperCfg = buildGeminiCallConfig('gemini-4-hydrogen', {
+    task: 'exam_generation',
+    temperature: 0.4,
+  });
+  assert.equal(paperCfg.temperature, undefined);
+  assert.equal(paperCfg.thinkingConfig?.thinkingLevel, ThinkingLevel.MEDIUM);
+
+  const liteCfg = buildGeminiCallConfig('gemini-3.5-flash-lite', {
+    task: 'general_reasoning',
+    temperature: 0.2,
+  });
+  assert.equal(liteCfg.thinkingConfig, undefined);
+  assert.equal(liteCfg.temperature, 0.2);
 });

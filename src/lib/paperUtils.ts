@@ -70,6 +70,15 @@ export function isGradableQuestion(
 
 export type PaletteId =
   | 'espresso-gold'
+  | 'nordic-midnight'
+  | 'oxford-ink'
+  | 'botanical-archive'
+  | 'burgundy-library'
+  | 'graphite-studio'
+  | 'emerald-charcoal'
+  | 'linen-navy'
+  | 'slate-amber'
+  | 'cobalt-chalk'
   | 'velvet-moss-dark'
   | 'petrol-copper-dark'
   | 'prussian-jade-dark'
@@ -78,9 +87,7 @@ export type PaletteId =
   | 'coastal-copper-mix'
   | 'nordic-sage-mix'
   | 'verdant-mulberry-mix'
-  | 'terracotta-harbor-light'
-  | 'graphite-studio'
-  | 'emerald-charcoal';
+  | 'terracotta-harbor-light';
 
 export interface PaletteOption {
   id: PaletteId;
@@ -93,74 +100,110 @@ export const USER_PALETTES: PaletteOption[] = [
   {
     id: 'espresso-gold',
     name: 'Espresso & Gold (Dark)',
-    subtitle: 'Roasted Espresso · Cocoa · Warm Gold · Parchment',
-    swatches: ['#14100E', '#261D19', '#E5A93C', '#FAF3E8'],
+    subtitle: 'Roasted Espresso · Walnut · Burnished Gold · Parchment',
+    swatches: ['#14100E', '#1F1815', '#E5A93C', '#FAF3E8'],
   },
   {
-    id: 'velvet-moss-dark',
-    name: 'Velvet Moss & Citron (Dark)',
-    subtitle: 'Pine Slate · Deep Plum · Citron Silk',
-    swatches: ['#313E28', '#3D4051', '#81229B', '#DEE87D'],
+    id: 'oxford-ink',
+    name: 'Oxford Ink & Ivory (Light)',
+    subtitle: 'Archival Cotton · Deep Navy · Warm Brass',
+    swatches: ['#F9F8F4', '#FFFFFF', '#162447', '#9A6B26'],
   },
   {
-    id: 'petrol-copper-dark',
-    name: 'Petrol & Copper (Dark)',
-    subtitle: 'Deep Petrol · Burnished Copper · Harbor · Coral',
-    swatches: ['#0C767D', '#BB7135', '#68A3C0', '#EC9393'],
+    id: 'botanical-archive',
+    name: 'Botanical Archive (Light)',
+    subtitle: 'Mineral Sage Paper · Deep Pine · Cedar',
+    swatches: ['#F6F8F5', '#FFFFFF', '#2D6A4F', '#8B5E34'],
   },
   {
-    id: 'prussian-jade-dark',
-    name: 'Prussian & Jade (Dark)',
-    subtitle: 'Prussian Slate · Seafoam Jade · Sage · Orchid',
-    swatches: ['#2F4565', '#A8EBD7', '#78A183', '#C464C2'],
+    id: 'burgundy-library',
+    name: 'Burgundy Library (Light)',
+    subtitle: 'Warm Folio · Wine Burgundy · Forest',
+    swatches: ['#FBF7F5', '#FFFFFF', '#7C1D35', '#2F6F57'],
   },
   {
-    id: 'botanical-plum-dark',
-    name: 'Botanical & Mulberry (Dark)',
-    subtitle: 'Smoked Pine · Seafoam · Mulberry · Chartreuse',
-    swatches: ['#419433', '#60C3B4', '#AD5C91', '#C2FD55'],
-  },
-  {
-    id: 'atelier-slate-mix',
-    name: 'Atelier Slate & Plum (Mixed)',
-    subtitle: 'Charcoal Sidebar · Alabaster Canvas · Royal Plum',
-    swatches: ['#3D4051', '#313E28', '#81229B', '#DEE87D'],
-  },
-  {
-    id: 'coastal-copper-mix',
-    name: 'Coastal Copper & Teal (Mixed)',
-    subtitle: 'Petrol Sidebar · Warm Sandstone · Copper Accent',
-    swatches: ['#0C767D', '#68A3C0', '#BB7135', '#EC9393'],
-  },
-  {
-    id: 'nordic-sage-mix',
-    name: 'Nordic Sage & Orchid (Mixed)',
-    subtitle: 'Prussian Sidebar · Mist Parchment · Sage',
-    swatches: ['#2F4565', '#78A183', '#A8EBD7', '#C464C2'],
-  },
-  {
-    id: 'verdant-mulberry-mix',
-    name: 'Verdant & Mulberry (Mixed)',
-    subtitle: 'Forest Sidebar · Gallery Stone · Mulberry',
-    swatches: ['#419433', '#AD5C91', '#60C3B4', '#C2FD55'],
-  },
-  {
-    id: 'terracotta-harbor-light',
-    name: 'Travertine & Copper (Bright)',
-    subtitle: 'Warm Travertine · Burnished Copper · Harbor Blue',
-    swatches: ['#FAF6F0', '#BB7135', '#68A3C0', '#0C767D'],
+    id: 'nordic-midnight',
+    name: 'Nordic Midnight (Dark)',
+    subtitle: 'Deep Marine Slate · Harbor Sky · Frost',
+    swatches: ['#0D131F', '#141D2E', '#5EB4E6', '#F0F6FC'],
   },
   {
     id: 'graphite-studio',
     name: 'Graphite & Champagne (Dark)',
     subtitle: 'Matte Graphite · Ash · Champagne Sand',
-    swatches: ['#121316', '#1C1E24', '#D6B272', '#ECE9E2'],
+    swatches: ['#121316', '#1A1C21', '#D6B272', '#ECE9E2'],
   },
   {
     id: 'emerald-charcoal',
     name: 'Emerald Charcoal (Dark)',
-    subtitle: 'Charcoal Moss · Pine · Mint Emerald',
-    swatches: ['#0B1311', '#111D1A', '#22C58B', '#D1FAE5'],
+    subtitle: 'Charcoal Moss · Pine · Celadon Mint',
+    swatches: ['#0B1311', '#111D1A', '#22B582', '#ECFDF5'],
+  },
+  {
+    id: 'linen-navy',
+    name: 'Linen & Navy (Light)',
+    subtitle: 'Warm Linen · Prussian Navy · Olive Brass',
+    swatches: ['#FAF7F2', '#FFFFFF', '#101A47', '#9A8C4E'],
+  },
+  {
+    id: 'terracotta-harbor-light',
+    name: 'Travertine & Copper (Light)',
+    subtitle: 'Warm Travertine · Burnished Copper · Harbor Teal',
+    swatches: ['#FAF6F0', '#FFFFFF', '#9B5723', '#0C767D'],
+  },
+  {
+    id: 'slate-amber',
+    name: 'Slate & Amber (Light)',
+    subtitle: 'Crisp Chalk · Deep Slate · Ochre Amber',
+    swatches: ['#F8FAFC', '#FFFFFF', '#B45309', '#0F172A'],
+  },
+  {
+    id: 'velvet-moss-dark',
+    name: 'Velvet Moss & Sage (Dark)',
+    subtitle: 'Pine Slate · Warm Sage · Muted Orchid',
+    swatches: ['#121611', '#1B2118', '#B8C97E', '#F3F5EC'],
+  },
+  {
+    id: 'petrol-copper-dark',
+    name: 'Petrol & Copper (Dark)',
+    subtitle: 'Deep Petrol · Burnished Copper · Harbor Blue',
+    swatches: ['#091618', '#102326', '#D98C4E', '#68A3C0'],
+  },
+  {
+    id: 'prussian-jade-dark',
+    name: 'Prussian & Seafoam (Dark)',
+    subtitle: 'Prussian Slate · Seafoam Jade · Soft Sage',
+    swatches: ['#0F1723', '#182334', '#8FD9C2', '#F0F5F4'],
+  },
+  {
+    id: 'botanical-plum-dark',
+    name: 'Smoked Pine & Seafoam (Dark)',
+    subtitle: 'Forest Darkroom · Seafoam · Muted Mulberry',
+    swatches: ['#0E1410', '#161F19', '#60C3B4', '#C481AD'],
+  },
+  {
+    id: 'atelier-slate-mix',
+    name: 'Atelier Slate & Plum (Mixed)',
+    subtitle: 'Charcoal Sidebar · Alabaster Canvas · Archival Plum',
+    swatches: ['#262835', '#F4F2EC', '#712B85', '#1F222C'],
+  },
+  {
+    id: 'coastal-copper-mix',
+    name: 'Coastal Copper & Teal (Mixed)',
+    subtitle: 'Petrol Sidebar · Warm Sandstone · Copper Accent',
+    swatches: ['#0A2A2E', '#F6F2EC', '#0C6B72', '#BB7135'],
+  },
+  {
+    id: 'nordic-sage-mix',
+    name: 'Nordic Sage (Mixed)',
+    subtitle: 'Prussian Sidebar · Mist Parchment · Pine',
+    swatches: ['#1E2E45', '#F2F5F3', '#2F4565', '#3D6B4B'],
+  },
+  {
+    id: 'verdant-mulberry-mix',
+    name: 'Verdant & Mulberry (Mixed)',
+    subtitle: 'Forest Sidebar · Gallery Stone · Mulberry',
+    swatches: ['#16221A', '#F4F5F0', '#2D6E23', '#8E4474'],
   },
 ];
 
@@ -686,7 +729,11 @@ export function buildAssessmentSavePayload(params: {
     topic: String(form.topic || ''),
     grade: String(form.grade || ''),
     instructions: String(form.instructions || ''),
-    duration_minutes: Number(form.duration_minutes || 60),
+    duration_minutes: (() => {
+      if (form.is_untimed) return 0;
+      const n = Number(form.duration_minutes);
+      return Number.isFinite(n) && n >= 0 ? Math.min(600, Math.round(n)) : 60;
+    })(),
     status: String(form.status || 'draft'),
     practice_only: practiceOnly,
     multiple_attempts: multipleAttempts,
@@ -706,6 +753,9 @@ export function buildAssessmentSavePayload(params: {
     seb_config_key_hash: practiceOnly ? '' : String(form.seb_config_key_hash || '').trim(),
     seb_require_hash: practiceOnly ? false : Boolean(form.seb_require_hash),
     seb_quit_password: practiceOnly ? '' : String(form.seb_quit_password || ''),
+    seb_allow_browser: practiceOnly
+      ? false
+      : Boolean(form.seb_allow_browser ?? form.seb_allow_standard_browser),
     exam_stakes: String(form.exam_stakes || 'FA'),
     weight_percent: Math.max(0, Math.min(100, Number(form.weight_percent ?? 100))),
     scheduled_start_at: form.scheduled_start_at ? String(form.scheduled_start_at) : null,

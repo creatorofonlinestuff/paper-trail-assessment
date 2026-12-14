@@ -25,7 +25,8 @@ test('MODEL_CATALOG exposes modern Gemini, Anthropic, OpenAI, Mistral & OpenRout
     );
   }
   assert.equal(findCatalogModel('google/gemini-2.5-flash'), undefined);
-  assert.equal(findCatalogModel('gemini-3.5-flash-lite'), undefined);
+  assert.equal(findCatalogModel('gemini-1.5-pro'), undefined);
+  assert.equal(findCatalogModel('gemini-3.5-flash-lite')?.id, 'gemini-3.5-flash-lite');
 });
 
 test('resolveModelForTask respects separate teacher policies for grading vs paper creation', () => {

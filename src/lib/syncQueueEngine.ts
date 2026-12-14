@@ -19,6 +19,7 @@ export type SyncStateKind =
   | 'degraded'
   | 'provider_error'
   | 'queued'
+  | 'ready_to_apply'
   | 'retrying'
   | 'sync_failed'
   | 'storage_low'
@@ -39,7 +40,7 @@ export type QueuedTaskType =
   | 'assessment_save'
   | 'generic_ai';
 
-export type QueuedTaskStatus = 'queued' | 'retrying' | 'succeeded' | 'failed';
+export type QueuedTaskStatus = 'queued' | 'retrying' | 'ready_to_apply' | 'succeeded' | 'failed';
 
 export interface QueuedSyncTask {
   task_id: string;
@@ -61,6 +62,7 @@ export interface QueuedSyncTask {
     provider?: string;
     message: string;
   };
+  staged_result?: any;
   result_summary?: string;
 }
 
@@ -135,13 +137,16 @@ export function resolveSyncState(signals: {
   shortLabel: string;
   headline: string;
   tone: 'ok' | 'info' | 'warn' | 'err';
+  diagnosticCode?: number | null;
 } {
   const activeQueued = signals.queuedTasks.filter((t) => t.status === 'queued');
   const retrying = signals.queuedTasks.filter((t) => t.status === 'retrying');
+  const readyToApply = signals.queuedTasks.filter((t) => t.status === 'ready_to_apply');
   const failed = signals.queuedTasks.filter((t) => t.status === 'failed');
-  const has503 =
+  const transientBusy =
     signals.lastProviderErrorCode === 503 ||
-    activeQueued.some((t) => t.error?.code === 503);
+    signals.lastProviderErrorCode === 429 ||
+    activeQueued.some((t) => t.error?.code === 503 || t.error?.code === 429);
 
   if (signals.storageLow) {
     return {
@@ -154,8 +159,8 @@ export function resolveSyncState(signals: {
   if (retrying.length > 0) {
     return {
       state: 'retrying',
-      shortLabel: `Retrying (${retrying.length})…`,
-      headline: `Retrying ${retrying.length} queued background task${retrying.length === 1 ? '' : 's'}…`,
+      shortLabel: `Checking (${retrying.length})…`,
+      headline: `Checking ${retrying.length} waiting improvement${retrying.length === 1 ? '' : 's'} in the background…`,
       tone: 'info',
     };
   }
@@ -167,38 +172,44 @@ export function resolveSyncState(signals: {
       tone: 'info',
     };
   }
+  if (readyToApply.length > 0) {
+    return {
+      state: 'ready_to_apply',
+      shortLabel: `${readyToApply.length} improvement${readyToApply.length === 1 ? '' : 's'} ready`,
+      headline: `${readyToApply.length} improved version${readyToApply.length === 1 ? '' : 's'} ready to review. Your current edits stay safe until you click Apply.`,
+      tone: 'info',
+    };
+  }
   if (!signals.online) {
     const qCount = activeQueued.length + signals.pendingUploads;
     return {
       state: 'offline',
-      shortLabel: qCount > 0 ? `Offline · ${qCount} queued` : signals.canOperateLocalFirst ? 'Ready offline' : 'Offline',
+      shortLabel:
+        qCount > 0
+          ? `${qCount} waiting offline`
+          : signals.canOperateLocalFirst
+            ? 'Ready offline'
+            : 'Offline',
       headline: signals.canOperateLocalFirst
         ? 'Offline — local-first mode active. Work is saved on this device.'
         : 'Offline — local browser storage is restricted.',
       tone: 'warn',
     };
   }
-  if (has503 && activeQueued.length > 0) {
-    return {
-      state: 'provider_error',
-      shortLabel: `503 · ${activeQueued.length} queued`,
-      headline: `Cloud AI busy (503) — ${activeQueued.length} task${activeQueued.length === 1 ? '' : 's'} queued for automatic retry. Local tools ready.`,
-      tone: 'warn',
-    };
-  }
   if (activeQueued.length > 0) {
     return {
-      state: 'queued',
-      shortLabel: `${activeQueued.length} queued`,
-      headline: `${activeQueued.length} background task${activeQueued.length === 1 ? '' : 's'} waiting to retry automatically.`,
+      state: transientBusy ? 'provider_error' : 'queued',
+      shortLabel: `${activeQueued.length} improvement${activeQueued.length === 1 ? '' : 's'} waiting`,
+      headline: `Smart help is busy right now — ${activeQueued.length} background improvement${activeQueued.length === 1 ? '' : 's'} waiting. Your local work is ready.`,
       tone: 'warn',
+      diagnosticCode: signals.lastProviderErrorCode ?? activeQueued[0]?.error?.code ?? null,
     };
   }
   if (failed.length > 0) {
     return {
       state: 'sync_failed',
-      shortLabel: `Sync issue (${failed.length})`,
-      headline: 'Some background tasks hit retry limits — your local work is safe.',
+      shortLabel: `Needs check (${failed.length})`,
+      headline: 'Some background improvements could not finish automatically — your local work is safe.',
       tone: 'err',
     };
   }
@@ -206,30 +217,31 @@ export function resolveSyncState(signals: {
     return {
       state: 'pending',
       shortLabel: `${signals.pendingUploads} pending`,
-      headline: `${signals.pendingUploads} local change${signals.pendingUploads === 1 ? '' : 's'} waiting to sync.`,
+      headline: `${signals.pendingUploads} local change${signals.pendingUploads === 1 ? '' : 's'} waiting to save.`,
       tone: 'warn',
     };
   }
-  if (signals.lastProviderErrorCode === 503) {
+  if (signals.lastProviderErrorCode === 503 || signals.lastProviderErrorCode === 429) {
     return {
       state: 'degraded',
-      shortLabel: 'Local AI active',
-      headline: 'Cloud AI temporarily busy (503) — using local-first engine.',
+      shortLabel: 'Local mode ready',
+      headline: 'Smart help is busy right now — using your built-in local workspace tools.',
       tone: 'info',
+      diagnosticCode: signals.lastProviderErrorCode,
     };
   }
   if (signals.demoMode) {
     return {
       state: 'local_ready',
-      shortLabel: signals.canOperateLocalFirst ? 'Ready locally' : 'Demo mode',
-      headline: 'Local-first demo active — edits, palettes, and basic grading work offline.',
+      shortLabel: signals.canOperateLocalFirst ? 'Ready locally' : 'Local preview',
+      headline: 'Local-first mode active — edits, palettes, and study tools work anytime.',
       tone: 'ok',
     };
   }
   return {
     state: 'synced',
     shortLabel: 'All saved',
-    headline: 'All changes saved locally and synced to cloud.',
+    headline: 'All changes saved locally and backed up.',
     tone: 'ok',
   };
 }
@@ -429,8 +441,35 @@ export function cancelQueuedSyncTask(taskId: string): void {
 }
 
 export function clearFinishedSyncTasks(): void {
-  const next = readSyncQueue().filter((t) => t.status === 'queued' || t.status === 'retrying');
+  const next = readSyncQueue().filter(
+    (t) => t.status === 'queued' || t.status === 'retrying' || t.status === 'ready_to_apply',
+  );
   writeSyncQueue(next);
+}
+
+/**
+ * Marks a completed background improvement as applied and broadcasts its staged payload
+ * ONLY when the user explicitly clicks "Apply improved version" (never auto-overwrites edits).
+ */
+export function applyQueuedImprovement(taskId: string): QueuedSyncTask | null {
+  const queue = readSyncQueue();
+  const target = queue.find((t) => t.task_id === taskId);
+  if (!target) return null;
+  const next = queue.map((t) =>
+    t.task_id === taskId
+      ? {
+          ...t,
+          status: 'succeeded' as const,
+          updated_at: new Date().toISOString(),
+          result_summary: 'Applied improved version.',
+        }
+      : t,
+  );
+  writeSyncQueue(next);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('papertrail:apply-sync-improvement', { detail: { task: target } }));
+  }
+  return target;
 }
 
 /**
@@ -478,7 +517,7 @@ export async function processSyncQueue(options?: {
       });
       const data = await resp.json().catch(() => ({}));
 
-      // If endpoint returned 503/429 or still fell back offline because cloud is still down
+      // If endpoint returned transient busy status or fell back to local-only, keep queued for auto-retry
       if (isRetryableHttpStatus(resp.status) || data?.offlineFallback === true) {
         const nextAttempts = target.attempts + 1;
         const exhausted = nextAttempts >= target.max_attempts;
@@ -495,8 +534,8 @@ export async function processSyncQueue(options?: {
                 error: {
                   code: isRetryableHttpStatus(resp.status) ? resp.status : 503,
                   message: exhausted
-                    ? 'Cloud AI remained busy after max retries. Local draft stays available.'
-                    : 'Cloud AI still busy — will retry automatically with backoff.',
+                    ? 'Smart help stayed busy — your current local version remains ready.'
+                    : 'Smart help is still busy — retrying automatically in the background.',
                 },
               }
             : t,
@@ -514,7 +553,7 @@ export async function processSyncQueue(options?: {
                 attempts: target.attempts + 1,
                 status: 'failed' as const,
                 updated_at: new Date().toISOString(),
-                error: { code: resp.status, message: String(data?.error || `HTTP ${resp.status}`) },
+                error: { code: resp.status, message: 'Could not complete automatically — try again manually.' },
               }
             : t,
         );
@@ -522,15 +561,26 @@ export async function processSyncQueue(options?: {
         continue;
       }
 
+      // Hold interactive refinement outputs as 'ready_to_apply' so we NEVER overwrite user's edits silently!
+      const isInteractiveRefinement =
+        target.type === 'palette_refine' ||
+        target.type === 'autonomous_paper' ||
+        target.type === 'ai_grading' ||
+        target.type === 'ai_chat' ||
+        target.type === 'generic_ai';
+
       succeeded += 1;
       queue = readSyncQueue().map((t) =>
         t.task_id === target.task_id
           ? {
               ...t,
               attempts: target.attempts + 1,
-              status: 'succeeded' as const,
+              status: isInteractiveRefinement ? ('ready_to_apply' as const) : ('succeeded' as const),
               updated_at: new Date().toISOString(),
-              result_summary: `Synced with ${data?.provider || 'cloud'} at ${new Date().toLocaleTimeString()}`,
+              staged_result: isInteractiveRefinement ? data : undefined,
+              result_summary: isInteractiveRefinement
+                ? 'Improved version ready — click Apply to review without losing current edits.'
+                : `Saved at ${new Date().toLocaleTimeString()}`,
               error: undefined,
             }
           : t,
@@ -551,7 +601,7 @@ export async function processSyncQueue(options?: {
               updated_at: new Date().toISOString(),
               error: {
                 code: 503,
-                message: String(err?.message || 'Network unavailable — retrying when online.'),
+                message: 'Connection interrupted — retrying automatically when online.',
               },
             }
           : t,

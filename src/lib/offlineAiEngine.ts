@@ -3,11 +3,15 @@
  *
  * Guarantees that Papertrail ALWAYS produces structured, exact-mark papers,
  * helpful chat guidance, answer keys, and draft grading feedback — even when
- * all cloud AI providers are offline, rate-limited, or unconfigured.
+ * all AI providers are offline, rate-limited, or unconfigured.
  *
  * Pure TypeScript (zero Node-only imports) so it runs identically on the
  * Express backend AND directly inside the browser when offline.
  */
+import {
+  buildStudentGuidanceScaffold,
+  type StudentGuidanceOutput,
+} from './vaguePromptEngine.ts';
 
 export interface OfflineQuestion {
   id: string;
@@ -50,7 +54,7 @@ export interface OfflinePaperResult {
 }
 
 const DEFAULT_FALLBACK_NOTICE =
-  'Cloud AI providers are currently unavailable or offline — generated using Papertrail Offline Engine so you can keep working without interruption.';
+  'Smart help is busy right now — using the built-in local workspace tools so you can keep working without interruption.';
 
 function extractKeywordsFromBrief(brief: string, resourceTexts: string[]): string[] {
   const combined = `${brief} ${resourceTexts.slice(0, 4).join(' ').slice(0, 1800)}`;
@@ -283,7 +287,7 @@ export function buildOfflineAutonomousPaper(params: {
       `Built ${questions.length} structured questions across ${layoutSummary.length} section(s) summing to exact ${exactTotal} marks.`,
       resTitles.length > 0
         ? `Linked ${resTitles.length} uploaded subject resource(s).`
-        : 'Ready to refine with your own uploaded texts or cloud AI when online.',
+        : 'Ready to refine with your own uploaded texts or smart help when connected.',
     ],
     autoRepairedDelta: 0,
     questions,
@@ -304,6 +308,7 @@ export function buildOfflineChatReply(params: {
   mode?: string;
   role?: 'teacher' | 'student';
   reasonNotice?: string;
+  studentContext?: Record<string, unknown>;
 }): {
   reply: string;
   provider: 'local';
@@ -314,13 +319,15 @@ export function buildOfflineChatReply(params: {
   fallbackNotice: string;
   draftedQuestions: OfflineQuestion[] | null;
   sources: Array<{ title: string; uri: string }>;
+  vaguePromptMeta?: Omit<StudentGuidanceOutput, 'reply' | 'leakedFinalAnswer'>;
 } {
   const msg = String(params.message || '').trim();
   const mode = String(params.mode || 'general');
   const wantsPaper =
-    mode === 'paper_maker' ||
-    mode === 'toughest_paper_author' ||
-    /\b(draft|create|generate|make|build|write)\b.*\b(question|questions|quiz|exam|paper|test)\b/i.test(msg);
+    params.role !== 'student' &&
+    (mode === 'paper_maker' ||
+      mode === 'toughest_paper_author' ||
+      /\b(draft|create|generate|make|build|write)\b.*\b(question|questions|quiz|exam|paper|test)\b/i.test(msg));
 
   if (wantsPaper) {
     const marks = parseTargetMarksFromBrief(msg, 12);
@@ -335,7 +342,7 @@ export function buildOfflineChatReply(params: {
     const jsonBlock = JSON.stringify({ questions: paper.questions }, null, 2);
     return {
       reply:
-        `Here is a structured **${paper.exactTotalMarks}-mark draft** built offline with exact mark validation:\n\n` +
+        `Here is a structured **${paper.exactTotalMarks}-mark draft** built locally with exact mark validation:\n\n` +
         `${listText}\n\n` +
         `Click **Insert drafted questions into Builder** below to edit, customize stimuli, or export as JSON/PDF.\n\n` +
         `\`\`\`json\n${jsonBlock}\n\`\`\``,
@@ -347,6 +354,26 @@ export function buildOfflineChatReply(params: {
       fallbackNotice: params.reasonNotice || DEFAULT_FALLBACK_NOTICE,
       draftedQuestions: paper.questions,
       sources: [],
+    };
+  }
+
+  if (params.role === 'student') {
+    const scaffold = buildStudentGuidanceScaffold({
+      prompt: msg,
+      context: params.studentContext,
+    });
+    const { reply, leakedFinalAnswer: _omit, ...meta } = scaffold;
+    return {
+      reply,
+      provider: 'local',
+      model: 'papertrail-offline-v1',
+      displayName: 'Papertrail Offline Engine',
+      offlineFallback: true,
+      fallbackTriggered: true,
+      fallbackNotice: params.reasonNotice || DEFAULT_FALLBACK_NOTICE,
+      draftedQuestions: null,
+      sources: [],
+      vaguePromptMeta: meta,
     };
   }
 
@@ -373,20 +400,20 @@ export function buildOfflineChatReply(params: {
   const isSimple = /simply|simple|example|step/i.test(msg);
   return {
     reply: isSimple
-      ? `**Step-by-Step Breakdown (Offline Mode)**\n\n` +
+      ? `**Step-by-Step Breakdown (Local Mode)**\n\n` +
         `Topic: *"${msg.slice(0, 140)}"*\n\n` +
         `1. **Core idea:** State the main rule or definition in one short sentence.\n` +
         `2. **Why it happens:** Connect the cause to the effect using *because* or *therefore*.\n` +
         `3. **Concrete example:** Anchor your explanation with one named real-world or lab example.\n` +
         `4. **Quick self-check:** Cover your notes and try writing a 2-sentence explanation in your own words.\n\n` +
-        `Tip: Switch to **Paper Maker** mode if you'd like me to generate insertable practice questions offline.`
-      : `**Working in Offline Mode**\n\n` +
+        `Tip: Switch to **Paper Maker** mode if you'd like me to generate insertable practice questions locally.`
+      : `**Working with Local Study Tools**\n\n` +
         `I received: *"${msg.slice(0, 160)}"*\n\n` +
-        `While cloud models are unreachable, I can still help you offline with:\n` +
+        `While live models are busy or disconnected, I can still help you right away with:\n` +
         `- **Exact-mark question drafts** (ask me to *"draft a 12-mark quiz on [topic]"*)\n` +
         `- **Rubric & feedback phrasing** (switch to *Grading Coach*)\n` +
         `- **Command-term pacing**: budget roughly **1.2 minutes per mark** and leave 5 minutes to review extended responses.\n\n` +
-        `Re-send once a cloud provider (Gemini, Claude, or OpenAI) is connected for deep live-web synthesis.`,
+        `Re-send once connected for live-web synthesis.`,
     provider: 'local',
     model: 'papertrail-offline-v1',
     displayName: 'Papertrail Offline Engine',
@@ -403,7 +430,8 @@ export function buildOfflineChatReply(params: {
  * (paper, answer_guides, grading_assist, grade_whole_paper).
  */
 export function buildOfflineLearningTaskResult(body: Record<string, any>, reasonNotice?: string): Record<string, any> {
-  const task = String(body?.task || 'paper');
+  const rawTask = String(body?.task || 'paper');
+  const task = rawTask === 'paper_generate' ? 'paper' : rawTask;
   const notice = reasonNotice || DEFAULT_FALLBACK_NOTICE;
   const meta = {
     provider: 'local',

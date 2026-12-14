@@ -11,6 +11,7 @@
 export type ShortcutActionId =
   | 'open_chatbot'
   | 'switch_view'
+  | 'toggle_sidebar'
   | 'open_shortcuts'
   | 'open_palette'
   | 'export_config'
@@ -54,6 +55,14 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
     description: 'Quickly alternate between authoring and student practice mode.',
     category: 'General',
     defaultBinding: 'Mod+\\',
+    scope: 'global',
+  },
+  {
+    id: 'toggle_sidebar',
+    label: 'Collapse / Expand Sidebar',
+    description: 'Toggle the left navigation sidebar between wide and icon rail.',
+    category: 'General',
+    defaultBinding: '[',
     scope: 'global',
   },
   {

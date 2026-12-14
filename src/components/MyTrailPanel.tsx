@@ -18,6 +18,13 @@ import {
   loadTeacherNoticedNotes,
   savePrivateStudentNotes,
 } from '../lib/growthCompanion';
+import {
+  type MistakeBankEntry,
+  loadMistakeBank,
+  removeMistakeBankEntry,
+  saveMistakeBank,
+  toggleMistakePracticed,
+} from '../lib/learningLoopEngine';
 
 interface MyTrailPanelProps {
   studentId: string;
@@ -51,6 +58,19 @@ export function MyTrailPanel({
   const [stretchOpen, setStretchOpen] = useState(false);
   const [notes, setNotes] = useState<PrivateStudentNote[]>(() => loadPrivateStudentNotes(studentId));
   const [noteInput, setNoteInput] = useState('');
+  const [mistakes, setMistakes] = useState<MistakeBankEntry[]>(() => loadMistakeBank(studentId));
+
+  const toggleMistakeDone = (id: string) => {
+    const next = toggleMistakePracticed(mistakes, id);
+    setMistakes(next);
+    saveMistakeBank(studentId, next);
+  };
+
+  const deleteMistake = (id: string) => {
+    const next = removeMistakeBankEntry(mistakes, id);
+    setMistakes(next);
+    saveMistakeBank(studentId, next);
+  };
 
   const noticedNotes = useMemo(() => loadTeacherNoticedNotes(studentId), [studentId, attempts]);
   const snapshot = useMemo(
@@ -434,6 +454,88 @@ export function MyTrailPanel({
             ) : (
               <p className="muted" style={{ margin: '6px 0 0', fontSize: 12.5 }}>
                 Keep goals academic or non-academic — nothing here feeds any teacher report.
+              </p>
+            )}
+          </div>
+
+          {/* 6. MISTAKE BANK & ERROR REVIEW QUEUE */}
+          <div className="trail-subpanel">
+            <div className="trail-subhead">
+              <strong>Mistake bank &amp; review queue</strong>
+              <span className="muted tabular-nums">
+                {mistakes.filter((m) => !m.practiced).length} active
+              </span>
+            </div>
+            {mistakes.length > 0 ? (
+              <ul className="mistake-bank-list">
+                {mistakes.slice(0, 6).map((item) => (
+                  <li key={item.id} className={item.practiced ? 'is-practiced' : ''}>
+                    <button
+                      type="button"
+                      className={'trail-note-toggle' + (item.practiced ? ' is-checked' : '')}
+                      onClick={() => toggleMistakeDone(item.id)}
+                      aria-label={
+                        item.practiced
+                          ? `Mark "${item.topicOrStandard}" for another review`
+                          : `Mark "${item.topicOrStandard}" mastered`
+                      }
+                    >
+                      <svg
+                        viewBox="0 0 16 16"
+                        width="12"
+                        height="12"
+                        fill="none"
+                        aria-hidden="true"
+                        className="pt-trail-check-svg"
+                      >
+                        <path
+                          className="pt-check-path"
+                          d="M3.5 8.4l3 3 6-6.2"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                    <div className="mistake-bank-copy">
+                      <strong>
+                        {item.subject} · Q{item.label} ({item.lostMarksNote})
+                      </strong>
+                      <span>{item.promptPreview}</span>
+                    </div>
+                    <div className="mistake-bank-actions">
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => {
+                          if (onTriggerTutorPrompt) {
+                            onTriggerTutorPrompt({
+                              prompt: `Give me a short practice variation (do not reveal the original exam answer) for "${item.topicOrStandard}": ${item.promptPreview}`,
+                              contextOverride: `${item.subject} (${item.assessmentTitle})`,
+                            });
+                          } else {
+                            onOpenPractice?.();
+                          }
+                        }}
+                      >
+                        Practice <ArrowRight size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={`Remove "${item.topicOrStandard}" from mistake bank`}
+                        onClick={() => deleteMistake(item.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted" style={{ margin: '6px 0 0', fontSize: 12.5 }}>
+                Missed concepts from results or post-exam diagnostics can be saved here for spaced practice.
               </p>
             )}
           </div>

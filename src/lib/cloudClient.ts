@@ -4,15 +4,19 @@ import { sb as demoOrLegacySb, configured as supabaseConfigured } from './supaba
 import {
   buildAssessmentSavePayload,
   classifyWorkspaceError,
+  computeExtendedDeadline,
   isGradableQuestion,
   makeCode,
   normalizeQuestionRowsForUpsert,
   sanitizeQuestionForStudent,
 } from './paperUtils';
+import { computeInitialDeadline } from './examTimingEngine';
 import { isMissingSchemaError, mutateWithColumnFallback } from './supabaseResilience';
-import { isRunningInSeb } from './sebUtils';
+import { isVerifiedSebRuntime } from './sebUtils';
 import { localChatKey, readLocalJson, writeLocalJson } from './storageUtils';
 import { collectSubjectDescendantIds } from './subjectHierarchy';
+import { applyPaperRandomization, type RandomizationMode } from './paperRandomizationEngine';
+import { decodeProfilePalettePayload, encodeCompactCustomPaletteForProfile } from './themePersistenceEngine';
 
 export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
 
@@ -112,7 +116,7 @@ export interface IntegrityAuditResult {
 }
 
 export async function getCloudHeaders(mode?: SessionMode): Promise<Record<string, string>> {
-  const sebHeaders: Record<string, string> = isRunningInSeb() ? { 'X-SEB-Client': '1' } : {};
+  const sebHeaders: Record<string, string> = isVerifiedSebRuntime() ? { 'X-SEB-Client': '1' } : {};
   if (mode === 'credentials' || mode === 'guest' || (!auth.currentUser && activeInMemorySession?.token)) {
     const token = activeInMemorySession?.token;
     if (!token) throw new Error('Your session expired. Please sign in again.');
@@ -374,12 +378,18 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         if (repaired.error || !repaired.data?.id) throw repaired.error || new Error('Profile missing.');
         profile = repaired.data;
       }
+      const decodedTheme = decodeProfilePalettePayload(profile.palette);
+      const hydratedProfile = {
+        ...profile,
+        palette: decodedTheme.presetPalette,
+        custom_theme: profile.custom_theme ?? decodedTheme.customTheme,
+      };
       const teacherCheck =
-        profile.role === 'student'
+        hydratedProfile.role === 'student'
           ? await demoOrLegacySb.rpc('has_teacher').catch(() => ({ data: true, error: true }))
           : { data: true, error: false };
       return {
-        profile,
+        profile: hydratedProfile,
         teacherExists: teacherCheck.error ? true : Boolean(teacherCheck.data),
       };
     },
@@ -397,6 +407,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       username?: string;
       display_name?: string;
       palette?: string;
+      custom_theme?: any;
       active_view?: 'teacher' | 'student';
     }) {
       return withWriteRetry('updateProfile', async () => {
@@ -409,6 +420,14 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         const allowed: Record<string, unknown> = {};
         if (patch.username !== undefined) allowed.username = patch.username;
         if (patch.display_name !== undefined) allowed.display_name = patch.display_name;
+        if (patch.custom_theme !== undefined) {
+          allowed.palette = patch.custom_theme
+            ? encodeCompactCustomPaletteForProfile(patch.palette || 'espresso-gold', patch.custom_theme)
+            : patch.palette || 'espresso-gold';
+          allowed.custom_theme = patch.custom_theme;
+        } else if (patch.palette !== undefined) {
+          allowed.palette = patch.palette;
+        }
         if (Object.keys(allowed).length) {
           const { error } = await demoOrLegacySb.from('profiles').update(allowed).eq('id', userId);
           if (error) throw error;
@@ -1026,6 +1045,115 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return typeof data === 'string' ? { ends_at: data } : data;
     },
 
+    async updateAssessmentTiming(
+      assessmentId: string,
+      params: {
+        mode: 'set_total' | 'add';
+        minutes: number;
+        scope: 'all' | 'selected' | 'accommodated';
+        attemptIds?: string[];
+        multipliers?: Record<string, number>;
+      },
+    ) {
+      if (isCloud) {
+        return cloudFetch<{ paper: any; attempts: any[]; affected_count: number; server_now: string }>(
+          `/api/cloud/assessments/${assessmentId}/timing`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              mode: params.mode,
+              minutes: params.minutes,
+              scope: params.scope,
+              attempt_ids: params.attemptIds || [],
+              multipliers: params.multipliers || {},
+            }),
+          },
+        );
+      }
+
+      const cleanMin = Math.max(0, Math.min(300, Math.round(Number(params.minutes) || 0)));
+      const selectedSet = new Set(params.attemptIds || []);
+      const multipliers = params.multipliers || {};
+      const { data: paper } = await demoOrLegacySb.from('assessments').select('*').eq('id', assessmentId).single();
+      let updatedPaper = paper;
+      if (params.mode === 'set_total' && params.scope === 'all' && paper) {
+        const patch = {
+          duration_minutes: cleanMin,
+          auto_submit: cleanMin === 0 ? false : paper.auto_submit,
+          updated_at: new Date().toISOString(),
+        };
+        await demoOrLegacySb.from('assessments').update(patch).eq('id', assessmentId);
+        updatedPaper = { ...paper, ...patch };
+      }
+
+      const { data: attList } = await demoOrLegacySb.from('attempts').select('*').eq('assessment_id', assessmentId);
+      const nowMs = Date.now();
+      let affectedCount = 0;
+      const updatedAttempts: any[] = [];
+      for (const att of attList || []) {
+        if (att.status === 'submitted') {
+          updatedAttempts.push(att);
+          continue;
+        }
+        const mult = Math.max(1, Math.min(3, Number(multipliers[att.student_id] || 1)));
+        const matches =
+          params.scope === 'all' ||
+          (params.scope === 'selected' && selectedSet.has(att.id)) ||
+          (params.scope === 'accommodated' && mult > 1);
+        if (!matches) {
+          updatedAttempts.push(att);
+          continue;
+        }
+
+        if (params.mode === 'add') {
+          if (cleanMin <= 0 || updatedPaper?.duration_minutes === 0) {
+            updatedAttempts.push(att);
+            continue;
+          }
+          const addMins = Math.round(cleanMin * mult);
+          const nextEndsAt = computeExtendedDeadline(att.ends_at, nowMs, addMins).toISOString();
+          const patch: any = {
+            ends_at: nextEndsAt,
+            extra_time_minutes: Number(att.extra_time_minutes || 0) + addMins,
+          };
+          if (att.is_paused) {
+            patch.paused_remaining_seconds = Math.max(0, Number(att.paused_remaining_seconds || 0)) + addMins * 60;
+          }
+          await demoOrLegacySb.from('attempts').update(patch).eq('id', att.id);
+          updatedAttempts.push({ ...att, ...patch });
+          affectedCount += 1;
+        } else if (cleanMin === 0) {
+          const patch = {
+            ends_at: computeInitialDeadline(0, nowMs).toISOString(),
+            is_paused: false,
+            paused_at: null,
+            paused_remaining_seconds: null,
+          };
+          await demoOrLegacySb.from('attempts').update(patch).eq('id', att.id);
+          updatedAttempts.push({ ...att, ...patch });
+          affectedCount += 1;
+        } else {
+          const effMins = Math.round(cleanMin * mult);
+          const startMs = att.started_at ? new Date(att.started_at).getTime() : nowMs;
+          const nextEndsAt = new Date(startMs + effMins * 60_000).toISOString();
+          const patch: any = { ends_at: nextEndsAt };
+          if (att.is_paused) {
+            patch.paused_remaining_seconds = Math.max(0, Math.floor((new Date(nextEndsAt).getTime() - nowMs) / 1000));
+          }
+          await demoOrLegacySb.from('attempts').update(patch).eq('id', att.id);
+          updatedAttempts.push({ ...att, ...patch });
+          affectedCount += 1;
+        }
+      }
+
+      return {
+        paper: updatedPaper,
+        attempts: updatedAttempts,
+        affected_count: affectedCount,
+        server_now: new Date().toISOString(),
+      };
+    },
+
     async forceFinalizeAttempt(attemptId: string) {
       if (isCloud) {
         const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/finalize`, {
@@ -1379,8 +1507,8 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
 
     async getAttemptStatus(attemptId: string) {
       if (isCloud) {
-        const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/status`);
-        return res.attempt;
+        const res = await cloudFetch<{ attempt: any; server_now?: string }>(`/api/cloud/attempts/${attemptId}/status`);
+        return res.attempt ? { ...res.attempt, server_now: res.server_now || new Date().toISOString() } : null;
       }
       const { data, error } = await demoOrLegacySb
         .from('attempts')
@@ -1388,7 +1516,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         .eq('id', attemptId)
         .maybeSingle();
       if (error) throw error;
-      return data;
+      return data ? { ...data, server_now: new Date().toISOString() } : null;
     },
 
     async getExamBundle(attemptId: string, attemptFallback?: any, ownerPreview = false) {
@@ -1399,12 +1527,13 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         const endpoint = useSebRoute
           ? `/api/exam/${attemptId}/bundle`
           : `/api/cloud/attempts/${attemptId}/bundle${ownerPreview ? '?owner_preview=1' : ''}`;
-        const bundle = await cloudFetch<{ attempt: any; assessment: any; questions: any[]; responses: any[] }>(
+        const bundle = await cloudFetch<{ attempt: any; assessment: any; questions: any[]; responses: any[]; server_now?: string }>(
           endpoint,
           { headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined },
         );
         return {
           ...bundle,
+          server_now: bundle.server_now || new Date().toISOString(),
           questions: (bundle.questions || []).map((q: any) => sanitizeQuestionForStudent(q)),
         };
       }
@@ -1433,11 +1562,19 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       ]);
       if (error) throw error;
       const attemptQuestionIds = attemptFallback?.question_ids ?? serverAttempt?.question_ids;
-      const attemptQuestions = (
-        Array.isArray(attemptQuestionIds)
-          ? (qs || []).filter((q: any) => attemptQuestionIds.includes(q.id))
-          : qs || []
-      ).map((q: any) => sanitizeQuestionForStudent(q));
+      const filteredQs = Array.isArray(attemptQuestionIds)
+        ? (qs || []).filter((q: any) => attemptQuestionIds.includes(q.id))
+        : qs || [];
+      const bp = (paper?.blueprint && typeof paper.blueprint === 'object' ? paper.blueprint : {}) as Record<string, any>;
+      const randMode = (['fixed', 'shuffle', 'ai_variants'].includes(String(bp.randomization_mode || ''))
+        ? String(bp.randomization_mode)
+        : 'fixed') as RandomizationMode;
+      const randomized = applyPaperRandomization(filteredQs, {
+        mode: randMode,
+        seed: `${attemptId}:${userId}`,
+        shuffleChoices: bp.shuffle_choices !== false,
+      });
+      const attemptQuestions = randomized.questions.map((q: any) => sanitizeQuestionForStudent(q));
       return {
         attempt: serverAttempt || attemptFallback,
         assessment: paper,
@@ -1485,7 +1622,18 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       });
     },
 
-    async submitAttempt(attemptId: string, sebMode = false, ownerPreview = false) {
+    async submitAttempt(
+      attemptId: string,
+      sebMode = false,
+      ownerPreview = false,
+      pendingItems?: Array<{
+        question_id: string;
+        answer: unknown;
+        flagged?: boolean;
+        confidence_wager?: number | null;
+        telemetry?: Record<string, unknown> | object;
+      }>,
+    ) {
       if (isCloud) {
         const endpoint =
           sebMode && !ownerPreview
@@ -1494,7 +1642,23 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         return cloudFetch(endpoint, {
           method: 'POST',
           headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined,
+          body: JSON.stringify({
+            ...(Array.isArray(pendingItems) && pendingItems.length ? { items: pendingItems } : {}),
+            owner_preview: ownerPreview,
+          }),
         });
+      }
+      if (Array.isArray(pendingItems) && pendingItems.length) {
+        const rows = pendingItems.map((item) => ({
+          attempt_id: attemptId,
+          question_id: item.question_id,
+          student_id: userId,
+          answer: item.answer ?? '',
+          flagged: Boolean(item.flagged),
+          confidence_wager: item.confidence_wager ?? null,
+          telemetry: item.telemetry || {},
+        }));
+        await demoOrLegacySb.from('responses').upsert(rows, { onConflict: 'attempt_id,question_id' });
       }
       const { error } = await demoOrLegacySb.rpc('submit_attempt', { p_attempt_id: attemptId });
       if (error) throw error;
@@ -1510,6 +1674,15 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       const published = await demoOrLegacySb.rpc('get_published_results', { p_attempt_id: attemptId });
       if (published.error) throw published.error;
       return published.data;
+    },
+
+    async getAttemptDiagnostics(attemptId: string) {
+      if (isCloud) {
+        return cloudFetch(`/api/cloud/attempts/${attemptId}/diagnostics`);
+      }
+      const res = await demoOrLegacySb.rpc('get_attempt_diagnostics', { p_attempt_id: attemptId });
+      if (res.error) throw res.error;
+      return res.data;
     },
 
     /* ---------- Study Cards ---------- */
@@ -2075,6 +2248,34 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       };
     },
   };
+}
+
+export async function explainSuggestedTiming(params: {
+  title?: string;
+  suggestedMinutes: number;
+  gradableCount: number;
+  totalMarks: number;
+  breakdown: Record<string, number>;
+  fallbackExplanation: string;
+}): Promise<{ explanation: string; source: 'ai' | 'template' }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { explanation: params.fallbackExplanation, source: 'template' };
+  }
+  try {
+    const res = await fetch('/api/ai/timing-explain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) return { explanation: params.fallbackExplanation, source: 'template' };
+    const data = await res.json();
+    return {
+      explanation: String(data?.explanation || params.fallbackExplanation).trim(),
+      source: data?.source === 'ai' ? 'ai' : 'template',
+    };
+  } catch {
+    return { explanation: params.fallbackExplanation, source: 'template' };
+  }
 }
 
 export type WorkspaceClient = ReturnType<typeof createWorkspaceClient>;

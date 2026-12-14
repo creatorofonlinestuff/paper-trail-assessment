@@ -1,7 +1,12 @@
-import { stripLatexToPlainText } from './diagramBlocks';
-import { BulkExportPaperItem, isGradableQuestion } from './paperUtils';
-import { sanitizePdfText } from './rubricExport';
-import { TeacherAvatarProfile, hexToRgbTuple } from './teacherAvatar';
+import { stripLatexToPlainText } from './diagramBlocks.ts';
+import { BulkExportPaperItem, isGradableQuestion } from './paperUtils.ts';
+import { sanitizePdfText } from './rubricExport.ts';
+import {
+  type SchoolBrandingProfile,
+  drawAcademicLogoToPdf,
+  loadSavedSchoolBranding,
+} from './schoolBranding.ts';
+import { TeacherAvatarProfile, hexToRgbTuple } from './teacherAvatar.ts';
 
 export interface PaperExportOptions {
   studentMode?: boolean;
@@ -9,6 +14,7 @@ export interface PaperExportOptions {
   includeAnswerKeys?: boolean;
   pageBreakBetween?: boolean;
   teacherAvatar?: TeacherAvatarProfile | null;
+  schoolBranding?: Partial<SchoolBrandingProfile> | null;
   generatedDate?: string;
 }
 
@@ -80,7 +86,16 @@ export async function buildPapersPdfBlob(
   const includeAnswerKeys = !studentMode && Boolean(options.includeAnswerKeys);
   const pageBreakBetween = options.pageBreakBetween !== false;
   const avatar = options.teacherAvatar || null;
-  const [accentR, accentG, accentB] = avatar ? hexToRgbTuple(avatar.accentHex) : [30, 58, 95];
+  const fallbackSchool = avatar?.institution || 'Papertrail Academic Studio';
+  const savedBranding = loadSavedSchoolBranding(fallbackSchool);
+  const schoolBranding: SchoolBrandingProfile = {
+    ...savedBranding,
+    ...(options.schoolBranding || {}),
+    schoolName: String(options.schoolBranding?.schoolName || savedBranding.schoolName || fallbackSchool),
+  };
+  const [accentR, accentG, accentB] = avatar
+    ? hexToRgbTuple(avatar.accentHex)
+    : hexToRgbTuple(schoolBranding.accentHex || '#1E3A5F');
   const generatedDate =
     options.generatedDate ||
     new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
@@ -111,26 +126,43 @@ export async function buildPapersPdfBlob(
     // Top rule in educator accent color
     doc.setFillColor(accentR, accentG, accentB);
     doc.rect(margin, y, contentWidth, 3.5, 'F');
-    y += 16;
+    y += 12;
 
-    // Institution & educator header row
+    // Academic emblem / school logo + Institution & educator header row
+    const logoDrawn = drawAcademicLogoToPdf(doc, {
+      x: margin,
+      y,
+      size: 32,
+      emblemId: schoolBranding.emblemId,
+      schoolName: schoolBranding.schoolName,
+      accentRgb: [accentR, accentG, accentB],
+      logoDataUrl: schoolBranding.logoDataUrl,
+    });
+    const headerX = margin + (logoDrawn ? 40 : 0);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9.5);
     doc.setTextColor(accentR, accentG, accentB);
     const leftKicker = sanitizePdfText(
-      [avatar?.institution || 'PAPERTRAIL ASSESSMENT', subject.toUpperCase()].filter(Boolean).join('  |  '),
+      [schoolBranding.schoolName.toUpperCase(), subject.toUpperCase()].filter(Boolean).join('  |  '),
     );
-    doc.text(leftKicker, margin, y);
+    doc.text(leftKicker, headerX, y + 12);
+
+    if (schoolBranding.departmentLine) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(96, 104, 118);
+      doc.text(sanitizePdfText(schoolBranding.departmentLine), headerX, y + 23);
+    }
 
     if (paper.code) {
       doc.setFont('courier', 'bold');
       doc.setFontSize(9);
       doc.setTextColor(63, 63, 70);
-      doc.text(`TEST CODE: ${sanitizePdfText(String(paper.code))}`, pageWidth - margin, y, {
+      doc.text(`TEST CODE: ${sanitizePdfText(String(paper.code))}`, pageWidth - margin, y + 12, {
         align: 'right',
       });
     }
-    y += 18;
+    y += logoDrawn ? 40 : 28;
 
     // Paper Title
     doc.setFont('helvetica', 'bold');
@@ -416,7 +448,7 @@ export async function buildPapersPdfBlob(
     doc.setTextColor(113, 113, 122);
     const footerLeft = sanitizePdfText(
       [
-        avatar?.institution || 'Papertrail TEA Practice',
+        schoolBranding.schoolName || avatar?.institution || 'Papertrail TEA Practice',
         avatar?.signatureNote || '',
         `Exported ${generatedDate}`,
       ]
@@ -470,7 +502,15 @@ export function buildPapersWordHtml(
   const includeKeys = !studentMode && Boolean(options.includeAnswerKeys);
   const showLines = options.showAnswerLines !== false;
   const avatar = options.teacherAvatar || null;
-  const accent = avatar?.accentHex || '#1E3A5F';
+  const fallbackSchool = avatar?.institution || 'Papertrail Academic Studio';
+  const savedBranding = loadSavedSchoolBranding(fallbackSchool);
+  const schoolName = String(options.schoolBranding?.schoolName || savedBranding.schoolName || fallbackSchool);
+  const departmentLine = String(options.schoolBranding?.departmentLine ?? savedBranding.departmentLine ?? '');
+  const accent = avatar?.accentHex || schoolBrandingOrDefaultHex(options.schoolBranding?.accentHex || savedBranding.accentHex);
+
+  function schoolBrandingOrDefaultHex(val?: string) {
+    return /^#[0-9A-Fa-f]{6}$/.test(String(val || '')) ? String(val) : '#1E3A5F';
+  }
 
   const bodyHtml = papers
     .map((entry, idx) => {
@@ -531,9 +571,10 @@ export function buildPapersWordHtml(
       return `<section style="${pageBreak}">
         <div style="border-top:4px solid ${accent};padding-top:10px;margin-bottom:14px;">
           <div style="font-size:9pt;font-weight:bold;color:${accent};text-transform:uppercase;">
-            ${escapeHtml(avatar?.institution || 'Papertrail Assessment')} &middot; ${escapeHtml(p.subject_name || p.subject_label || 'Assessment')}
+            ${escapeHtml(schoolName)} &middot; ${escapeHtml(p.subject_name || p.subject_label || 'Assessment')}
             ${p.code ? ` &middot; Code: ${escapeHtml(p.code)}` : ''}
           </div>
+          ${departmentLine ? `<div style="font-size:8.5pt;color:#52525b;">${escapeHtml(departmentLine)}</div>` : ''}
           <h1 style="margin:4px 0;font-size:20pt;font-family:Georgia,serif;">${escapeHtml(p.title || 'Untitled Assessment')}</h1>
           <div style="font-size:10pt;color:#52525b;">
             ${escapeHtml([p.grade, p.topic, `${p.duration_minutes || 60} minutes`, `${entry.totalMarks} total marks`].filter(Boolean).join(' · '))}

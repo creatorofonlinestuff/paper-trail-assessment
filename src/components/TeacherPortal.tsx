@@ -58,6 +58,7 @@ import {
 import { ClassInsightEmpathyCard } from './ClassInsightEmpathyCard';
 import { emitSyncStatus } from './SyncStatusIndicator';
 import { AssessmentPhilosophyCard } from './AssessmentPhilosophyCard';
+import { AnimatedCheckBadge } from './AnimatedCheckBadge';
 import {
   TEACHER_NOTICED_TEMPLATES,
   checkFeedbackSpecificity,
@@ -1467,7 +1468,7 @@ function Grader({
           offline: true,
         },
       }));
-      onNotice('Cloud AI unavailable — generated a provisional local rubric draft.');
+      onNotice('Smart grading is busy — generated a local suggestion for you to review (not saved automatically).');
     } finally {
       setAiBusyId('');
     }
@@ -1542,8 +1543,8 @@ function Grader({
     }
     onNotice(
       autoTriggered
-        ? 'Cloud AI returned an error — applied local offline grading draft and queued cloud retry. Achievement levels require teacher confirmation.'
-        : 'Local offline grading complete. Definitive and provisional raw points are separated; achievement levels require teacher confirmation.',
+        ? 'Local draft generated for review — achievement levels require teacher confirmation.'
+        : 'Local grading draft complete. Definitive and provisional raw points are separated; achievement levels require teacher confirmation.',
     );
   };
 
@@ -1585,8 +1586,18 @@ function Grader({
         verify_board_updates: verifyBoardUpdates,
         items,
       });
+      if (data?.pausedForTeacherReview) {
+        setSaved('Grading paused — unreviewed scores not saved');
+        onNotice(
+          String(
+            data?.fallbackNotice ||
+              "Smart grading is busy right now. Auto-grading is paused so unreviewed guesses aren't saved — you can mark manually or wait for auto-retry.",
+          ),
+        );
+        return;
+      }
       const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
-      if (!aiGrades.length) throw new Error('Cloud AI returned no grades for this script.');
+      if (!aiGrades.length) throw new Error('Smart grading did not return marks for this script.');
       if (data?.offlineReport) {
         setOfflineGradeReport(data.offlineReport as OfflineAssessmentGradeReport);
       } else {
@@ -1628,17 +1639,13 @@ function Grader({
           feedback: item.feedback || '',
         })),
       );
-      if (data?.offlineFallback || data?.offlineReport) {
-        setSaved('Local draft saved — cloud retry queued');
-        onNotice(
-          'Cloud AI was busy — applied local offline grading draft and queued background sync. Achievement levels are not finalized.',
-        );
-      } else {
-        setSaved('All changes saved');
-        onNotice('AI graded the entire paper and auto-saved every question.');
-      }
+      setSaved('All changes saved');
+      onNotice('Smart grading drafted marks for the paper — review and confirm whenever ready.');
     } catch {
-      await gradeEntirePaperOffline(true);
+      setSaved('Grading paused — mark manually or retry');
+      onNotice(
+        "Smart grading is busy right now. Auto-grading is paused so unreviewed guesses aren't saved — you can mark manually or use the Offline draft button.",
+      );
     } finally {
       setWholePaperBusy(false);
     }
@@ -1852,7 +1859,8 @@ function Grader({
           <span>
             {gradingReport.discrepancies.length === 0 ? (
               <>
-                <strong>Metadata verified:</strong> {gradingReport.questionMarksSum} / {gradingReport.declaredTotalMarks} marks · Raw{' '}
+                <AnimatedCheckBadge variant="verified" label="Metadata verified:" size={15} />{' '}
+                {gradingReport.questionMarksSum} / {gradingReport.declaredTotalMarks} marks · Raw{' '}
                 {gradingReport.awardedRawSum} ({gradingReport.percentage}%) · Level: <strong>{gradingReport.achievementLevel}</strong>
               </>
             ) : (
@@ -2016,6 +2024,7 @@ function Grader({
                   <strong>Local offline grading draft · Raw points only</strong>
                   <div className="offline-grade-pills">
                     <span className="og-pill is-def">
+                      <AnimatedCheckBadge variant="verified" size={13} />
                       Definitive: {offlineGradeReport.definitive_count} ({offlineGradeReport.definitive_marks} pts)
                     </span>
                     <span className="og-pill is-prov">

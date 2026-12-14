@@ -45,6 +45,7 @@ export function SectionQuestionNavigator({
             const answeredInSec = sec.questions.filter((q) =>
               hasNonEmptyAnswer(responses[q.id]?.answer),
             ).length;
+            const secComplete = sec.questions.length > 0 && answeredInSec === sec.questions.length;
             const selected = idx === safeSectionIdx;
             return (
               <button
@@ -52,7 +53,11 @@ export function SectionQuestionNavigator({
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                className={'sq-section-tab ' + (selected ? 'active' : '')}
+                className={
+                  'sq-section-tab ' +
+                  (selected ? 'active ' : '') +
+                  (secComplete ? 'is-sec-complete' : '')
+                }
                 onClick={() => onSelectSection(idx)}
               >
                 <span className="sq-section-kicker">Section {sec.sectionNumber}</span>
@@ -61,6 +66,20 @@ export function SectionQuestionNavigator({
                 )}
                 <span className="sq-section-count">
                   {answeredInSec}/{sec.questions.length}
+                  {secComplete && (
+                    <span className="pt-q-done-check" key={`sec-done-${sec.id}`} aria-hidden="true">
+                      <svg viewBox="0 0 16 16" fill="none">
+                        <path
+                          className="pt-check-path"
+                          d="M3.5 8.5L6.5 11.5L12.5 5"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                  )}
                 </span>
               </button>
             );
@@ -164,6 +183,20 @@ export function SectionQuestionNavigator({
                   }
                   onClick={() => onSelectQuestion(q.id, safeSectionIdx)}
                 >
+                  {answered && (
+                    <span className="pt-q-done-check" key={`q-done-${q.id}`} aria-hidden="true">
+                      <svg viewBox="0 0 16 16" fill="none">
+                        <path
+                          className="pt-check-path"
+                          d="M3.5 8.5L6.5 11.5L12.5 5"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                  )}
                   <span className="sq-subtab-code">{q.codeLabel}</span>
                   <span className="sq-subtab-marks">{q.marks}m</span>
                   {flagged && <Flag size={11} className="sq-flag-icon" />}

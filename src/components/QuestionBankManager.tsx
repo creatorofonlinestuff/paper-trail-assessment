@@ -44,6 +44,7 @@ import {
   toBuilderQuestions,
   validateTeaQuestion,
 } from '../lib/teaQuestionBank';
+import { AnimatedCheckBadge } from './AnimatedCheckBadge';
 import { Button, Notice } from './UI';
 
 interface QuestionBankManagerProps {
@@ -241,12 +242,12 @@ export function QuestionBankManager({
         `Return strict JSON with fields: stem, questionType ("multiple_choice" or "short"), options (array of 4 strings if MCQ), answerSpec, marks (number), timeBaselineSec (number), delta (number between -1.5 and 1.8), distractors (array of {text, misconceptionId}), hints (array of 3 progressive strings: nudge, partial step, worked solution).`,
       ].join('\n');
 
-      const res = await invokeLearningAI(workspace, {
-        task: 'paper_generate',
+      const res = await invokeLearningAI((workspace as any)?.rawSb ?? workspace, {
+        task: 'paper',
         subject: std.domain,
         topic: `${std.code}: ${std.name}`,
         prompt,
-        question_count: 1,
+        count: 1,
       });
 
       const first =
@@ -631,9 +632,7 @@ export function QuestionBankManager({
                         <div className="qbank-item-meta">
                           <span className={`qbank-status-mark status-${item.status}`}>
                             {item.status === 'approved' && (
-                              <span className="pt-check-badge" aria-hidden="true">
-                                <Check size={12} />
-                              </span>
+                              <AnimatedCheckBadge variant="completion" size={13} />
                             )}
                             {item.status === 'approved'
                               ? 'Approved'

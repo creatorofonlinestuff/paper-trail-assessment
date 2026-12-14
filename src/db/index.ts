@@ -98,6 +98,10 @@ export async function ensureDatabaseSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'academic_resources' AND column_name = 'topic_id'
           )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'seb_allow_standard_browser'
+          )
           AND to_regclass('public.resource_folders') IS NOT NULL
           AND to_regclass('public.academic_resources') IS NOT NULL
           AND to_regclass('public.study_artifacts') IS NOT NULL AS ready;
@@ -172,6 +176,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_config_key_hash TEXT NOT NULL DEFAULT '';`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_require_hash BOOLEAN NOT NULL DEFAULT FALSE;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_quit_password_hash TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seb_allow_standard_browser BOOLEAN NOT NULL DEFAULT FALSE;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS exam_stakes TEXT NOT NULL DEFAULT 'FA';`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS global_context TEXT NOT NULL DEFAULT '';`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS ib_programme TEXT NOT NULL DEFAULT 'MYP 4–5';`,

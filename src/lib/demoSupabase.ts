@@ -1,4 +1,6 @@
 import { computeExtendedDeadline, gradeObjectiveResponse, isGradableQuestion } from './paperUtils';
+import { computeInitialDeadline } from './examTimingEngine';
+import { applyPaperRandomization, type RandomizationMode } from './paperRandomizationEngine';
 
 const STORAGE_KEY = 'papertrail.demo.v1';
 const uuid = () => crypto.randomUUID();
@@ -393,12 +395,17 @@ function canRead(table: string, row: any): boolean {
   if (table === 'attempts') return row.student_id === userId || (teacher && ownsAssessment(row.assessment_id));
   if (table === 'responses') {
     const attempt = store.tables.attempts.find((item: any) => item.id === row.attempt_id);
+    const assessment = attempt
+      ? store.tables.assessments.find((item: any) => item.id === attempt.assessment_id)
+      : null;
+    const isUntimed = assessment?.duration_minutes === 0;
+    const withinWindow = isUntimed || new Date(attempt?.ends_at || 0).getTime() + 30_000 > Date.now();
     return Boolean(
       (teacher && attempt && ownsAssessment(attempt.assessment_id)) ||
         (!teacher &&
           row.student_id === userId &&
           attempt?.status === 'in_progress' &&
-          (Boolean(attempt.is_paused) || new Date(attempt.ends_at) > new Date()) &&
+          (Boolean(attempt.is_paused) || withinWindow) &&
           (!attempt.question_ids || attempt.question_ids.includes(row.question_id))),
     );
   }
@@ -471,11 +478,13 @@ function canWrite(table: string, row: any, action: string): boolean {
   if (table === 'responses') {
     const attempt = store.tables.attempts.find((item: any) => item.id === row.attempt_id);
     const question = store.tables.questions.find((item: any) => item.id === row.question_id);
+    const paper = attempt && store.tables.assessments.find((a: any) => a.id === attempt.assessment_id);
+    const untimed = paper?.duration_minutes === 0;
     return (
       row.student_id === userId &&
       attempt?.student_id === userId &&
       attempt.status === 'in_progress' &&
-      new Date(attempt.ends_at) > new Date() &&
+      (untimed || new Date(attempt.ends_at) > new Date()) &&
       question?.assessment_id === attempt.assessment_id &&
       (!attempt.question_ids || attempt.question_ids.includes(row.question_id))
     );
@@ -885,7 +894,7 @@ export function createDemoClient() {
           student_id: userId,
           joined_at: now,
           started_at: now,
-          ends_at: new Date(Date.now() + assessment.duration_minutes * 60000).toISOString(),
+          ends_at: computeInitialDeadline(assessment.duration_minutes, Date.now()).toISOString(),
           submitted_at: null,
           status: 'joined',
           extra_time_minutes: 0,
@@ -935,7 +944,7 @@ export function createDemoClient() {
         }
         const existingJoined = previous.find((item: any) => item.status === 'joined');
         const now = stamp();
-        const endsAt = new Date(Date.now() + assessment.duration_minutes * 60000).toISOString();
+        const endsAt = computeInitialDeadline(assessment.duration_minutes, Date.now()).toISOString();
         if (existingJoined) {
           existingJoined.status = 'in_progress';
           existingJoined.started_at = now;
@@ -1014,7 +1023,7 @@ export function createDemoClient() {
         }
         const previous = tables.attempts.filter((item: any) => item.assessment_id === assessment.id && item.student_id === userId);
         const active = previous.find((item: any) => item.status === 'in_progress');
-        if (active && new Date(active.ends_at) <= new Date()) {
+        if (active && assessment.duration_minutes > 0 && new Date(active.ends_at) <= new Date()) {
           active.status = 'submitted';
           active.submitted_at = active.ends_at;
         } else if (active) {
@@ -1044,7 +1053,7 @@ export function createDemoClient() {
           assessment_id: assessment.id,
           student_id: userId,
           started_at: stamp(),
-          ends_at: new Date(Date.now() + assessment.duration_minutes * 60000).toISOString(),
+          ends_at: computeInitialDeadline(assessment.duration_minutes, Date.now()).toISOString(),
           submitted_at: null,
           status: 'in_progress',
           extra_time_minutes: 0,
@@ -1072,12 +1081,22 @@ export function createDemoClient() {
         if (attempt.status === 'in_progress') {
           const nowMs = Date.now();
           const deadlineMs = new Date(attempt.ends_at).getTime();
-          const paperQuestions = tables.questions.filter(
+          const assessment = tables.assessments.find((a: any) => a.id === attempt.assessment_id);
+          const bp = (assessment?.blueprint && typeof assessment.blueprint === 'object' ? assessment.blueprint : {}) as Record<string, any>;
+          const randMode = (['fixed', 'shuffle', 'ai_variants'].includes(String(bp.randomization_mode || ''))
+            ? String(bp.randomization_mode)
+            : 'fixed') as RandomizationMode;
+          const rawQuestions = tables.questions.filter(
             (q: any) => q.assessment_id === attempt.assessment_id && (!attempt.question_ids || attempt.question_ids.includes(q.id)),
           );
-          paperQuestions.forEach((q: any) => {
+          const randomizedForGrade = applyPaperRandomization(rawQuestions, {
+            mode: randMode,
+            seed: `${attempt.id}:${userId}`,
+            shuffleChoices: bp.shuffle_choices !== false,
+          });
+          randomizedForGrade.questions.forEach((q: any) => {
             const keyRow = tables.practice_answer_keys.find((k: any) => k.question_id === q.id);
-            const expectedKey = keyRow?.answer_key || q.answer_key || '';
+            const expectedKey = randomizedForGrade.variantMap[q.id]?.answer_key || keyRow?.answer_key || q.answer_key || '';
             if (!expectedKey.trim()) return;
             const resp = tables.responses.find((r: any) => r.attempt_id === attempt.id && r.question_id === q.id);
             const graded = gradeObjectiveResponse({
@@ -1109,6 +1128,8 @@ export function createDemoClient() {
       }
       if (name === 'finalize_expired_attempts') {
         if (!isTeacher() || !ownsAssessment(args.p_assessment_id)) return throwError('Only the assessment teacher can finalize attempts.');
+        const paper = tables.assessments.find((a: any) => a.id === args.p_assessment_id);
+        if (paper?.duration_minutes === 0) return { data: 0, error: null };
         let finalized = 0;
         tables.attempts.forEach((attempt: any) => {
           if (attempt.assessment_id === args.p_assessment_id && attempt.status === 'in_progress' && new Date(attempt.ends_at) <= new Date()) {
@@ -1181,6 +1202,127 @@ export function createDemoClient() {
           error: null,
         };
       }
+      if (name === 'get_attempt_diagnostics') {
+        const attempt = tables.attempts.find((item: any) => item.id === args.p_attempt_id && item.student_id === userId);
+        if (!attempt || attempt.status !== 'submitted') {
+          return throwError('Attempt not submitted yet.');
+        }
+        const assessment = tables.assessments.find((item: any) => item.id === attempt.assessment_id);
+        if (!assessment) return throwError('Assessment not found.');
+        const subject = tables.subjects.find((item: any) => item.id === assessment.subject_id);
+        const visibleQs = tables.questions
+          .filter(
+            (item: any) =>
+              item.assessment_id === assessment.id &&
+              (!attempt.question_ids || attempt.question_ids.includes(item.id)) &&
+              isGradableQuestion(item),
+          )
+          .sort((a: any, b: any) => a.position - b.position);
+        const respByQ = new Map<string, any>(
+          tables.responses
+            .filter((item: any) => item.attempt_id === attempt.id)
+            .map((item: any) => [String(item.question_id), item] as [string, any]),
+        );
+        const defaultTopic =
+          assessment.topic || subject?.name || assessment.subject_label || assessment.title || 'Core Concepts';
+        const bySkill = new Map<
+          string,
+          {
+            topic: string;
+            bloom_level: string;
+            question_count: number;
+            flagged_count: number;
+            missed_count: number;
+            mastered_count: number;
+            dwell_seconds: number;
+          }
+        >();
+        let answeredCount = 0;
+        let flaggedCount = 0;
+        let autoGradedCount = 0;
+        let autoScore = 0;
+        let autoMax = 0;
+        for (const q of visibleQs) {
+          const resp = respByQ.get(q.id);
+          const rawAns = resp?.answer;
+          const hasAnswer =
+            rawAns !== null &&
+            rawAns !== undefined &&
+            (typeof rawAns === 'string'
+              ? rawAns.trim().length > 0
+              : Array.isArray(rawAns)
+                ? rawAns.length > 0
+                : true);
+          if (hasAnswer) answeredCount += 1;
+          if (resp?.flagged) flaggedCount += 1;
+          const maxMarks = Math.max(0, Number(q.marks || 0));
+          let missed = false;
+          let mastered = false;
+          if (typeof resp?.marks_awarded === 'number' && maxMarks > 0) {
+            autoGradedCount += 1;
+            autoScore += Number(resp.marks_awarded);
+            autoMax += maxMarks;
+            if (Number(resp.marks_awarded) < maxMarks * 0.7) missed = true;
+            else mastered = true;
+          } else if (!hasAnswer || resp?.flagged) {
+            missed = true;
+          }
+          const sectionOrTopic =
+            (q.source && String(q.source).length <= 60 ? String(q.source) : '') || q.bloom_level || defaultTopic;
+          const skillKey = `${sectionOrTopic}::${q.bloom_level || 'Apply'}`;
+          const existing = bySkill.get(skillKey) || {
+            topic: sectionOrTopic,
+            bloom_level: q.bloom_level || 'Application',
+            question_count: 0,
+            flagged_count: 0,
+            missed_count: 0,
+            mastered_count: 0,
+            dwell_seconds: 0,
+          };
+          existing.question_count += 1;
+          if (resp?.flagged) existing.flagged_count += 1;
+          if (missed) existing.missed_count += 1;
+          if (mastered) existing.mastered_count += 1;
+          const focusMs = Number(resp?.telemetry?.focusMs || 0);
+          if (Number.isFinite(focusMs) && focusMs > 0) {
+            existing.dwell_seconds += Math.round(focusMs / 1000);
+          }
+          bySkill.set(skillKey, existing);
+        }
+        const topicSignals = Array.from(bySkill.values()).map((entry) => ({
+          ...entry,
+          mastery_hint:
+            entry.missed_count > 0
+              ? 'Targeted concept practice recommended before results publish'
+              : entry.mastered_count > 0
+                ? 'Strong objective performance'
+                : 'Completed — awaiting teacher rubric feedback',
+        }));
+        return {
+          data: {
+            non_leaking: true,
+            assessment: {
+              title: assessment.title,
+              subject: subject?.name || assessment.subject_label || 'General',
+              topic: assessment.topic || defaultTopic,
+              programme: assessment.ib_programme || 'TEA / TEKS',
+              results_published: Boolean(assessment.results_published),
+            },
+            summary: {
+              total_questions: visibleQs.length,
+              answered_count: answeredCount,
+              flagged_count: flaggedCount,
+              auto_graded_count: autoGradedCount,
+              auto_score:
+                assessment.reveal_marks || assessment.practice_only ? Number(autoScore.toFixed(2)) : null,
+              auto_max:
+                assessment.reveal_marks || assessment.practice_only ? Number(autoMax.toFixed(2)) : null,
+            },
+            topic_signals: topicSignals,
+          },
+          error: null,
+        };
+      }
       if (name === 'get_published_results') {
         const attempt = tables.attempts.find((item: any) => item.id === args.p_attempt_id && item.student_id === userId);
         const assessment = attempt && tables.assessments.find((item: any) => item.id === attempt.assessment_id);
@@ -1195,10 +1337,19 @@ export function createDemoClient() {
           return throwError('Results have not been published.');
         }
         const subject = tables.subjects.find((item: any) => item.id === assessment.subject_id);
-        const questions = tables.questions
+        const bp = (assessment?.blueprint && typeof assessment.blueprint === 'object' ? assessment.blueprint : {}) as Record<string, any>;
+        const randMode = (['fixed', 'shuffle', 'ai_variants'].includes(String(bp.randomization_mode || ''))
+          ? String(bp.randomization_mode)
+          : 'fixed') as RandomizationMode;
+        const filteredRaw = tables.questions
           .filter((item: any) => item.assessment_id === assessment.id && (!attempt.question_ids || attempt.question_ids.includes(item.id)))
-          .sort((a: any, b: any) => a.position - b.position)
-          .map((question: any) => {
+          .sort((a: any, b: any) => a.position - b.position);
+        const randomizedQs = applyPaperRandomization(filteredRaw, {
+          mode: randMode,
+          seed: `${attempt.id}:${userId}`,
+          shuffleChoices: bp.shuffle_choices !== false,
+        }).questions;
+        const questions = randomizedQs.map((question: any) => {
             const response = tables.responses.find((item: any) => item.attempt_id === attempt.id && item.question_id === question.id);
             const grade = tables.question_grades.find((item: any) => item.attempt_id === attempt.id && item.question_id === question.id);
             const allocations = tables.question_criteria

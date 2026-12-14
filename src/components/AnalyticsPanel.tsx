@@ -32,6 +32,7 @@ import {
   type QuestionBlockDwellInput,
 } from '../lib/adaptiveEffortEngine';
 import { type CalculusTrainingSample } from '../lib/geminiClient';
+import { computeLowestMasteryAlerts } from '../lib/learningLoopEngine';
 import { messageOf } from '../lib/storageUtils';
 import {
   buildAdaptiveEffortCsv,
@@ -1544,25 +1545,59 @@ export function AnalyticsPanel({
         </section>
       )}
 
-      {role === 'teacher' && (data.questionHeatmap || []).length > 0 && (
-        <section className="section-card">
-          <h3>Hardest Questions (Lowest Mastery First)</h3>
-          <div className="analytics-heatmap-list">
-            {(data.questionHeatmap || []).map((q: any) => (
-              <div key={q.question_id} className="analytics-heat-row">
-                <div>
-                  <strong>{q.assessment_title} · Q {q.label}</strong>
-                  <p className="muted">{q.prompt}</p>
+      {role === 'teacher' && (data.questionHeatmap || []).length > 0 && (() => {
+        const failureAlerts = computeLowestMasteryAlerts(data.questionHeatmap || [], 50, 4);
+        return (
+          <>
+            {failureAlerts.length > 0 && (
+              <section className="section-card analytics-failure-alerts" aria-label="Item-Level Failure Alerts">
+                <div className="section-heading">
+                  <div>
+                    <div className="eyebrow">ITEM-LEVEL FAILURE ALERTS</div>
+                    <h3>Questions where &lt;50% of students reached mastery</h3>
+                    <p>Spot high-friction prompts quickly and schedule a quick reteach or scaffolded follow-up.</p>
+                  </div>
                 </div>
-                <div className="analytics-heat-badge">
-                  <strong className="tabular-nums">{q.average_percent}%</strong>
-                  <span>{q.graded_count} graded · {q.max_marks}m</span>
+                <div className="analytics-failure-alert-list">
+                  {failureAlerts.map((item) => (
+                    <article key={`alert-${item.question_id}`} className="analytics-failure-alert-row">
+                      <div className="analytics-failure-alert-copy">
+                        <strong>
+                          {item.assessment_title} · Q{item.label}
+                        </strong>
+                        <p className="muted">{item.prompt}</p>
+                      </div>
+                      <div className="analytics-failure-alert-meta">
+                        <span className="tabular-nums failure-pct">{item.average_percent}% avg</span>
+                        <span className="muted tabular-nums">
+                          {item.graded_count} graded · {item.max_marks}m
+                        </span>
+                      </div>
+                    </article>
+                  ))}
                 </div>
+              </section>
+            )}
+            <section className="section-card">
+              <h3>Hardest Questions (Lowest Mastery First)</h3>
+              <div className="analytics-heatmap-list">
+                {(data.questionHeatmap || []).map((q: any) => (
+                  <div key={q.question_id} className="analytics-heat-row">
+                    <div>
+                      <strong>{q.assessment_title} · Q {q.label}</strong>
+                      <p className="muted">{q.prompt}</p>
+                    </div>
+                    <div className="analytics-heat-badge">
+                      <strong className="tabular-nums">{q.average_percent}%</strong>
+                      <span>{q.graded_count} graded · {q.max_marks}m</span>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            </section>
+          </>
+        );
+      })()}
     </div>
   );
 }

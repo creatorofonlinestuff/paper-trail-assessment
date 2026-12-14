@@ -28,7 +28,22 @@ test('resolveSyncState never claims synced when offline or when 503 tasks are qu
     lastProviderErrorCode: 503,
   });
   assert.equal(busy.state, 'provider_error');
-  assert.match(busy.shortLabel, /503/);
+  assert.match(busy.shortLabel, /1 improvement waiting/i);
+  assert.doesNotMatch(busy.shortLabel, /503|cloud/i);
+  assert.doesNotMatch(busy.headline, /503|cloud/i);
+  assert.equal(busy.diagnosticCode, 503);
+
+  const staged = resolveSyncState({
+    online: true,
+    demoMode: false,
+    canOperateLocalFirst: true,
+    storageLow: false,
+    isSyncing: false,
+    pendingUploads: 0,
+    queuedTasks: [{ ...tasks[0], status: 'ready_to_apply', staged_result: { palettes: [] } }],
+  });
+  assert.equal(staged.state, 'ready_to_apply');
+  assert.match(staged.shortLabel, /1 improvement ready/i);
 
   const offline = resolveSyncState({
     online: false,

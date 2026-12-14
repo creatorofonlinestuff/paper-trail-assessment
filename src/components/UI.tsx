@@ -17,6 +17,7 @@ import {
   Keyboard,
   Lock,
   LogOut,
+  Menu,
   MessageSquare,
   Mic,
   MoreHorizontal,
@@ -29,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { applyCustomPaletteToDom } from '../lib/customPaletteEngine';
+import { applySemanticPaletteToDom } from '../lib/hybridPaletteEngine';
 import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
 import {
@@ -49,12 +51,14 @@ import {
 } from '../lib/paperUtils';
 import { initials, messageOf } from '../lib/storageUtils';
 import { MathText } from './MathText';
+import { SchoolLetterheadBanner, useSchoolBranding } from './AcademicLogoMark';
 import {
   TeacherAvatarGlyph,
   TeacherReportStamp,
   useTeacherAvatar,
 } from './TeacherAvatarWidget';
 import { PapertrailLogo } from './PapertrailBrand';
+import { loadSidebarCollapsed, saveSidebarCollapsed } from '../lib/examTimingEngine';
 
 export function Notice({
   children,
@@ -564,6 +568,7 @@ export function PreviewModal({
   onClose: () => void;
 }) {
   const teacherAvatar = useTeacherAvatar();
+  const schoolBranding = useSchoolBranding(teacherAvatar.institution);
   const [includeKeys, setIncludeKeys] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
@@ -585,7 +590,7 @@ export function PreviewModal({
     form.topic,
     form.grade,
     form.weight_percent != null && Number(form.weight_percent) !== 100 ? `Weight ${form.weight_percent}%` : '',
-    (form.duration_minutes || 60) + ' minutes',
+    Number(form.duration_minutes) === 0 ? 'No time limit' : (form.duration_minutes ?? 60) + ' minutes',
     gradableQuestions.length + ' questions',
     totalMarks + ' total marks',
   ]
@@ -613,6 +618,7 @@ export function PreviewModal({
         showAnswerLines: true,
         includeAnswerKeys: includeKeys,
         teacherAvatar,
+        schoolBranding,
       });
       flashExport(`Downloaded ${filename}`);
     } catch {
@@ -628,6 +634,7 @@ export function PreviewModal({
       showAnswerLines: true,
       includeAnswerKeys: includeKeys,
       teacherAvatar,
+      schoolBranding,
     });
     flashExport(`Downloaded ${filename}`);
   };
@@ -684,6 +691,11 @@ export function PreviewModal({
           </div>
         </div>
         <div className={'preview-sheet ' + (includeKeys ? '' : 'student-print-mode')}>
+          <SchoolLetterheadBanner
+            branding={schoolBranding}
+            subjectLabel={subject}
+            paperCode={form.code}
+          />
           <TeacherReportStamp avatar={teacherAvatar} compact />
           <h1>{form.title || 'Assessment preview'}</h1>
           <div className="preview-sheet-meta">{meta}</div>
@@ -814,7 +826,7 @@ export function Shell({
   links,
   children,
 }: {
-  profile: { display_name: string };
+  profile: { id?: string; display_name: string };
   role: 'teacher' | 'student';
   active: string;
   setActive: (key: string) => void;
@@ -832,12 +844,57 @@ export function Shell({
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [paletteStudioOpen, setPaletteStudioOpen] = useState(false);
   const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(null);
+  const sidebarOwnerKey = profile.id || profile.display_name || 'user';
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    const saved = loadSidebarCollapsed(sidebarOwnerKey, role);
+    if (saved !== null) return saved;
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 768 && window.innerWidth <= 1024;
+    }
+    return false;
+  });
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const mobileTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const saved = loadSidebarCollapsed(sidebarOwnerKey, role);
+    if (saved !== null) {
+      setSidebarCollapsed(saved);
+    } else if (typeof window !== 'undefined') {
+      setSidebarCollapsed(window.innerWidth >= 768 && window.innerWidth <= 1024);
+    }
+  }, [sidebarOwnerKey, role]);
+
+  const toggleSidebar = React.useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setMobileDrawerOpen((prev) => !prev);
+      return;
+    }
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      saveSidebarCollapsed(sidebarOwnerKey, role, next);
+      return next;
+    });
+  }, [sidebarOwnerKey, role]);
 
   useEffect(() => {
     const openStudio = () => setPaletteStudioOpen(true);
+    const onToggleSidebarEvt = () => toggleSidebar();
+    const onEscapeDrawer = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && mobileDrawerOpen) {
+        setMobileDrawerOpen(false);
+        mobileTriggerRef.current?.focus();
+      }
+    };
     window.addEventListener('papertrail:open-palette-studio', openStudio);
-    return () => window.removeEventListener('papertrail:open-palette-studio', openStudio);
-  }, []);
+    window.addEventListener('papertrail:toggle-sidebar', onToggleSidebarEvt);
+    window.addEventListener('keydown', onEscapeDrawer);
+    return () => {
+      window.removeEventListener('papertrail:open-palette-studio', openStudio);
+      window.removeEventListener('papertrail:toggle-sidebar', onToggleSidebarEvt);
+      window.removeEventListener('keydown', onEscapeDrawer);
+    };
+  }, [toggleSidebar, mobileDrawerOpen]);
 
   const LazyPaletteStudio = React.useMemo(
     () =>
@@ -859,13 +916,49 @@ export function Shell({
   const isOverflowActive = overflowMobileLinks.some(([key]) => key === active);
 
   return (
-    <div className={'app-shell ' + (role === 'student' ? 'has-mobile-bottom-nav' : '')}>
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
-            <PapertrailLogo size={30} variant="emblem" />
+    <div
+      className={
+        'app-shell ' +
+        (role === 'student' ? 'has-mobile-bottom-nav ' : '') +
+        (sidebarCollapsed ? 'sidebar-collapsed ' : '') +
+        (mobileDrawerOpen ? 'mobile-drawer-open' : '')
+      }
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
+    >
+      {mobileDrawerOpen && (
+        <div
+          className="sidebar-mobile-backdrop"
+          role="presentation"
+          onClick={() => {
+            setMobileDrawerOpen(false);
+            mobileTriggerRef.current?.focus();
+          }}
+        />
+      )}
+      <aside
+        id="app-sidebar"
+        className="sidebar"
+        aria-label={role === 'teacher' ? 'Teacher workspace sidebar' : 'Student workspace sidebar'}
+      >
+        <div className="sidebar-brand-row">
+          <div className="brand">
+            <div className="brand-icon" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
+              <PapertrailLogo size={30} variant="emblem" />
+            </div>
+            <span className="sidebar-brand-text">papertrail</span>
           </div>
-          <span>papertrail</span>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            aria-controls="app-sidebar"
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar ([)' : 'Collapse sidebar ([)'}
+            data-testid="sidebar-toggle-btn"
+            onClick={toggleSidebar}
+          >
+            <Menu size={18} aria-hidden="true" />
+          </button>
         </div>
         {dualMode && onSwitchRole ? (
           <div className="sidebar-view-toggle" role="group" aria-label="Switch workspace portal">
@@ -873,21 +966,25 @@ export function Shell({
               type="button"
               className={'sidebar-view-btn ' + (role === 'teacher' ? 'active' : '')}
               aria-pressed={role === 'teacher'}
+              title="Teacher view"
               onClick={() => {
                 if (role !== 'teacher') onSwitchRole();
               }}
             >
-              Teacher
+              <span className="sidebar-view-full">Teacher</span>
+              <span className="sidebar-view-mini" aria-hidden="true">T</span>
             </button>
             <button
               type="button"
               className={'sidebar-view-btn ' + (role === 'student' ? 'active' : '')}
               aria-pressed={role === 'student'}
+              title="Student view"
               onClick={() => {
                 if (role !== 'student') onSwitchRole();
               }}
             >
-              Student
+              <span className="sidebar-view-full">Student</span>
+              <span className="sidebar-view-mini" aria-hidden="true">S</span>
             </button>
           </div>
         ) : (
@@ -901,10 +998,16 @@ export function Shell({
               type="button"
               key={key}
               className={'nav-link ' + (active === key ? 'selected' : '')}
-              onClick={() => setActive(key)}
+              aria-current={active === key ? 'page' : undefined}
+              data-tooltip={sidebarCollapsed ? label : undefined}
+              title={sidebarCollapsed ? label : undefined}
+              onClick={() => {
+                setActive(key);
+                if (mobileDrawerOpen) setMobileDrawerOpen(false);
+              }}
             >
-              <Icon size={17} />
-              <span>{label}</span>
+              <Icon size={18} />
+              <span className="nav-link-label">{label}</span>
             </button>
           ))}
         </nav>
@@ -928,11 +1031,25 @@ export function Shell({
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb">
-            <span className="breadcrumb-portal">
-              {role === 'teacher' ? 'TEACHER PORTAL' : 'STUDENT PORTAL'} <span>/</span>{' '}
-            </span>
-            <strong>{links.find((link) => link[0] === active)?.[1] || 'Assessment'}</strong>
+          <div className="topbar-left-group">
+            <button
+              ref={mobileTriggerRef}
+              type="button"
+              className="mobile-sidebar-trigger"
+              aria-controls="app-sidebar"
+              aria-expanded={mobileDrawerOpen}
+              aria-label={mobileDrawerOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              data-testid="mobile-sidebar-toggle-btn"
+              onClick={() => setMobileDrawerOpen((v) => !v)}
+            >
+              <Menu size={18} aria-hidden="true" />
+            </button>
+            <div className="breadcrumb">
+              <span className="breadcrumb-portal">
+                {role === 'teacher' ? 'TEACHER PORTAL' : 'STUDENT PORTAL'} <span>/</span>{' '}
+              </span>
+              <strong>{links.find((link) => link[0] === active)?.[1] || 'Assessment'}</strong>
+            </div>
           </div>
           <div className="topbar-center">
             {onChangePalette && (
@@ -944,6 +1061,7 @@ export function Shell({
                     value={palette || 'espresso-gold'}
                     onChange={(e) => {
                       applyCustomPaletteToDom(null);
+                      applySemanticPaletteToDom(null);
                       setActiveCustomPaletteId(null);
                       onChangePalette(e.target.value);
                     }}
@@ -992,7 +1110,7 @@ export function Shell({
               <Keyboard size={14} aria-hidden="true" />
               <kbd>?</kbd>
             </button>
-            <SyncStatusIndicator demoMode={demoMode} />
+            <SyncStatusIndicator demoMode={demoMode} role={role} />
             {role === 'teacher' ? (
               <TeacherAvatarGlyph avatar={teacherAvatar} size={30} />
             ) : (
@@ -1137,11 +1255,14 @@ export function Shell({
                   userId={profile.display_name || 'workspace'}
                   activeCustomId={activeCustomPaletteId}
                   onSelectCustomPalette={(pal) => {
-                    applyCustomPaletteToDom(pal);
+                    if (document.documentElement.getAttribute('data-custom-palette') !== pal.id) {
+                      applyCustomPaletteToDom(pal);
+                    }
                     setActiveCustomPaletteId(pal.id);
                   }}
                   onClearCustomPalette={() => {
                     applyCustomPaletteToDom(null);
+                    applySemanticPaletteToDom(null);
                     setActiveCustomPaletteId(null);
                   }}
                 />

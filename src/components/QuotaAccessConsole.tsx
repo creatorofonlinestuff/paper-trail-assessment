@@ -37,8 +37,8 @@ export function QuotaAccessConsole() {
   const [adminBusy, setAdminBusy] = useState(false);
 
   // Admin policy draft
-  const [strangerCap, setStrangerCap] = useState('5');
-  const [standardCap, setStandardCap] = useState('20');
+  const [strangerCap, setStrangerCap] = useState('40');
+  const [standardCap, setStandardCap] = useState('100');
   const [approvedCap, setApprovedCap] = useState('250');
   const [lockStrangers, setLockStrangers] = useState(false);
 
@@ -55,8 +55,8 @@ export function QuotaAccessConsole() {
           const aJson = await aResp.json().catch(() => null);
           if (aResp.ok && aJson) {
             setAdminData(aJson);
-            setStrangerCap(String(aJson.policy?.strangerDailyLimit ?? 5));
-            setStandardCap(String(aJson.policy?.standardDailyLimit ?? 20));
+            setStrangerCap(String(aJson.policy?.strangerDailyLimit ?? 40));
+            setStandardCap(String(aJson.policy?.standardDailyLimit ?? 100));
             setApprovedCap(String(aJson.policy?.defaultApprovedDailyLimit ?? 250));
             setLockStrangers(Boolean(aJson.policy?.lockStrangersCompletely));
           }
@@ -290,7 +290,7 @@ export function QuotaAccessConsole() {
               ) : (
                 <p className="small-help" style={{ margin: 0 }}>
                   <Lock size={12} style={{ display: 'inline', marginRight: 4 }} />
-                  Guest sessions are limited to {statusData?.policySummary?.strangerDailyLimit ?? 5} AI prompts/day. Sign
+                  Guest sessions are limited to {statusData?.policySummary?.strangerDailyLimit ?? 40} AI prompts/day. Sign
                   in with Google to unlock standard access or request owner approval.
                 </p>
               )}

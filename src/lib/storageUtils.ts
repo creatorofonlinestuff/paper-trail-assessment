@@ -30,8 +30,8 @@ export function initials(name = ''): string {
   );
 }
 
-export function activeAttemptKey(userId: string) {
-  return 'papertrail:active-attempt:' + userId;
+export function activeAttemptKey(userId: string, assessmentId?: string) {
+  return 'papertrail:active-attempt:' + userId + (assessmentId ? ':' + assessmentId : '');
 }
 
 export function attemptDraftKey(attemptId: string) {

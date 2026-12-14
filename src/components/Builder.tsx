@@ -4630,8 +4630,11 @@ export function Builder({
                         <select
                           disabled={lockQuestions}
                           value={difficulty}
-                          onChange={(e) => setDifficulty(e.target.value as 'balanced' | 'rigorous' | 'toughest' | 'crusher')}
+                          onChange={(e) => setDifficulty(e.target.value as any)}
                         >
+                          <option value="Standard">Standard</option>
+                          <option value="Honors">Honors</option>
+                          <option value="Rigorous">Rigorous</option>
                           <option value="crusher">School-Paper Crusher (Beyond-School Tough + Coach)</option>
                           <option value="toughest">Toughest from scratch (Challenge)</option>
                           <option value="rigorous">Rigorous exam standard</option>

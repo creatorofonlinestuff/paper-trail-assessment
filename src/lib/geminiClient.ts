@@ -1012,3 +1012,75 @@ export async function generateSourceStudyKit(params: {
   return payload;
 }
 
+
+export interface AiEngineStatusInfo {
+  ok: boolean;
+  activeProvider: string;
+  activeLabel: string;
+  activeModel: string;
+  activeLatencyMs?: number | null;
+  configuredCount?: number;
+  providers: Array<{
+    id: string;
+    label: string;
+    model: string;
+    configured: boolean;
+    available?: boolean;
+    healthScore?: number;
+    lastLatencyMs?: number | null;
+    avgLatencyMs?: number | null;
+    cooldownRemainingSec?: number;
+  }>;
+}
+
+export async function fetchAiEngineStatus(): Promise<AiEngineStatusInfo | null> {
+  try {
+    const resp = await fetch('/api/ai/engine-status');
+    if (!resp.ok) return null;
+    return (await resp.json()) as AiEngineStatusInfo;
+  } catch {
+    return null;
+  }
+}
+
+export async function requestInstantStudentAudit(payload: Record<string, unknown>) {
+  const resp = await fetch('/api/ai/instant-student-audit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || 'Could not compute instant audit.');
+  }
+  return data;
+}
+
+export async function requestPracticeWeakSpot(payload: {
+  prompt: string;
+  subject?: string;
+  command_term?: string;
+  marks?: number;
+  misconception?: string;
+  answer_key?: string;
+}) {
+  const resp = await fetch('/api/ai/practice-weak-spot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || 'Could not generate practice variant.');
+  }
+  return data as {
+    provider: string;
+    model: string;
+    latency_ms: number;
+    practice_prompt: string;
+    command_term: string;
+    marks: number;
+    guided_hints: string[];
+    model_solution: string;
+  };
+}

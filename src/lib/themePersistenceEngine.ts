@@ -252,7 +252,7 @@ export function encodeCompactCustomPaletteForProfile(
 ): string {
   const cleanPreset = String(presetPaletteId || DISPLAY_DEFAULTS.palette).split('::')[0] || DISPLAY_DEFAULTS.palette;
   if (!customTheme) return cleanPreset;
-  const compact = {
+  const compact: Record<string, string> = {
     b: cleanPreset,
     id: String(customTheme.id || `custom_${Date.now()}`).slice(0, 48),
     n: String(customTheme.name || 'Custom').slice(0, 48),
@@ -263,6 +263,11 @@ export function encodeCompactCustomPaletteForProfile(
     i: normalizeHex(customTheme.ink || '#F8F6F1'),
     src: customTheme.source || 'custom',
   };
+  if (customTheme.primary && isValidHex(customTheme.primary)) compact.p = normalizeHex(customTheme.primary);
+  if (customTheme.secondary && isValidHex(customTheme.secondary)) compact.sec = normalizeHex(customTheme.secondary);
+  if (customTheme.success && isValidHex(customTheme.success)) compact.ok = normalizeHex(customTheme.success);
+  if (customTheme.warning && isValidHex(customTheme.warning)) compact.w = normalizeHex(customTheme.warning);
+  if (customTheme.error && isValidHex(customTheme.error)) compact.e = normalizeHex(customTheme.error);
   return `${PROFILE_PREFIX}${JSON.stringify(compact)}`;
 }
 
@@ -289,6 +294,11 @@ export function decodeProfilePalettePayload(rawPalette?: string | null): {
         surface: normalizeHex(parsed.s),
         accent: normalizeHex(parsed.a),
         ink: parsed.i ? normalizeHex(parsed.i) : undefined,
+        primary: parsed.p ? normalizeHex(parsed.p) : undefined,
+        secondary: parsed.sec ? normalizeHex(parsed.sec) : undefined,
+        success: parsed.ok ? normalizeHex(parsed.ok) : undefined,
+        warning: parsed.w ? normalizeHex(parsed.w) : undefined,
+        error: parsed.e ? normalizeHex(parsed.e) : undefined,
         source: parsed.src === 'ai' ? 'ai' : 'custom',
         createdAt: Date.now(),
       };

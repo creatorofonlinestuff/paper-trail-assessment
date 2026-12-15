@@ -107,11 +107,12 @@ export default function App() {
       } else if (action === 'toggle_sidebar') {
         window.dispatchEvent(new CustomEvent('papertrail:toggle-sidebar'));
       } else if (action === 'toggle_theme') {
-        const currentDark = /night|midnight|obsidian|charcoal|dark/i.test(palette);
-        const nextPalette = currentDark ? 'espresso-gold' : 'midnight-ink';
+        const currentDark = /night|midnight|obsidian|charcoal|dark|espresso|petrol|prussian|velvet|graphite/i.test(palette);
+        const nextPalette = currentDark ? 'oxford-ink' : 'nordic-midnight';
         setPalette(nextPalette);
         try {
-          document.documentElement.setAttribute('data-palette', nextPalette);
+          document.documentElement.setAttribute('data-app-palette', nextPalette);
+          window.localStorage.setItem('papertrail:last-palette', nextPalette);
         } catch {}
       }
     };
@@ -395,13 +396,22 @@ export default function App() {
 
   useEffect(() => {
     if (!profile?.id) {
-      document.documentElement.setAttribute('data-app-palette', DISPLAY_DEFAULTS.palette);
+      const existing = document.documentElement.getAttribute('data-app-palette');
+      if (!existing) {
+        document.documentElement.setAttribute('data-app-palette', DISPLAY_DEFAULTS.palette);
+      }
+      const pendingCustom = readPersistedActiveTheme();
+      if (pendingCustom) {
+        applyCustomPaletteToDom(pendingCustom);
+      }
       return;
     }
     const local = readLocalJson<any>(displayPreferencesKey(profile.id)) || {};
     const resolvedPalette = normalizePalette(local.palette || profile.palette);
     const localCustom = readPersistedActiveTheme(profile.id);
-    const resolvedCustom = localCustom || ((profile as any).custom_theme as PersistedCustomTheme | null) || null;
+    const resolvedCustom =
+      localCustom ||
+      (local.customPaletteId === null ? null : ((profile as any).custom_theme as PersistedCustomTheme | null) || null);
     if (resolvedCustom) {
       applyCustomPaletteToDom(resolvedCustom);
       persistActiveThemeLocally(resolvedCustom, profile.id);

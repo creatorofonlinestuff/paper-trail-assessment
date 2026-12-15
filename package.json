@@ -28,7 +28,7 @@
     "express": "^4.21.2",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
-      "jose": "^5.9.6",
+    "jose": "^5.9.6",
     "jspdf": "^4.2.1",
     "jszip": "^3.10.2",
     "katex": "^0.19.1",
@@ -39,6 +39,7 @@
     "pg": "^8.23.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "react-is": "^19.3.1",
     "react-markdown": "^10.1.0",
     "recharts": "^3.11.3",
     "rehype-katex": "^7.0.1",
@@ -47,11 +48,11 @@
     "vite": "^8.3.0",
     "ws": "^8.23.1"
   },
-    "overrides": {
+  "overrides": {
     "jose": "^5.9.6"
   },
-
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -59,7 +60,6 @@
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

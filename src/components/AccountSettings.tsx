@@ -200,6 +200,15 @@ function DisplayPreferences({
     saveDisplayPreferences(profile.id, preferences);
   }, [profile.id, preferences]);
 
+  useEffect(() => {
+    const onCustomThemeSync = (e: Event) => {
+      const theme = (e as CustomEvent<{ theme?: { id: string } | null }>)?.detail?.theme ?? null;
+      setPreferences((current) => ({ ...current, customPaletteId: theme?.id ?? null }));
+    };
+    window.addEventListener('papertrail:custom-theme-change', onCustomThemeSync);
+    return () => window.removeEventListener('papertrail:custom-theme-change', onCustomThemeSync);
+  }, []);
+
   const update = (key: keyof DisplayPrefs, value: string | boolean | number | null) => {
     setPreferences((current) => ({ ...current, [key]: value }));
     if (key === 'palette' && typeof value === 'string') {

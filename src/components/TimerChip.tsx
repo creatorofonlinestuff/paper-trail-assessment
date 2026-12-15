@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Clock3, Hourglass, Infinity as InfinityIcon, Lock, Pause } from 'lucide-react';
+import { AlertTriangle, Clock3, Eye, EyeOff, Hourglass, Infinity as InfinityIcon, Lock, Pause } from 'lucide-react';
 import type { ComputedTimerState } from '../lib/examTimingEngine';
 
 interface TimerChipProps {
@@ -8,6 +8,19 @@ interface TimerChipProps {
   extraTimeMinutes?: number;
   paceHint?: string;
   milestoneAnnouncement?: string;
+  hideSeconds?: boolean;
+  onToggleHideSeconds?: () => void;
+}
+
+function formatTimerLabel(timerState: ComputedTimerState, hideSeconds: boolean): string {
+  if (!hideSeconds || timerState.isUntimed || timerState.remainingSeconds == null) {
+    return timerState.primaryLabel;
+  }
+  const rem = Math.max(0, Math.floor(timerState.remainingSeconds));
+  const hrs = Math.floor(rem / 3600);
+  const mins = Math.ceil((rem % 3600) / 60);
+  if (hrs > 0) return `${hrs}h ${String(mins % 60).padStart(2, '0')}m`;
+  return `${Math.max(0, Math.ceil(rem / 60))}m`;
 }
 
 export function TimerChip({
@@ -16,8 +29,18 @@ export function TimerChip({
   extraTimeMinutes = 0,
   paceHint = '',
   milestoneAnnouncement = '',
+  hideSeconds = false,
+  onToggleHideSeconds,
 }: TimerChipProps) {
-  const { state, isUntimed, primaryLabel, secondaryLabel, progressFraction, ariaLabel } = timerState;
+  const { state, isUntimed, secondaryLabel, progressFraction, ariaLabel, remainingSeconds } = timerState;
+  const remSec = remainingSeconds ?? Infinity;
+  const thresholdClass =
+    !isUntimed && remSec <= 120
+      ? 'timer-critical-pulse'
+      : !isUntimed && remSec <= 600
+        ? 'timer-amber-warn'
+        : '';
+  const displayLabel = formatTimerLabel(timerState, hideSeconds);
 
   const IconComponent =
     state === 'none'
@@ -40,6 +63,7 @@ export function TimerChip({
         className={
           'timer-chip ' +
           `timer-state-${state} ` +
+          `${thresholdClass} ` +
           (calmTimer ? 'timer-calm ' : '') +
           (state === 'warning' || state === 'urgent' ? 'urgent' : '')
         }
@@ -58,8 +82,22 @@ export function TimerChip({
         }
       >
         <IconComponent size={16} aria-hidden="true" className="timer-chip-icon" />
-        <strong className="timer-chip-primary">{primaryLabel}</strong>
+        <strong className="timer-chip-primary">{displayLabel}</strong>
         {secondaryLabel && <span className="timer-chip-secondary">{secondaryLabel}</span>}
+        {!isUntimed && onToggleHideSeconds && (
+          <button
+            type="button"
+            className="timer-sec-toggle"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleHideSeconds();
+            }}
+            title={hideSeconds ? 'Show seconds' : 'Hide seconds'}
+            aria-label={hideSeconds ? 'Show seconds' : 'Hide seconds'}
+          >
+            {hideSeconds ? <Eye size={12} /> : <EyeOff size={12} />}
+          </button>
+        )}
         {!isUntimed && state !== 'ended' && (
           <span className="timer-chip-track" aria-hidden="true">
             <span className="timer-chip-fill" style={{ width: `${pct}%` }} />

@@ -31,6 +31,11 @@ import {
 } from 'lucide-react';
 import { applyCustomPaletteToDom } from '../lib/customPaletteEngine';
 import { applySemanticPaletteToDom } from '../lib/hybridPaletteEngine';
+import {
+  clearPersistedActiveTheme,
+  persistActiveThemeLocally,
+  readPersistedActiveTheme,
+} from '../lib/themePersistenceEngine';
 import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
 import {
@@ -843,7 +848,11 @@ export function Shell({
   const teacherAvatar = useTeacherAvatar(undefined, profile.display_name);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [paletteStudioOpen, setPaletteStudioOpen] = useState(false);
-  const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(null);
+  const [activeCustomTheme, setActiveCustomTheme] = useState<{ id: string; name: string } | null>(() => {
+    const t = readPersistedActiveTheme(profile.id);
+    return t ? { id: t.id, name: t.name } : null;
+  });
+  const activeCustomPaletteId = activeCustomTheme?.id || null;
   const sidebarOwnerKey = profile.id || profile.display_name || 'user';
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     const saved = loadSidebarCollapsed(sidebarOwnerKey, role);
@@ -880,6 +889,10 @@ export function Shell({
   useEffect(() => {
     const openStudio = () => setPaletteStudioOpen(true);
     const onToggleSidebarEvt = () => toggleSidebar();
+    const onCustomThemeSync = (e: Event) => {
+      const theme = (e as CustomEvent<{ theme?: { id: string; name: string } | null }>)?.detail?.theme ?? null;
+      setActiveCustomTheme(theme ? { id: theme.id, name: theme.name } : null);
+    };
     const onEscapeDrawer = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && mobileDrawerOpen) {
         setMobileDrawerOpen(false);
@@ -888,10 +901,12 @@ export function Shell({
     };
     window.addEventListener('papertrail:open-palette-studio', openStudio);
     window.addEventListener('papertrail:toggle-sidebar', onToggleSidebarEvt);
+    window.addEventListener('papertrail:custom-theme-change', onCustomThemeSync);
     window.addEventListener('keydown', onEscapeDrawer);
     return () => {
       window.removeEventListener('papertrail:open-palette-studio', openStudio);
       window.removeEventListener('papertrail:toggle-sidebar', onToggleSidebarEvt);
+      window.removeEventListener('papertrail:custom-theme-change', onCustomThemeSync);
       window.removeEventListener('keydown', onEscapeDrawer);
     };
   }, [toggleSidebar, mobileDrawerOpen]);
@@ -1058,14 +1073,22 @@ export function Shell({
                   <span className="sr-only">Theme palette</span>
                   <select
                     aria-label="Theme palette"
-                    value={palette || 'espresso-gold'}
+                    value={activeCustomTheme ? `__custom__:${activeCustomTheme.id}` : palette || 'espresso-gold'}
                     onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.startsWith('__custom__:')) return;
+                      clearPersistedActiveTheme(profile.id);
                       applyCustomPaletteToDom(null);
                       applySemanticPaletteToDom(null);
-                      setActiveCustomPaletteId(null);
-                      onChangePalette(e.target.value);
+                      setActiveCustomTheme(null);
+                      onChangePalette(val);
                     }}
                   >
+                    {activeCustomTheme && (
+                      <option value={`__custom__:${activeCustomTheme.id}`}>
+                        AI / Custom: {activeCustomTheme.name}
+                      </option>
+                    )}
                     {USER_PALETTES.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -1252,18 +1275,22 @@ export function Shell({
             <div className="pt-modal-body">
               <React.Suspense fallback={<p className="muted-copy">Loading Palette Studio…</p>}>
                 <LazyPaletteStudio
-                  userId={profile.display_name || 'workspace'}
+                  userId={profile.id || profile.display_name || 'workspace'}
                   activeCustomId={activeCustomPaletteId}
                   onSelectCustomPalette={(pal) => {
+                    const saved = persistActiveThemeLocally(pal, profile.id);
                     if (document.documentElement.getAttribute('data-custom-palette') !== pal.id) {
                       applyCustomPaletteToDom(pal);
                     }
-                    setActiveCustomPaletteId(pal.id);
+                    setActiveCustomTheme({ id: pal.id, name: pal.name });
+                    window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: saved } }));
                   }}
                   onClearCustomPalette={() => {
+                    clearPersistedActiveTheme(profile.id);
                     applyCustomPaletteToDom(null);
                     applySemanticPaletteToDom(null);
-                    setActiveCustomPaletteId(null);
+                    setActiveCustomTheme(null);
+                    window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
                   }}
                 />
               </React.Suspense>

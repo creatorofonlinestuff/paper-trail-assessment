@@ -33,6 +33,7 @@ import {
   completeChatTextWithFallback,
   completeJsonWithFallback,
   extractJsonFromText,
+  getGatewayStatus,
   type AiProviderId,
   type AiTaskKind,
 } from './src/server/aiGateway.ts';
@@ -701,13 +702,20 @@ function buildLearningTask(
 
   if (task === 'answer_guides') {
     const questionsList = Array.isArray(body.questions) ? body.questions.slice(0, 20) : [];
+    const programme = String(body.programme || body.ib_programme || 'MYP 4–5');
+    const board = inferCurriculumBoard(programme, String(body.board || ''));
+    const boardRules = boardExaminerRules(board);
     return {
       systemInstruction:
-        'You are an academic rubric & answer-key assistant. For each question, produce a concise, accurate model ' +
-        'answer_key (for objective questions, state the exact expected answer; for open questions, list key marking ' +
-        'points) and a student-friendly self-check explanation.',
+        `You are a Chief Examiner (${board} · ${programme}) authoring official, zero-ambiguity markschemes and diagnostic explanations.\n` +
+        `${boardRules}\n` +
+        'CRITICAL MARKSCHEME RULES:\n' +
+        '1. Match the exact mark weight of each question: for multi-mark items, itemize explicit mark points (e.g., M1, A1, B1, or Criterion strand bullets summing EXACTLY to `marks`).\n' +
+        '2. Enforce command-term precision: "Evaluate" / "To what extent" MUST include balanced counter-arguments + justified judgment; "Analyse" MUST link cause -> mechanism -> effect; "Calculate" MUST show formula, substitution, intermediate precision, final 3 s.f. (unless stated), and S.I. units.\n' +
+        '3. Explicitly state `Do NOT credit:` trap warnings for superficial definitions, missing units, or plot summary.\n' +
+        '4. Format math in `$...$` / `$$...$$` LaTeX and comparative mark tables in clean Markdown (`| Mark | Requirement | Reject if |`).',
       prompt:
-        `Subject: ${body.subject || 'General'}\nGrade: ${body.grade || 'General'}\nTopic: ${body.topic || 'General'}\n\n` +
+        `Board: ${board} · Programme: ${programme}\nSubject: ${body.subject || 'General'}\nGrade: ${body.grade || 'General'}\nTopic: ${body.topic || 'General'}\n\n` +
         `Questions:\n${JSON.stringify(
           questionsList.map((q: Record<string, unknown>, index: number) => ({
             index,
@@ -972,9 +980,9 @@ function buildLearningTask(
   if (task === 'study_guide') {
     return {
       systemInstruction:
-        'You are a metacognitive study coach grounded in self-regulated learning and error analysis. ' +
-        "Analyze the student's missed or lower-scoring questions and feedback to identify up to 3 high-leverage focus areas " +
-        'and create up to 6 targeted retrieval-practice flashcards so the student knows exactly what to study next.',
+        'You are a Chief-Examiner Error-Diagnostic Study Architect grounded in self-regulated retrieval practice and markscheme forensics. ' +
+        'Audit the student\'s missed or lower-scoring responses strictly against the markscheme requirements: pinpoint WHY marks were lost (command-term failure, missing unit/step, unsubstantiated claim, or conceptual misconception), ' +
+        'identify up to 3 highest-leverage recovery targets ordered by recoverable marks, and author up to 6 atomic active-recall flashcards (with explicit trap alerts on the back). Never give generic study platitudes.',
       prompt:
         `Assessment: ${body.title || 'Paper'}\nSubject: ${body.subject || 'General'}\n` +
         `Questions & outcomes:\n${JSON.stringify((Array.isArray(body.items) ? body.items : []).slice(0, 12))}`,
@@ -1948,7 +1956,10 @@ async function startServer() {
       browserViewMode: 1,
     });
     res.setHeader('Content-Type', 'application/seb');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
     res.setHeader('Content-Disposition', 'attachment; filename="Papertrail_Universal_Terminal.seb"');
     res.send(xml);
   });
@@ -2136,7 +2147,10 @@ async function startServer() {
       });
 
       res.setHeader('Content-Type', 'application/seb');
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.setHeader('Surrogate-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${rec.testCode}_${rec.studentCode}.seb"`);
       res.send(xml);
     } catch (error: any) {
@@ -2444,7 +2458,10 @@ async function startServer() {
       });
 
       res.setHeader('Content-Type', 'application/seb');
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.setHeader('Surrogate-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${cleanCode}.seb"`);
       res.send(xml);
     } catch (error: any) {
@@ -5785,8 +5802,9 @@ async function startServer() {
         systemInstruction:
           `You are a Principal Examination Setter (${board}). Output a complete, publication-grade exam JSON strictly respecting the section count, question counts per section, exact marks totals per section, and ${useCriteria ? 'criterion point targets' : 'points-only allocations'}. ` +
           `${boardUpdatesBrief} ` +
-          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). Include a crisp, encouraging `coach_tip` hinting at the first analytical pivot on tough items. ' +
+          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). Include an explicit uppercase `command_term` (e.g., "ANALYZE", "EVALUATE", "EXPLAIN", "CALCULATE", "COMPARE", "JUSTIFY", "DISCUSS") on every gradable question, and a crisp, encouraging `coach_tip` hinting at the first analytical pivot on tough items. ' +
           'Format ALL equations strictly with LaTeX `$...$` or `$$...$$` and quantitative/rubric data as valid Markdown tables (`| Col | Col |`). ' +
+          'Author a rigorous step-by-step `answer_key` (explicit M1/A1/B1 or criterion value points summing to `marks`) so automated and examiner grading are 100% auditable. ' +
           'Whenever reference documents were provided, synthesize UNSEEN original scenarios & numbers while tagging each question’s `source_trace` with the exact reference doc/concept it targets.',
         thinkingLevel: blueprintDifficulty === 'crusher' || blueprintDifficulty === 'toughest' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
@@ -5807,6 +5825,7 @@ async function startServer() {
                   prompt: { type: Type.STRING },
                   source: { type: Type.STRING },
                   source_trace: { type: Type.STRING },
+                  command_term: { type: Type.STRING },
                   question_type: {
                     type: Type.STRING,
                     enum: [
@@ -5861,7 +5880,12 @@ async function startServer() {
           `Subject: ${subject} (${programme})\nCurrent question (${q.label || 'Q'}, ${q.marks || 4} marks, type ${q.question_type || 'long'}):\n` +
           `Prompt: ${q.prompt || ''}\nMarkscheme: ${q.answer_key || ''}\n\nTeacher regeneration direction: ${instruction}`,
         systemInstruction:
-          'Regenerate this single assessment question so it tests the same target skill at the exact same mark weighting with completely fresh wording/data, clean `$...$` LaTeX math, and a step-by-step markscheme.',
+          'You are a Senior Examination Setter generating a strict, anti-leak isomorphic variant of a single question. ' +
+          'MANDATORY CONSTRAINTS:\n' +
+          '1. Preserve the EXACT mark weighting, question_type, and cognitive demand / command term ("Evaluate", "Analyse", "Show that", "Calculate", etc.).\n' +
+          '2. Replace all numbers, datasets, names, or scenario contexts with fresh unseen equivalents so memorized answers cannot transfer.\n' +
+          '3. Ensure mathematical/scientific expressions use clean `$...$` / `$$...$$` LaTeX and tabular data uses valid Markdown tables.\n' +
+          '4. Author a rigorous step-by-step `answer_key` (M1/A1/B1 or criterion value-points summing exactly to `marks`, plus common trap deductions), an explicit uppercase `command_term`, and a crisp `explanation`.',
         thinkingLevel: ThinkingLevel.LOW,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -5872,6 +5896,7 @@ async function startServer() {
               properties: {
                 prompt: { type: Type.STRING },
                 source: { type: Type.STRING },
+                command_term: { type: Type.STRING },
                 options: { type: Type.ARRAY, items: { type: Type.STRING } },
                 marks: { type: Type.NUMBER },
                 bloom_level: { type: Type.STRING },
@@ -5917,11 +5942,14 @@ async function startServer() {
           `Subject Criteria: ${JSON.stringify(criteriaList)}\n` +
           `Questions, Markschemes, & Student Responses:\n${JSON.stringify(items.slice(0, 60))}`,
         systemInstruction:
-          `You are a zero-inflation Chief Examiner (${board}) producing a comprehensive marking draft for teacher review (NOT yet visible to the student until teacher approval). ` +
+          `You are a zero-inflation Chief Examiner (${board}) producing a forensic, auditable marking draft for teacher review (NOT yet visible to the student until teacher approval). ` +
           `${boardRules}\n${boardUpdates}\n` +
-          'Evaluate genuine conceptual reasoning, step-by-step application, units, command-term execution, and criterion mastery—never award points for vague prose or shallow keyword matching. ' +
-          'For each question award accurate strict marks, pinpoint specific misconceptions, give motivating breakthrough next steps showing the exact 1-step upgrade, and populate `nearest_breakthrough` with the fastest point gain available. ' +
-          'Produce an overall diagnostic summary using clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`) where relevant.',
+          'NON-NEGOTIABLE MARKING AUDIT RULES:\n' +
+          '1. Audit command-term execution FIRST: narrative/definitions on an "Analyse", "Evaluate", "Compare", or "To what extent" prompt MUST be capped at <=25% of marks.\n' +
+          '2. Audit quantitative & scientific rigor: award ZERO M-marks for unsupported final numbers without explicit working/formula; deduct A1/B1 marks immediately for missing S.I. units, wrong significant figures, or colloquial substitutes.\n' +
+          '3. Zero buzzword credit: listing domain terms without causal mechanism or source/quote evidence earns 0–1 marks. Repeating the question earns 0 marks.\n' +
+          '4. For every gradable question, quote a brief 3–7 word phrase from the student response (or flag `[BLANK]`), name the exact missing markscheme point in `misconception`, give a concrete 1-step fix in `next_step`, and set `nearest_breakthrough` to the fastest point gain available.\n' +
+          '5. Format `overall_report_markdown` with clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`).',
         thinkingLevel: ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
         ...(items.length > 15 ? { maxOutputTokens: 16384 } : {}),
@@ -5965,6 +5993,285 @@ async function startServer() {
     } catch (error: any) {
       const formatted = formatGeminiError(error, 'Comprehensive AI marking failed.');
       res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /* ---------- Instant Student Post-Exam Audit (Multi-Provider Failover + Deterministic Fallback) ---------- */
+
+  app.get('/api/ai/engine-status', (_req, res) => {
+    try {
+      const gw = getGatewayStatus();
+      const active =
+        gw.providers.find((p) => p.id === gw.activePrimary && p.available) ||
+        gw.providers.find((p) => p.configured && p.available && p.id !== 'local') ||
+        gw.providers.find((p) => p.id === 'local') || {
+          id: 'local',
+          label: 'Local Deterministic Engine',
+          model: 'papertrail-constraints-v3',
+          configured: true,
+          available: true,
+          healthScore: 100,
+          lastLatencyMs: null,
+          avgLatencyMs: null,
+          cooldownRemainingSec: 0,
+        };
+      res.json({
+        ok: true,
+        activeProvider: active.id,
+        activeLabel: active.label,
+        activeModel: active.model,
+        activeLatencyMs: active.lastLatencyMs ?? active.avgLatencyMs ?? null,
+        configuredCount: gw.configuredCount,
+        providers: gw.providers.map((p) => ({
+          id: p.id,
+          label: p.label,
+          model: p.model,
+          configured: p.configured,
+          available: p.available,
+          healthScore: p.healthScore,
+          lastLatencyMs: p.lastLatencyMs,
+          avgLatencyMs: p.avgLatencyMs,
+          cooldownRemainingSec: p.cooldownRemainingSec,
+        })),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not inspect AI engine status.' });
+    }
+  });
+
+  app.post('/api/ai/instant-student-audit', async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const paperTitle = String(req.body?.assessment_title || 'Assessment');
+      const subject = String(req.body?.subject || 'General');
+      const programme = String(req.body?.programme || 'Institutional');
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      const telemetry = req.body?.telemetry || {};
+
+      if (!items.length) {
+        res.status(400).json({ error: 'Provide at least one response item to audit.' });
+        return;
+      }
+
+      const compactItems = items.slice(0, 45).map((it: any) => ({
+        question_id: String(it.question_id || it.id || ''),
+        label: String(it.label || ''),
+        command_term: String(it.command_term || ''),
+        question_type: String(it.question_type || 'long'),
+        marks: Number(it.marks || 1),
+        prompt: String(it.prompt || '').slice(0, 800),
+        answer_key: String(it.answer_key || '').slice(0, 800),
+        student_answer: String(it.student_answer ?? '').slice(0, 2500),
+      }));
+
+      try {
+        const gwRes = await completeJsonWithFallback<{
+          question_audits: Array<{
+            question_id: string;
+            marks_awarded: number;
+            max_marks: number;
+            command_term_met: boolean;
+            feedback: string;
+            misconception: string;
+            next_step: string;
+          }>;
+          overall_summary: string;
+          integrity_note: string;
+        }>({
+          task: 'grading_evaluation',
+          systemPrompt:
+            'You are a Principal Assessment Examiner providing an instant post-exam audit directly to a candidate after submission. ' +
+            'Grade each response strictly against its `answer_key` and `command_term` (e.g. ANALYZE, EVALUATE, EXPLAIN, CALCULATE). ' +
+            'Return strict JSON with keys: question_audits (array of { question_id, marks_awarded, max_marks, command_term_met, feedback, misconception, next_step }), overall_summary, integrity_note. ' +
+            'Format mathematical expressions with `$...$`.',
+          prompt:
+            `Assessment: ${paperTitle} (${programme} · ${subject})\n` +
+            `Session Integrity Telemetry: ${JSON.stringify({
+              tabSwitches: Number(telemetry.tabSwitches || 0),
+              largePastes: Number(telemetry.largePastes || 0),
+              lockdownActive: Boolean(telemetry.lockdownActive),
+            })}\n` +
+            `Questions, Markschemes, & Student Responses:\n${JSON.stringify(compactItems)}`,
+          temperature: 0.2,
+          geminiSchema: {
+            type: Type.OBJECT,
+            properties: {
+              question_audits: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question_id: { type: Type.STRING },
+                    marks_awarded: { type: Type.NUMBER },
+                    max_marks: { type: Type.NUMBER },
+                    command_term_met: { type: Type.BOOLEAN },
+                    feedback: { type: Type.STRING },
+                    misconception: { type: Type.STRING },
+                    next_step: { type: Type.STRING },
+                  },
+                  required: ['question_id', 'marks_awarded', 'max_marks', 'command_term_met', 'feedback', 'misconception', 'next_step'],
+                },
+              },
+              overall_summary: { type: Type.STRING },
+              integrity_note: { type: Type.STRING },
+            },
+            required: ['question_audits', 'overall_summary', 'integrity_note'],
+          },
+        });
+
+        const parsed = gwRes.data || ({} as any);
+        const audits = Array.isArray(parsed.question_audits) ? parsed.question_audits : [];
+        const totalAwarded = audits.reduce((s: number, a: any) => s + (Number(a.marks_awarded) || 0), 0);
+        const totalPossible = compactItems.reduce((s: number, it: any) => s + (Number(it.marks) || 0), 0);
+        res.json({
+          provider: gwRes.provider,
+          model: gwRes.model,
+          latency_ms: gwRes.latencyMs || Date.now() - startedAt,
+          fallback_triggered: gwRes.fallbackTriggered,
+          total_awarded: totalAwarded,
+          total_possible: totalPossible,
+          percentage: totalPossible > 0 ? Math.round((totalAwarded / totalPossible) * 100) : 0,
+          question_audits: audits,
+          overall_summary: String(parsed.overall_summary || 'Audit complete.'),
+          integrity_note: String(parsed.integrity_note || 'Session integrity telemetry logged.'),
+        });
+        return;
+      } catch {
+        // Deterministic rubric/keyword fallback when all external AI providers are unavailable
+        const audits = compactItems.map((it: {
+          question_id: string;
+          label: string;
+          command_term: string;
+          question_type: string;
+          marks: number;
+          prompt: string;
+          answer_key: string;
+          student_answer: string;
+        }) => {
+          const maxMarks = Math.max(1, Number(it.marks || 1));
+          const ansStr = String(it.student_answer ?? '').trim();
+          const keyStr = String(it.answer_key ?? '').trim();
+          const qt = String(it.question_type || 'long');
+          let awarded = 0;
+          let commandMet = ansStr.length > 0;
+          if (!ansStr) {
+            awarded = 0;
+            commandMet = false;
+          } else if (['multiple_choice', 'true_false'].includes(qt)) {
+            awarded = keyStr && ansStr.toLowerCase() === keyStr.toLowerCase() ? maxMarks : 0;
+          } else if (qt === 'numeric') {
+            awarded = keyStr && parseFloat(ansStr) === parseFloat(keyStr) ? maxMarks : 0;
+          } else {
+            const keyTokens = keyStr.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+            const ansLower = ansStr.toLowerCase();
+            const hits = keyTokens.filter((w) => ansLower.includes(w)).length;
+            const ratio = keyTokens.length > 0 ? Math.min(1, hits / Math.max(2, keyTokens.length * 0.6)) : (ansStr.length >= 40 ? 0.6 : 0.3);
+            awarded = Math.round(maxMarks * ratio * 2) / 2;
+          }
+          return {
+            question_id: it.question_id,
+            marks_awarded: Math.min(maxMarks, awarded),
+            max_marks: maxMarks,
+            command_term_met: commandMet,
+            feedback: ansStr
+              ? `Evaluated against official markscheme (${awarded}/${maxMarks} marks).`
+              : 'No response submitted.',
+            misconception: ansStr ? (awarded < maxMarks ? 'Some markscheme value points were not explicitly addressed.' : 'None detected.') : 'Question left unanswered.',
+            next_step: keyStr ? `Compare your phrasing with the markscheme: ${keyStr.slice(0, 140)}` : 'Review core concept and command term requirements.',
+          };
+        });
+        const totalAwarded = audits.reduce((s: number, a: { marks_awarded: number }) => s + a.marks_awarded, 0);
+        const totalPossible = audits.reduce((s: number, a: { max_marks: number }) => s + a.max_marks, 0);
+        res.json({
+          provider: 'local',
+          model: 'deterministic-rubric-v1',
+          latency_ms: Date.now() - startedAt,
+          fallback_triggered: true,
+          total_awarded: totalAwarded,
+          total_possible: totalPossible,
+          percentage: totalPossible > 0 ? Math.round((totalAwarded / totalPossible) * 100) : 0,
+          question_audits: audits,
+          overall_summary: 'Instant rubric audit completed using deterministic local markscheme matching.',
+          integrity_note: `Session recorded ${Number(telemetry.tabSwitches || 0)} tab switch(es) and ${Number(telemetry.largePastes || 0)} large paste event(s).`,
+        });
+      }
+    } catch (error: any) {
+      const formatted = formatGeminiError(error, 'Instant student audit failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  /* ---------- Post-Exam Socratic Weak-Spot Practice Generator ---------- */
+
+  app.post('/api/ai/practice-weak-spot', async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const prompt = String(req.body?.prompt || '').trim();
+      const subject = String(req.body?.subject || 'General').trim();
+      const commandTerm = String(req.body?.command_term || 'ANALYZE').trim();
+      const marks = Math.max(1, Number(req.body?.marks || 4));
+      const misconception = String(req.body?.misconception || '').trim();
+      const answerKey = String(req.body?.answer_key || '').trim();
+
+      if (!prompt) {
+        res.status(400).json({ error: 'Provide the original question prompt to generate a practice variant.' });
+        return;
+      }
+
+      try {
+        const gwRes = await completeJsonWithFallback<{
+          practice_prompt: string;
+          command_term: string;
+          marks: number;
+          guided_hints: string[];
+          model_solution: string;
+        }>({
+          task: 'exam_generation',
+          systemPrompt:
+            'You are a Socratic Examination Tutor. Generate an isomorphic unseen practice question targeting the exact same skill and command term, ' +
+            'plus 3 progressive Socratic hints and a concise markscheme solution. Return strict JSON with keys: practice_prompt, command_term, marks, guided_hints (array of 3 strings), model_solution.',
+          prompt:
+            `Subject: ${subject}\nCommand Term: ${commandTerm}\nMarks: ${marks}\n` +
+            `Original Question: ${prompt.slice(0, 1000)}\n` +
+            `Student Gap: ${misconception || 'Missed key markscheme steps'}\n` +
+            `Original Markscheme: ${answerKey.slice(0, 600)}`,
+          temperature: 0.4,
+          geminiSchema: {
+            type: Type.OBJECT,
+            properties: {
+              practice_prompt: { type: Type.STRING },
+              command_term: { type: Type.STRING },
+              marks: { type: Type.NUMBER },
+              guided_hints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              model_solution: { type: Type.STRING },
+            },
+            required: ['practice_prompt', 'command_term', 'marks', 'guided_hints', 'model_solution'],
+          },
+        });
+        res.json({
+          provider: gwRes.provider,
+          model: gwRes.model,
+          latency_ms: gwRes.latencyMs || Date.now() - startedAt,
+          ...gwRes.data,
+        });
+      } catch {
+        res.json({
+          provider: 'local',
+          model: 'deterministic-tutor-v1',
+          latency_ms: Date.now() - startedAt,
+          practice_prompt: `[Practice Variant · ${commandTerm} · ${marks} marks] Apply the same method from the original question to a fresh scenario: ${prompt.slice(0, 220)}`,
+          command_term: commandTerm,
+          marks,
+          guided_hints: [
+            `Step 1: Identify the exact requirement of the command term "${commandTerm}".`,
+            'Step 2: State the governing formula, principle, or causal mechanism explicitly before substituting values.',
+            'Step 3: Verify units, edge cases, and link your conclusion back to the prompt.',
+          ],
+          model_solution: answerKey || 'Structure your response into clear M1 (method) and A1 (accuracy/evaluation) points.',
+        });
+      }
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not generate practice variant.' });
     }
   });
 

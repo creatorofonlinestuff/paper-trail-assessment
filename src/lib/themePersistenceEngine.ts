@@ -51,23 +51,30 @@ export function buildPersistedTheme(
     accent: pal.accent,
     ink: pal.ink,
   });
+  const resolvedPrimary = pal.primary && isValidHex(pal.primary) ? normalizeHex(pal.primary) : tokens['--action-strong'];
   const cssVars: Record<string, string> = {
     '--paper': tokens['--paper'],
     '--bg': tokens['--paper'],
+    '--color-bg': tokens['--paper'],
     '--surface': tokens['--surface'],
     '--card': tokens['--surface'],
+    '--color-surface': tokens['--surface'],
     '--soft': tokens['--soft'],
     '--surface-2': tokens['--soft'],
     '--topbar-bg': tokens['--topbar-bg'],
     '--ink': tokens['--ink'],
     '--text': tokens['--ink'],
+    '--color-text': tokens['--ink'],
     '--muted': tokens['--muted'],
+    '--color-muted': tokens['--muted'],
     '--line': tokens['--line'],
     '--line-strong': tokens['--line-strong'],
     '--border': tokens['--line'],
     '--action': tokens['--action'],
     '--accent': tokens['--action'],
-    '--action-strong': pal.primary && isValidHex(pal.primary) ? normalizeHex(pal.primary) : tokens['--action-strong'],
+    '--color-accent': tokens['--action'],
+    '--color-primary': resolvedPrimary,
+    '--action-strong': resolvedPrimary,
     '--action-soft': tokens['--action-soft'],
     '--on-action': tokens['--on-action'],
     '--aside-bg': tokens['--aside-bg'],
@@ -164,6 +171,7 @@ export function renameSavedPalette(id: string, nextName: string, userId?: string
     const updatedActive = { ...active, name: clean, updatedAt: Date.now() };
     writeLocalJson(ACTIVE_THEME_STORAGE_KEY, updatedActive);
     writeLocalJson(APP_CUSTOM_THEME_STORAGE_KEY, updatedActive);
+    writeLocalJson(ACTIVE_THEME_V1_KEY, updatedActive);
   }
   return next;
 }
@@ -252,7 +260,7 @@ export function encodeCompactCustomPaletteForProfile(
 ): string {
   const cleanPreset = String(presetPaletteId || DISPLAY_DEFAULTS.palette).split('::')[0] || DISPLAY_DEFAULTS.palette;
   if (!customTheme) return cleanPreset;
-  const compact: Record<string, string> = {
+  const compact = {
     b: cleanPreset,
     id: String(customTheme.id || `custom_${Date.now()}`).slice(0, 48),
     n: String(customTheme.name || 'Custom').slice(0, 48),
@@ -263,11 +271,6 @@ export function encodeCompactCustomPaletteForProfile(
     i: normalizeHex(customTheme.ink || '#F8F6F1'),
     src: customTheme.source || 'custom',
   };
-  if (customTheme.primary && isValidHex(customTheme.primary)) compact.p = normalizeHex(customTheme.primary);
-  if (customTheme.secondary && isValidHex(customTheme.secondary)) compact.sec = normalizeHex(customTheme.secondary);
-  if (customTheme.success && isValidHex(customTheme.success)) compact.ok = normalizeHex(customTheme.success);
-  if (customTheme.warning && isValidHex(customTheme.warning)) compact.w = normalizeHex(customTheme.warning);
-  if (customTheme.error && isValidHex(customTheme.error)) compact.e = normalizeHex(customTheme.error);
   return `${PROFILE_PREFIX}${JSON.stringify(compact)}`;
 }
 
@@ -294,11 +297,6 @@ export function decodeProfilePalettePayload(rawPalette?: string | null): {
         surface: normalizeHex(parsed.s),
         accent: normalizeHex(parsed.a),
         ink: parsed.i ? normalizeHex(parsed.i) : undefined,
-        primary: parsed.p ? normalizeHex(parsed.p) : undefined,
-        secondary: parsed.sec ? normalizeHex(parsed.sec) : undefined,
-        success: parsed.ok ? normalizeHex(parsed.ok) : undefined,
-        warning: parsed.w ? normalizeHex(parsed.w) : undefined,
-        error: parsed.e ? normalizeHex(parsed.e) : undefined,
         source: parsed.src === 'ai' ? 'ai' : 'custom',
         createdAt: Date.now(),
       };

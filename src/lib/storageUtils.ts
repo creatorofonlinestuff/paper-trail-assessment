@@ -144,21 +144,10 @@ export function normalizePalette(value?: string): string {
 
 export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs) {
   const normalizedPalette = normalizePalette(preferences.palette);
-  const existingLocal = readLocalJson<Partial<DisplayPrefs>>(displayPreferencesKey(userId)) || {};
-  const resolvedCustomId =
-    preferences.customPaletteId !== undefined
-      ? preferences.customPaletteId
-      : existingLocal.customPaletteId ?? null;
-  const cleanPrefs = { ...preferences, palette: normalizedPalette, customPaletteId: resolvedCustomId };
+  const cleanPrefs = { ...preferences, palette: normalizedPalette };
   writeLocalJson(displayPreferencesKey(userId), cleanPrefs);
   try {
     window.localStorage.setItem('papertrail:last-palette', normalizedPalette);
-    window.localStorage.setItem('papertrail:last-display-prefs', JSON.stringify({
-      textSize: cleanPrefs.textSize || 'regular',
-      lineSpacing: cleanPrefs.lineSpacing || 'comfortable',
-      contrast: cleanPrefs.contrast || 'standard',
-      typeface: cleanPrefs.typeface || 'sans',
-    }));
   } catch {}
   const root = document.documentElement;
   root.dataset.appTextSize = cleanPrefs.textSize || 'regular';
@@ -168,30 +157,26 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
   root.dataset.appReadingRuler = cleanPrefs.readingRuler ? 'on' : 'off';
   root.dataset.appPalette = normalizedPalette;
   if (typeof window !== 'undefined') {
+    const activeDirect =
+      readLocalJson<any>('papertrail_active_theme_v1') ||
+      readLocalJson<any>('app_custom_theme_v1') ||
+      readLocalJson<any>('papertrail_active_theme');
     if (cleanPrefs.customPaletteId) {
       const saved = [
         ...(readLocalJson<any[]>(`papertrail:custom-palettes:${userId}`) || []),
         ...(readLocalJson<any[]>('papertrail_saved_palettes') || []),
       ];
-      const activeDirect =
-        readLocalJson<any>('papertrail_active_theme_v1') ||
-        readLocalJson<any>('app_custom_theme_v1') ||
-        readLocalJson<any>('papertrail_active_theme');
       const found =
         (activeDirect?.id === cleanPrefs.customPaletteId ? activeDirect : null) ||
         saved.find((p) => p?.id === cleanPrefs.customPaletteId) ||
-        (activeDirect?.canvas && activeDirect?.surface && activeDirect?.accent ? activeDirect : null);
+        activeDirect;
       if (found) {
         import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
           applyCustomPaletteToDom(found);
         }).catch(() => {});
       }
-    } else if (preferences.customPaletteId === null && (root.dataset.appCustomPalette || root.dataset.customPalette)) {
-      const stillActive =
-        readLocalJson<any>('papertrail_active_theme_v1') ||
-        readLocalJson<any>('app_custom_theme_v1') ||
-        readLocalJson<any>('papertrail_active_theme');
-      if (!stillActive) {
+    } else if (root.dataset.appCustomPalette || root.dataset.customPalette) {
+      if (!activeDirect) {
         import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
           applyCustomPaletteToDom(null);
         }).catch(() => {});

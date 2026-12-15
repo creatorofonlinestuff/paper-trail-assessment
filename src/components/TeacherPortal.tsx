@@ -123,6 +123,15 @@ import {
 } from '../lib/gradingValidator';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { QuestionBankManager } from './QuestionBankManager';
+import {
+  CustomExamGeneratorModal,
+  type CustomPaperGeneratorDraft,
+} from './CustomExamGeneratorModal';
+import {
+  buildStudentAssessmentReportHtml,
+  printStudentAssessmentReportHtml,
+} from '../lib/studentReportPdfEngine';
+import { saveTrainingRecord } from '../lib/trainingBankEngine';
 
 export function TeacherPortal({
   profile,
@@ -159,6 +168,15 @@ export function TeacherPortal({
   const [chosenAssessment, setChosenAssessment] = useState('');
   const [activeAttempt, setActiveAttempt] = useState<any>(null);
   const [quickMakerOpen, setQuickMakerOpen] = useState(false);
+  const [customGenOpen, setCustomGenOpen] = useState(false);
+  const [customGenBase, setCustomGenBase] = useState<any>(null);
+  const [customGenMode, setCustomGenMode] = useState<'scratch' | 'variant' | 'weakness'>('scratch');
+  const [trainingBanner, setTrainingBanner] = useState<{
+    title: string;
+    subject: string;
+    board?: string;
+    questions: any[];
+  } | null>(null);
   const [copyPaperOpen, setCopyPaperOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<any>(null);
   const [deleting, setDeleting] = useState(false);
@@ -251,6 +269,16 @@ export function TeacherPortal({
     showNotice(`Structured "${draft.title}" into neat sections. Review and save when ready.`, 'success');
   };
 
+  const handleCustomExamGenerated = (draft: CustomPaperGeneratorDraft) => {
+    setCustomGenOpen(false);
+    setActiveAttempt(null);
+    setBuilder({ isNew: true, initialDraft: draft });
+    showNotice(
+      `Generated "${draft.title}" with sections, marks, and markscheme — open in editor for quick tweaks.`,
+      'success',
+    );
+  };
+
   useEffect(() => {
     const onShortcut = (evt: Event) => {
       const action = (evt as CustomEvent<{ action?: string }>)?.detail?.action;
@@ -310,6 +338,51 @@ export function TeacherPortal({
           {notice}
         </Notice>
       )}
+      {trainingBanner && !builder && (
+        <div className="training-optin-banner" role="region" aria-label="AI Training Bank contribution">
+          <div>
+            <strong>Train future custom papers with &ldquo;{trainingBanner.title}&rdquo;?</strong>
+            <span>
+              Allow Papertrail AI to use this test&apos;s vetted questions and markscheme to calibrate future custom exams.
+            </span>
+          </div>
+          <div className="training-optin-actions">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={async () => {
+                saveTrainingRecord({
+                  title: trainingBanner.title,
+                  subject: trainingBanner.subject,
+                  board: trainingBanner.board,
+                  questions: trainingBanner.questions,
+                });
+                const firstQ = trainingBanner.questions.find((q: any) => q?.prompt && q.question_type !== 'section');
+                if (firstQ) {
+                  await workspace
+                    .createAiTrainingExample?.({
+                      subject: trainingBanner.subject,
+                      programme: trainingBanner.board || 'MYP 4–5',
+                      question_prompt: String(firstQ.prompt || '').slice(0, 600),
+                      markscheme: String(firstQ.answer_key || '').slice(0, 600),
+                      student_sample: 'Vetted assessment reference item',
+                      awarded_score: `${firstQ.marks || 4} / ${firstQ.marks || 4}`,
+                      examiner_notes: `Added from saved assessment "${trainingBanner.title}"`,
+                    })
+                    .catch(() => {});
+                }
+                setTrainingBanner(null);
+                showNotice('Saved to your AI Training Bank for future paper generation.', 'success');
+              }}
+            >
+              <Check size={14} /> Yes, add to Training Bank
+            </Button>
+            <Button type="button" variant="quiet" onClick={() => setTrainingBanner(null)}>
+              No thanks
+            </Button>
+          </div>
+        </div>
+      )}
       {builder ? (
         <Builder
           workspace={workspace}
@@ -347,6 +420,14 @@ export function TeacherPortal({
               setBuilder(null);
               await load();
               showNotice(info?.message || 'Assessment saved.', 'success');
+            }
+            if (info?.paper?.title) {
+              setTrainingBanner({
+                title: info.paper.title,
+                subject: info.paper.subject_label || info.paper.topic || 'General',
+                board: info.paper.ib_programme || 'IB MYP',
+                questions: Array.isArray((info as any).questions) ? (info as any).questions : [],
+              });
             }
             emitSyncStatus({
               phase: demoMode ? 'demo' : 'synced',
@@ -394,6 +475,11 @@ export function TeacherPortal({
                 assessments={assessments}
                 busy={busy}
                 onCreate={() => openBuilder(null)}
+                onGenerateCustom={() => {
+                  setCustomGenBase(null);
+                  setCustomGenMode('scratch');
+                  setCustomGenOpen(true);
+                }}
                 onQuickCreate={() => setQuickMakerOpen(true)}
                 onCopyPaper={() => setCopyPaperOpen(true)}
                 onEdit={openBuilder}
@@ -441,6 +527,16 @@ export function TeacherPortal({
               assessments={assessments}
               busy={busy}
               onCreate={() => openBuilder(null)}
+              onGenerateCustom={() => {
+                setCustomGenBase(null);
+                setCustomGenMode('scratch');
+                setCustomGenOpen(true);
+              }}
+              onCreateVariant={(item) => {
+                setCustomGenBase(item);
+                setCustomGenMode('variant');
+                setCustomGenOpen(true);
+              }}
               onQuickCreate={() => setQuickMakerOpen(true)}
               onCopyPaper={() => setCopyPaperOpen(true)}
               onEdit={openBuilder}
@@ -583,6 +679,17 @@ export function TeacherPortal({
         onClose={() => setCopyPaperOpen(false)}
         onConfirmDraft={handleCopyPaperConfirm}
       />
+      <CustomExamGeneratorModal
+        open={customGenOpen}
+        onClose={() => setCustomGenOpen(false)}
+        workspace={workspace}
+        assessments={assessments}
+        subjects={subjects}
+        criteria={criteria}
+        initialBaseAssessment={customGenBase}
+        initialMode={customGenMode}
+        onGenerated={handleCustomExamGenerated}
+      />
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         title="Delete assessment?"
@@ -605,6 +712,7 @@ function TeacherOverview({
   assessments,
   busy,
   onCreate,
+  onGenerateCustom,
   onQuickCreate,
   onCopyPaper,
   onEdit,
@@ -614,6 +722,7 @@ function TeacherOverview({
   assessments: any[];
   busy: boolean;
   onCreate: () => void;
+  onGenerateCustom?: () => void;
   onQuickCreate?: () => void;
   onCopyPaper?: () => void;
   onEdit?: (item: any) => void;
@@ -639,7 +748,12 @@ function TeacherOverview({
           )}
           {onQuickCreate && (
             <Button variant="secondary" onClick={onQuickCreate}>
-              <Sparkles size={16} /> 1-Click Fast Paper
+              <FilePlus2 size={16} /> 1-Click Fast Paper
+            </Button>
+          )}
+          {onGenerateCustom && (
+            <Button variant="secondary" onClick={onGenerateCustom}>
+              <Sparkles size={16} /> Generate Custom Paper
             </Button>
           )}
           <Button onClick={onCreate}>
@@ -767,6 +881,8 @@ function AssessmentList({
   assessments,
   busy,
   onCreate,
+  onGenerateCustom,
+  onCreateVariant,
   onQuickCreate,
   onCopyPaper,
   onEdit,
@@ -786,6 +902,8 @@ function AssessmentList({
   assessments: any[];
   busy: boolean;
   onCreate: () => void;
+  onGenerateCustom?: () => void;
+  onCreateVariant?: (item: any) => void;
   onQuickCreate?: () => void;
   onCopyPaper?: () => void;
   onEdit: (item: any) => void;
@@ -959,6 +1077,11 @@ function AssessmentList({
               <FilePlus2 size={16} /> 1-Click Fast Paper
             </Button>
           )}
+          {onGenerateCustom && (
+            <Button type="button" variant="secondary" onClick={onGenerateCustom}>
+              <Sparkles size={16} /> Generate Custom Paper
+            </Button>
+          )}
           <Button onClick={onCreate}>
             <Plus size={17} /> New paper
           </Button>
@@ -1030,6 +1153,9 @@ function AssessmentList({
                         <span>{item.question_count} questions</span>
                         <span>{item.total_marks} marks</span>
                         {item.exam_stakes && <span>{item.exam_stakes}</span>}
+                        {(item.difficulty || item.blueprint?.difficulty) && (
+                          <span>{item.difficulty || item.blueprint?.difficulty}</span>
+                        )}
                         {item.weight_percent != null && Number(item.weight_percent) !== 100 && (
                           <span>Weight: {item.weight_percent}%</span>
                         )}
@@ -1094,6 +1220,16 @@ function AssessmentList({
                         >
                           <GraduationCap size={15} /> Practice
                         </Button>
+                        {onCreateVariant && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() => onCreateVariant(item)}
+                            title="Generate a fresh parallel retake or targeted weakness variant from this test"
+                          >
+                            <Sparkles size={14} /> Create Custom Variant
+                          </Button>
+                        )}
                         <Button variant="secondary" onClick={() => onSubmissions(item.id)}>
                           <Users size={15} /> Submissions
                         </Button>
@@ -1358,6 +1494,7 @@ function Grader({
   const [strictness, setStrictness] = useState<'ultra_strict' | 'brutal_ib' | 'balanced'>('ultra_strict');
   const [verifyBoardUpdates, setVerifyBoardUpdates] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, any>>({});
+  const [schoolLetterhead, setSchoolLetterhead] = useState(() => assessment?.school_profile || 'Papertrail Academy');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
@@ -2275,12 +2412,57 @@ function Grader({
               )}
               <div className="divider" />
               <p>Publish results from the Matrix or Assessments page when you are ready.</p>
+              <Field label="Official PDF letterhead">
+                <input
+                  value={schoolLetterhead}
+                  onChange={(e) => setSchoolLetterhead(e.target.value)}
+                  placeholder="School / Institution Name"
+                />
+              </Field>
               <label className="checkline print-controls">
                 <input type="checkbox" checked={printGrades} onChange={(e) => setPrintGrades(e.target.checked)} /> Include
                 marks &amp; feedback in print (uncheck for Student mode)
               </label>
               <Button variant="secondary" onClick={persistGrades}>
                 <Save size={15} /> Save grades
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  const html = buildStudentAssessmentReportHtml({
+                    studentName: attempt.student?.display_name || 'Student',
+                    assessmentTitle: assessment?.title || 'Assessment Report',
+                    subject: assessment?.subject_name || assessment?.subject_label || 'General',
+                    schoolName: schoolLetterhead.trim() || 'Papertrail Academy',
+                    submittedAt: attempt.submitted_at
+                      ? new Date(attempt.submitted_at).toLocaleString()
+                      : new Date().toLocaleString(),
+                    totalScore: awarded,
+                    maxScore: maxMarks,
+                    percentage: maxMarks ? Math.round((awarded / maxMarks) * 100) : 0,
+                    criterionSummary: Object.values(criterionTotals).map((c) => ({
+                      criterion: c.name,
+                      awarded: c.awarded,
+                      max: c.max,
+                    })),
+                    items: gradableQuestions.map((q, idx) => {
+                      const resp = responses.find((r) => r.question_id === q.id);
+                      const gr = grades[q.id];
+                      return {
+                        label: q.label || String(idx + 1),
+                        prompt: q.prompt || '',
+                        studentAnswer: answerText(resp?.answer),
+                        marksAwarded: Number(gr?.marks_awarded ?? 0),
+                        maxMarks: Number(q.marks || 0),
+                        teacherFeedback: gr?.feedback || '',
+                      };
+                    }),
+                  });
+                  const ok = printStudentAssessmentReportHtml(html);
+                  if (ok) onNotice('Opened formatted letterhead PDF grade report.');
+                }}
+              >
+                <FileDown size={15} /> Official PDF Report
               </Button>
               <Button variant="secondary" onClick={() => window.print()}>
                 <Printer size={15} /> Print this paper

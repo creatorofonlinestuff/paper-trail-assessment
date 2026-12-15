@@ -6,17 +6,3 @@ coverage/
 *.log
 .env*
 !.env.example
-
-.data/
-paper-trail-assessment/
-
-.data/
-paper-trail-assessment/
-
-.data/
-paper-trail-assessment/
-
-node_modules/
-dist/
-.data/
-paper-trail-assessment/

@@ -14,6 +14,11 @@ import {
   gradeQuestionOffline,
 } from './offlineGrader';
 import { buildPlainAiBusyMessage } from './aiRetryPolicy';
+import {
+  synthesizeCustomExamPaper,
+  type CustomExamGenParams,
+  type GeneratedCustomExam,
+} from './customExamGeneratorEngine';
 
 function buildSmartOfflineLearningFallback(body: Record<string, unknown>, reason: string) {
   const task = String(body?.task || '');
@@ -246,6 +251,33 @@ export interface WebSourceLink {
   uri: string;
 }
 
+export interface YouTubeVideoSearchItem {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  thumbnailUrl: string;
+  watchUrl: string;
+  embedUrl: string;
+  source?: string;
+}
+
+export interface MiniQuizItem {
+  id: string;
+  prompt: string;
+  type: 'mcq' | 'short';
+  options?: string[];
+  answerKey: string;
+  explanation: string;
+}
+
+export interface MatchedAssessmentInfo {
+  title: string;
+  subject: string;
+  difficulty: string;
+  questionCount: number;
+  totalMarks: number;
+}
+
 export async function sendChatMessage(params: {
   message: string;
   mode:
@@ -266,6 +298,9 @@ export async function sendChatMessage(params: {
   role?: 'teacher' | 'student';
   context?: string;
   useSearch?: boolean;
+  prepMode?: boolean;
+  includeVideo?: boolean;
+  requestMiniQuiz?: boolean;
 }): Promise<{
   reply: string;
   model: string;
@@ -275,6 +310,9 @@ export async function sendChatMessage(params: {
   fallbackNotice?: string;
   draftedQuestions: any[] | null;
   sources?: WebSourceLink[];
+  videos?: YouTubeVideoSearchItem[];
+  miniQuiz?: MiniQuizItem[] | null;
+  matchedAssessment?: MatchedAssessmentInfo | null;
   vaguePromptMeta?: {
     understoodSummary: string;
     action: 'answer' | 'answer_with_options' | 'ask_one_question';
@@ -1012,75 +1050,55 @@ export async function generateSourceStudyKit(params: {
   return payload;
 }
 
-
-export interface AiEngineStatusInfo {
-  ok: boolean;
-  activeProvider: string;
-  activeLabel: string;
-  activeModel: string;
-  activeLatencyMs?: number | null;
-  configuredCount?: number;
-  providers: Array<{
-    id: string;
-    label: string;
-    model: string;
-    configured: boolean;
-    available?: boolean;
-    healthScore?: number;
-    lastLatencyMs?: number | null;
-    avgLatencyMs?: number | null;
-    cooldownRemainingSec?: number;
-  }>;
-}
-
-export async function fetchAiEngineStatus(): Promise<AiEngineStatusInfo | null> {
-  try {
-    const resp = await fetch('/api/ai/engine-status');
-    if (!resp.ok) return null;
-    return (await resp.json()) as AiEngineStatusInfo;
-  } catch {
-    return null;
-  }
-}
-
-export async function requestInstantStudentAudit(payload: Record<string, unknown>) {
-  const resp = await fetch('/api/ai/instant-student-audit', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+export async function searchYouTubeVideos(
+  query: string,
+  maxResults = 5,
+): Promise<{ items: YouTubeVideoSearchItem[]; source?: string }> {
+  const cleanQ = String(query || '').trim();
+  if (cleanQ.length < 2) return { items: [], source: 'empty' };
+  const params = new URLSearchParams({
+    q: cleanQ,
+    maxResults: String(Math.max(1, Math.min(8, maxResults))),
   });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data?.error || 'Could not compute instant audit.');
+  const response = await fetch(`/api/youtube/search?${params.toString()}`);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error || 'Could not search YouTube right now.');
   }
-  return data;
-}
-
-export async function requestPracticeWeakSpot(payload: {
-  prompt: string;
-  subject?: string;
-  command_term?: string;
-  marks?: number;
-  misconception?: string;
-  answer_key?: string;
-}) {
-  const resp = await fetch('/api/ai/practice-weak-spot', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data?.error || 'Could not generate practice variant.');
-  }
-  return data as {
-    provider: string;
-    model: string;
-    latency_ms: number;
-    practice_prompt: string;
-    command_term: string;
-    marks: number;
-    guided_hints: string[];
-    model_solution: string;
+  return {
+    items: Array.isArray(payload?.items) ? payload.items : [],
+    source: payload?.source || 'search',
   };
 }
+
+export async function generateCustomExamPaper(
+  params: CustomExamGenParams & {
+    criteria?: any[];
+    trainingExamples?: any[];
+    includeDiagrams?: boolean;
+  },
+): Promise<{ paper: GeneratedCustomExam; offlineFallback?: boolean }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { paper: synthesizeCustomExamPaper(params), offlineFallback: true };
+  }
+  try {
+    const authHeader = await getOptionalAuthHeader();
+    const response = await fetch('/api/ai/generate-custom-exam', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeader },
+      body: JSON.stringify(params),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok && payload?.paper?.sections?.length) {
+      return {
+        paper: payload.paper as GeneratedCustomExam,
+        offlineFallback: Boolean(payload.offlineFallback),
+      };
+    }
+  } catch {
+    // Fall back to deterministic exam synthesizer when network/server is unavailable
+  }
+  return { paper: synthesizeCustomExamPaper(params), offlineFallback: true };
+}
+
+

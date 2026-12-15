@@ -17,6 +17,7 @@ import { localChatKey, readLocalJson, writeLocalJson } from './storageUtils';
 import { collectSubjectDescendantIds } from './subjectHierarchy';
 import { applyPaperRandomization, type RandomizationMode } from './paperRandomizationEngine';
 import { decodeProfilePalettePayload, encodeCompactCustomPaletteForProfile } from './themePersistenceEngine';
+import { computeResponseDiffs } from './diffAuditEngine';
 
 export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
 
@@ -757,7 +758,13 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       const payload = buildAssessmentSavePayload({
         ownerId: userId,
         practiceOnly: params.practiceOnly,
-        form: params.form,
+        form: {
+          ...params.form,
+          blueprint: {
+            ...(params.form.blueprint || {}),
+            difficulty: params.form.difficulty || params.form.blueprint?.difficulty || 'Standard',
+          },
+        },
       });
       const optionalColumns = [
         'delivery_mode',
@@ -2245,6 +2252,156 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         ],
         trend: [],
         bySubject: [],
+      };
+    },
+
+    /* ---------- Global Syllabus, Paper Return Timer & Revision Diff ---------- */
+    async listGlobalSyllabus(): Promise<
+      Array<{
+        id: string;
+        title: string;
+        code: string;
+        subject: string;
+        topic: string;
+        programme: string;
+        difficulty: string;
+        questionCount: number;
+        totalMarks: number;
+        sections: string[];
+        commandTerms: string[];
+      }>
+    > {
+      if (isCloud) {
+        const res = await cloudFetch<{ exams: any[] }>('/api/cloud/global-syllabus');
+        return Array.isArray(res?.exams) ? res.exams : [];
+      }
+      const ws = await this.listTeacherWorkspace().catch(() => ({ assessments: [] }));
+      return (ws.assessments || []).map((a: any) => ({
+        id: a.id,
+        title: a.title || 'Practice Assessment',
+        code: a.code || '',
+        subject: a.subject_name || 'General',
+        topic: a.topic || '',
+        programme: a.ib_programme || 'IB MYP',
+        difficulty: a.difficulty || a.blueprint?.difficulty || 'Standard',
+        questionCount: Number(a.question_count || 0),
+        totalMarks: Number(a.total_marks || 0),
+        sections: [],
+        commandTerms: [],
+      }));
+    },
+
+    async returnAttemptWithTimer(attemptId: string, minutes = 15, note = '') {
+      const cleanMins = Math.max(1, Math.min(240, Math.round(Number(minutes) || 15)));
+      if (isCloud) {
+        const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/return-with-timer`, {
+          method: 'POST',
+          body: JSON.stringify({ minutes: cleanMins, note: String(note || '') }),
+        });
+        return res.attempt;
+      }
+      const { data: att } = await demoOrLegacySb.from('attempts').select('*').eq('id', attemptId).maybeSingle();
+      if (!att) throw new Error('Attempt not found.');
+      const { data: respRows } = await demoOrLegacySb.from('responses').select('*').eq('attempt_id', attemptId);
+      const snapshotAnswers: Record<string, string> = {};
+      for (const r of respRows || []) {
+        snapshotAnswers[String(r.question_id)] =
+          typeof r.answer === 'string'
+            ? r.answer
+            : Array.isArray(r.answer)
+              ? r.answer.join(', ')
+              : r.answer != null
+                ? JSON.stringify(r.answer)
+                : '';
+      }
+      const returnedAt = new Date().toISOString();
+      const endsAt = new Date(Date.now() + cleanMins * 60_000).toISOString();
+      const prevReport = att.ai_report && typeof att.ai_report === 'object' ? att.ai_report : {};
+      const nextReport = {
+        ...prevReport,
+        returnedAt,
+        returnedMinutes: cleanMins,
+        returnedCount: Number(prevReport.returnedCount || 0) + 1,
+        returnNote: String(note || ''),
+        revisedAfterReturn: false,
+        preReturnSnapshot: {
+          savedAt: returnedAt,
+          returnedMinutes: cleanMins,
+          note: String(note || ''),
+          answers: snapshotAnswers,
+        },
+      };
+      const patch = {
+        status: 'in_progress',
+        submitted_at: null,
+        ends_at: endsAt,
+        is_paused: false,
+        paused_at: null,
+        paused_remaining_seconds: null,
+        ai_report: nextReport,
+      };
+      await demoOrLegacySb.from('attempts').update(patch).eq('id', attemptId);
+      return {
+        ...att,
+        ...patch,
+        returned_count: nextReport.returnedCount,
+        returned_at: nextReport.returnedAt,
+        revised_after_return: false,
+      };
+    },
+
+    async getAttemptRevisionDiff(attemptId: string): Promise<{
+      attempt_id: string;
+      student_name: string;
+      returned_at: string | null;
+      returned_minutes: number;
+      return_note: string;
+      was_revised_after_return: boolean;
+      diffs: import('./diffAuditEngine').ResponseDiffItem[];
+    }> {
+      if (isCloud) {
+        return cloudFetch(`/api/cloud/attempts/${attemptId}/revision-diff`);
+      }
+      const { data: att } = await demoOrLegacySb.from('attempts').select('*').eq('id', attemptId).maybeSingle();
+      if (!att) throw new Error('Attempt not found.');
+      const { data: respRows } = await demoOrLegacySb.from('responses').select('*').eq('attempt_id', attemptId);
+      const { data: qRows } = await demoOrLegacySb
+        .from('questions')
+        .select('*')
+        .eq('assessment_id', att.assessment_id)
+        .order('position');
+      const report = att.ai_report && typeof att.ai_report === 'object' ? att.ai_report : {};
+      const preSnap =
+        report.preReturnSnapshot && typeof report.preReturnSnapshot === 'object'
+          ? report.preReturnSnapshot
+          : null;
+      const currentMap: Record<string, string> = {};
+      for (const r of respRows || []) {
+        currentMap[String(r.question_id)] =
+          typeof r.answer === 'string'
+            ? r.answer
+            : Array.isArray(r.answer)
+              ? r.answer.join(', ')
+              : r.answer != null
+                ? JSON.stringify(r.answer)
+                : '';
+      }
+      const labelMap: Record<string, string> = {};
+      (qRows || []).forEach((q: any, idx: number) => {
+        if (isGradableQuestion(q)) {
+          labelMap[String(q.id)] = q.label ? `Q${q.label}` : `Q${idx + 1}`;
+        }
+      });
+      const origAnswers: Record<string, string> = preSnap?.answers || {};
+      const diffs = computeResponseDiffs(origAnswers, currentMap, labelMap);
+      return {
+        attempt_id: String(att.id),
+        student_name: att.student?.display_name || 'Student',
+        returned_at: preSnap?.savedAt || report.returnedAt || null,
+        returned_minutes: Number(preSnap?.returnedMinutes || report.returnedMinutes || 0),
+        return_note: preSnap?.note || report.returnNote || '',
+        was_revised_after_return: Boolean(report.revisedAfterReturn || diffs.some((d) => d.changed)),
+        diffs,
       };
     },
   };

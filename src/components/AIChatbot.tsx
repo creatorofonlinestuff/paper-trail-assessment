@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  BookOpen,
+  Brain,
   Check,
   ExternalLink,
   FilePlus2,
@@ -9,10 +11,17 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { ChatMessageRecord, WorkspaceClient } from '../lib/cloudClient';
-import { sendChatMessage, WebSourceLink } from '../lib/geminiClient';
+import {
+  MatchedAssessmentInfo,
+  MiniQuizItem,
+  sendChatMessage,
+  WebSourceLink,
+  YouTubeVideoSearchItem,
+} from '../lib/geminiClient';
 import {
   STUDENT_HELP_STYLES,
   type SessionModelChoice,
@@ -25,7 +34,7 @@ import {
 } from '../lib/vaguePromptEngine';
 import { messageOf } from '../lib/storageUtils';
 import { SessionModelPicker } from './SessionModelPicker';
-import { Button, Notice } from './UI';
+import { Button, MicTranscribeButton, Notice } from './UI';
 
 export type ChatMode =
   | 'paper_maker'
@@ -130,6 +139,9 @@ type VaguePromptMeta = Omit<
 interface DisplayMessage extends ChatMessageRecord {
   draftedQuestions?: any[] | null;
   sources?: WebSourceLink[];
+  videos?: YouTubeVideoSearchItem[];
+  miniQuiz?: MiniQuizItem[] | null;
+  matchedAssessment?: MatchedAssessmentInfo | null;
   modelLabel?: string;
   fallbackNotice?: string;
   vaguePromptMeta?: VaguePromptMeta;
@@ -174,6 +186,7 @@ export function AIChatbot({
   const [editCriterionDraft, setEditCriterionDraft] = useState('');
   const [editTopicDraft, setEditTopicDraft] = useState('');
   const [editQuestionDraft, setEditQuestionDraft] = useState('');
+  const [matchedAssessmentBadge, setMatchedAssessmentBadge] = useState<MatchedAssessmentInfo | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const lastQueuedNonceRef = useRef<number>(0);
 
@@ -218,6 +231,7 @@ export function AIChatbot({
     overrideMode?: ChatMode,
     overrideContext?: string,
     overrideStudentContext?: Record<string, unknown>,
+    options?: { prepMode?: boolean; includeVideo?: boolean; requestMiniQuiz?: boolean },
   ) => {
     const clean = textToSend.trim();
     if (!clean || busy) return;
@@ -260,8 +274,14 @@ export function AIChatbot({
         role,
         context: overrideContext ? `${workspaceContext || ''}\n${overrideContext}`.trim() : workspaceContext,
         useSearch: enableSearch,
+        prepMode: options?.prepMode,
+        includeVideo: options?.includeVideo,
+        requestMiniQuiz: options?.requestMiniQuiz,
         history: messages.slice(-16).map((m) => ({ role: m.role, content: m.content })),
       });
+      if (res.matchedAssessment) {
+        setMatchedAssessmentBadge(res.matchedAssessment);
+      }
       const safeNotice = res.fallbackNotice
         ? role === 'student'
           ? buildPlainAiBusyMessage('chat', 'student')
@@ -275,6 +295,9 @@ export function AIChatbot({
         fallbackNotice: safeNotice,
         draftedQuestions: res.draftedQuestions || extractDraftsFromText(res.reply),
         sources: Array.isArray(res.sources) ? res.sources : [],
+        videos: Array.isArray(res.videos) ? res.videos : [],
+        miniQuiz: Array.isArray(res.miniQuiz) ? res.miniQuiz : null,
+        matchedAssessment: res.matchedAssessment || null,
         vaguePromptMeta: res.vaguePromptMeta,
         originalPrompt: clean,
       };
@@ -401,14 +424,72 @@ export function AIChatbot({
                   compact
                 />
               )}
-              {(assembledPreview?.hasSubject || assembledPreview?.hasCriterion) && (
-                <div className="chatbot-context-banner" data-testid="chatbot-active-context">
+              {(studentContext.examTitle || assembledPreview?.hasSubject || assembledPreview?.hasCriterion || matchedAssessmentBadge) && (
+                <div className="coach-context-pill" data-testid="chatbot-active-context">
+                  <BookOpen size={12} />
                   <span>
-                    Active task: <strong>{assembledPreview.subject}</strong>
-                    {assembledPreview.hasCriterion ? ` · ${assembledPreview.criterion}` : ''}
+                    Context:{' '}
+                    <strong>
+                      {String(studentContext.examTitle || matchedAssessmentBadge?.title || assembledPreview?.subject || 'Active paper')}
+                    </strong>
+                    {studentContext.questionLabel
+                      ? ` · ${
+                          /^(q|section|part)/i.test(String(studentContext.questionLabel).trim())
+                            ? String(studentContext.questionLabel).trim()
+                            : `Q${String(studentContext.questionLabel).trim()}`
+                        }`
+                      : ''}
+                    {assembledPreview?.hasCriterion ? ` · ${assembledPreview.criterion}` : ''}
+                    {matchedAssessmentBadge?.difficulty ? ` · ${matchedAssessmentBadge.difficulty}` : ''}
                   </span>
                 </div>
               )}
+              <div className="coach-quick-actions" role="group" aria-label="Study coach quick actions">
+                <button
+                  type="button"
+                  className="coach-quick-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = String(
+                      studentContext.examTitle ||
+                        assembledPreview?.subject ||
+                        studentContext.topic ||
+                        'my upcoming exam',
+                    );
+                    void send(
+                      `Is "${target}" approachable? Give me a calm last-minute prep summary, topic difficulty breakdown, and a helpful video explanation without leaking any test questions.`,
+                      'study_tips',
+                      undefined,
+                      undefined,
+                      { prepMode: true, includeVideo: true },
+                    );
+                  }}
+                >
+                  <Sparkles size={12} /> Last-Minute Prep Coach
+                </button>
+                <button
+                  type="button"
+                  className="coach-quick-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = String(
+                      studentContext.examTitle ||
+                        assembledPreview?.subject ||
+                        studentContext.topic ||
+                        'this syllabus',
+                    );
+                    void send(
+                      `Build a fresh 3-question mini practice quiz for "${target}" using brand-new practice questions (do not copy real exam items).`,
+                      'study_tips',
+                      undefined,
+                      undefined,
+                      { prepMode: true, requestMiniQuiz: true },
+                    );
+                  }}
+                >
+                  <Brain size={12} /> Mini Practice Quiz
+                </button>
+              </div>
             </div>
           ) : (
             <SessionModelPicker
@@ -557,10 +638,50 @@ export function AIChatbot({
                     </div>
                   )}
 
+                  {msg.role === 'assistant' && msg.matchedAssessment && (
+                    <div className="coach-matched-pill" data-testid="coach-matched-assessment">
+                      <BookOpen size={12} />
+                      <span>
+                        Paper profile: <strong>{msg.matchedAssessment.title}</strong> ·{' '}
+                        {msg.matchedAssessment.subject} · {msg.matchedAssessment.difficulty} (
+                        {msg.matchedAssessment.questionCount} Qs / {msg.matchedAssessment.totalMarks} marks)
+                      </span>
+                    </div>
+                  )}
+
                   {msg.role === 'assistant' && msg.fallbackNotice && (
                     <div className="chatbot-fallback-note">{msg.fallbackNotice}</div>
                   )}
-                  <div className="chatbot-msg-body">{stripJsonBlock(msg.content)}</div>
+                  <div className="chatbot-msg-body">{renderCoachMarkdownText(stripJsonBlock(msg.content))}</div>
+
+                  {msg.role === 'assistant' && msg.videos && msg.videos.length > 0 && (
+                    <div className="coach-videos-list" aria-label="Recommended study videos">
+                      {msg.videos.slice(0, 2).map((vid) => (
+                        <div key={vid.videoId} className="coach-video-card">
+                          <div className="coach-video-head">
+                            <Video size={13} />
+                            <div>
+                              <strong>{vid.title}</strong>
+                              <small>{vid.channelTitle}</small>
+                            </div>
+                          </div>
+                          <div className="exam-youtube-frame-wrap">
+                            <iframe
+                              src={vid.embedUrl}
+                              title={vid.title}
+                              allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                              referrerPolicy="strict-origin-when-cross-origin"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.role === 'assistant' && msg.miniQuiz && msg.miniQuiz.length > 0 && (
+                    <CoachMiniQuizCard items={msg.miniQuiz} />
+                  )}
 
                   {msg.role === 'assistant' && optionButtons.length > 0 && idx === messages.length - 1 && !busy && (
                     <div className="chatbot-option-chips" aria-label="Clarifying directions">
@@ -697,6 +818,13 @@ export function AIChatbot({
             }}
             placeholder={activeMeta.promptHint}
           />
+          <MicTranscribeButton
+            disabled={busy}
+            label=""
+            onTranscript={(transcript) =>
+              setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript))
+            }
+          />
           <Button type="submit" disabled={busy || !input.trim()} aria-label="Send message">
             <Send size={15} />
           </Button>
@@ -715,6 +843,111 @@ function extractDraftsFromText(text: string): any[] | null {
   } catch {
     return null;
   }
+}
+
+function CoachMiniQuizCard({ items }: { items: MiniQuizItem[] }) {
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+
+  return (
+    <div className="coach-mini-quiz" data-testid="coach-mini-quiz">
+      <div className="coach-mini-quiz-head">
+        <Brain size={14} />
+        <strong>Mini Practice Quiz ({items.length} Questions)</strong>
+      </div>
+      {items.map((item, idx) => {
+        const userAns = selected[item.id] ?? '';
+        const isChecked = Boolean(revealed[item.id]);
+        const isCorrect =
+          item.type === 'mcq'
+            ? userAns.trim().toLowerCase() === String(item.answerKey || '').trim().toLowerCase()
+            : Boolean(userAns.trim());
+        return (
+          <div key={item.id || idx} className="coach-mini-quiz-item">
+            <p className="coach-mini-quiz-prompt">
+              <strong>{idx + 1}.</strong> {item.prompt}
+            </p>
+            {item.type === 'mcq' && Array.isArray(item.options) && item.options.length > 0 ? (
+              <div className="coach-mini-quiz-options">
+                {item.options.map((opt) => {
+                  const chosen = userAns === opt;
+                  const exactMatch = opt.trim().toLowerCase() === String(item.answerKey || '').trim().toLowerCase();
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={
+                        'coach-quiz-opt ' +
+                        (chosen ? 'selected ' : '') +
+                        (isChecked && exactMatch ? 'correct ' : '') +
+                        (isChecked && chosen && !exactMatch ? 'wrong' : '')
+                      }
+                      onClick={() => {
+                        setSelected((prev) => ({ ...prev, [item.id]: opt }));
+                        setRevealed((prev) => ({ ...prev, [item.id]: true }));
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="coach-mini-quiz-short">
+                <input
+                  type="text"
+                  value={userAns}
+                  onChange={(e) => setSelected((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                  placeholder="Type your quick attempt…"
+                  aria-label={`Practice quiz answer ${idx + 1}`}
+                />
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => setRevealed((prev) => ({ ...prev, [item.id]: true }))}
+                >
+                  Check
+                </button>
+              </div>
+            )}
+            {isChecked && (
+              <div className={'coach-mini-quiz-feedback ' + (isCorrect ? 'ok' : 'review')}>
+                <strong>
+                  {item.type === 'mcq'
+                    ? isCorrect
+                      ? 'Correct!'
+                      : `Model answer: ${item.answerKey}`
+                    : `Reference answer: ${item.answerKey}`}
+                </strong>
+                {item.explanation && <p>{item.explanation}</p>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function renderCoachMarkdownText(text: string): React.ReactNode {
+  const lines = String(text || '').split('\n');
+  return lines.map((line, lineIdx) => {
+    const tokens = line.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*)/g);
+    return (
+      <React.Fragment key={lineIdx}>
+        {tokens.map((part, pIdx) => {
+          if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+            return <strong key={pIdx}>{part.slice(2, -2)}</strong>;
+          }
+          if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+            return <em key={pIdx}>{part.slice(1, -1)}</em>;
+          }
+          return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+        })}
+        {lineIdx < lines.length - 1 ? <br /> : null}
+      </React.Fragment>
+    );
+  });
 }
 
 function stripJsonBlock(text: string): string {

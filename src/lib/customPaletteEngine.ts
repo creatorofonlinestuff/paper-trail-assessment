@@ -384,8 +384,26 @@ export const CUSTOM_PALETTE_CSS_KEYS = [
 export function applyCustomPaletteToDom(palette: CustomPaletteDefinition | null): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const extraAliasKeys = [
+    '--bg',
+    '--card',
+    '--surface-2',
+    '--text',
+    '--border',
+    '--accent',
+    '--secondary',
+    '--color-bg',
+    '--color-surface',
+    '--color-text',
+    '--color-muted',
+    '--color-accent',
+    '--color-primary',
+  ];
   if (!palette) {
     for (const key of CUSTOM_PALETTE_CSS_KEYS) {
+      root.style.removeProperty(key);
+    }
+    for (const key of extraAliasKeys) {
       root.style.removeProperty(key);
     }
     root.style.removeProperty('color-scheme');
@@ -404,17 +422,25 @@ export function applyCustomPaletteToDom(palette: CustomPaletteDefinition | null)
       root.style.setProperty(key, (tokens as Record<string, any>)[key]);
     }
   }
+  const resolvedPrimary =
+    palette.primary && isValidHex(palette.primary) ? normalizeHex(palette.primary) : tokens['--action-strong'];
   root.style.setProperty('--bg', tokens['--paper']);
+  root.style.setProperty('--color-bg', tokens['--paper']);
   root.style.setProperty('--card', tokens['--surface']);
+  root.style.setProperty('--color-surface', tokens['--surface']);
   root.style.setProperty('--surface-2', tokens['--soft']);
   root.style.setProperty('--text', tokens['--ink']);
+  root.style.setProperty('--color-text', tokens['--ink']);
+  root.style.setProperty('--color-muted', tokens['--muted']);
   root.style.setProperty('--border', tokens['--line']);
   root.style.setProperty('--accent', tokens['--action']);
+  root.style.setProperty('--color-accent', tokens['--action']);
+  root.style.setProperty('--color-primary', resolvedPrimary);
   if (palette.secondary && isValidHex(palette.secondary)) {
     root.style.setProperty('--secondary', normalizeHex(palette.secondary));
   }
   if (palette.primary && isValidHex(palette.primary)) {
-    root.style.setProperty('--action-strong', normalizeHex(palette.primary));
+    root.style.setProperty('--action-strong', resolvedPrimary);
   }
   if (palette.success && isValidHex(palette.success)) {
     root.style.setProperty('--green', normalizeHex(palette.success));
@@ -428,6 +454,7 @@ export function applyCustomPaletteToDom(palette: CustomPaletteDefinition | null)
   root.style.setProperty('--focus-ring', tokens['--action']);
   root.style.setProperty('color-scheme', tokens.colorScheme);
   root.dataset.appCustomPalette = palette.id;
+  root.setAttribute('data-custom-palette', palette.id);
 }
 
 function colorWarmth(hex: string): number {

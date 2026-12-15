@@ -603,8 +603,7 @@ export function resolveModelForTask(params: {
           ? ['advanced', 'fast', 'balanced', 'deep']
           : ['fast', 'balanced', 'advanced', 'deep'];
 
-  const candidates = MODEL_CATALOG.filter((m) => isEligible(m) && !m.requiresPaidKey);
-  const allCandidates = candidates.length > 0 ? candidates : MODEL_CATALOG.filter(isEligible);
+  const allCandidates = MODEL_CATALOG.filter((m) => isEligible(m) && !m.requiresPaidKey);
 
   for (const tier of desiredTiers) {
     const hit = allCandidates.find((m) => m.tier === tier);

@@ -34,6 +34,7 @@ import {
   applyPaperRandomization,
   type RandomizationMode,
 } from '../lib/paperRandomizationEngine.ts';
+import { computeResponseDiffs } from '../lib/diffAuditEngine.ts';
 
 function generateShareCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -1515,9 +1516,26 @@ export async function submitAttempt(
     }
 
     const submittedAt = new Date(isUntimed ? nowMs : Math.min(nowMs, deadlineMs));
+    const prevReport =
+      attempt.aiReportJson && typeof attempt.aiReportJson === 'object'
+        ? (attempt.aiReportJson as Record<string, any>)
+        : null;
+    const hasPreReturn = Boolean(prevReport?.preReturnSnapshot);
+    const nextAiReport = hasPreReturn
+      ? {
+          ...prevReport,
+          revisedAfterReturn: true,
+          revisedAt: submittedAt.toISOString(),
+        }
+      : attempt.aiReportJson;
+
     const [updated] = await db
       .update(attempts)
-      .set({ status: 'submitted', submittedAt })
+      .set({
+        status: 'submitted',
+        submittedAt,
+        ...(hasPreReturn ? { aiReportJson: nextAiReport } : {}),
+      })
       .where(eq(attempts.id, attempt.id))
       .returning();
 
@@ -3714,6 +3732,223 @@ export async function getStudentPersonalAnalytics(studentUid: string) {
     };
   } catch (error) {
     throw wrapDbError('compute student analytics', error);
+  }
+}
+
+export async function listGlobalExamSyllabusSummaries(limit = 60) {
+  try {
+    const paperRows = await db
+      .select()
+      .from(assessments)
+      .orderBy(desc(assessments.updatedAt))
+      .limit(Math.max(10, Math.min(100, limit)));
+
+    if (!paperRows.length) return [];
+    const paperIds = paperRows.map((p) => p.id);
+    const qRows = await db
+      .select({
+        id: questions.id,
+        assessmentId: questions.assessmentId,
+        label: questions.label,
+        questionType: questions.questionType,
+        marks: questions.marks,
+        bloomLevel: questions.bloomLevel,
+        prompt: questions.prompt,
+      })
+      .from(questions)
+      .where(inArray(questions.assessmentId, paperIds))
+      .orderBy(asc(questions.position));
+
+    return paperRows.map((paper) => {
+      const qs = qRows.filter((q) => q.assessmentId === paper.id);
+      const gradable = qs.filter((q) => isGradableQuestion({ question_type: q.questionType }));
+      const bp = (paper.blueprintJson && typeof paper.blueprintJson === 'object'
+        ? paper.blueprintJson
+        : {}) as Record<string, any>;
+      const sections = qs
+        .filter((q) => q.questionType === 'section')
+        .map((q) => String(q.label || q.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 64))
+        .filter(Boolean);
+      const types = Array.from(new Set(gradable.map((q) => q.questionType))).slice(0, 8);
+      const blooms = Array.from(new Set(gradable.map((q) => String(q.bloomLevel || '').trim()).filter(Boolean))).slice(0, 6);
+      const totalMarks = gradable.reduce((s, q) => s + Math.max(0, Number(q.marks || 0)), 0);
+
+      return {
+        id: paper.id,
+        code: paper.code,
+        title: paper.title,
+        subject: paper.subjectLabel || 'General',
+        topic: paper.topic || '',
+        grade: paper.grade || '',
+        programme: paper.ibProgramme || 'MYP 4–5',
+        difficulty: String(bp.difficulty || 'Standard'),
+        durationMinutes: Number(paper.durationMinutes ?? 60),
+        status: paper.status,
+        practiceOnly: Boolean(paper.practiceOnly),
+        questionCount: gradable.length,
+        totalMarks,
+        questionTypes: types,
+        commandTerms: blooms,
+        sections,
+      };
+    });
+  } catch (error) {
+    throw wrapDbError('list global exam syllabus summaries', error);
+  }
+}
+
+export async function returnAttemptWithTimer(
+  ownerUid: string,
+  attemptId: string,
+  minutes: number,
+  note = '',
+) {
+  try {
+    const cleanMinutes = safeFiniteInt(minutes, 15, 1, 240);
+    const [joined] = await db
+      .select({ attempt: attempts, assessment: assessments })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, attemptId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!joined) throw new Error('Attempt not found.');
+
+    const attempt = joined.attempt;
+    const respRows = await db
+      .select()
+      .from(responses)
+      .where(eq(responses.attemptId, attempt.id));
+
+    const answersSnapshot: Record<string, string> = {};
+    for (const r of respRows) {
+      const val = r.answerJson;
+      answersSnapshot[r.questionId] =
+        typeof val === 'string'
+          ? val
+          : Array.isArray(val)
+            ? val.join(', ')
+            : val != null
+              ? JSON.stringify(val)
+              : '';
+    }
+
+    const prevReport =
+      attempt.aiReportJson && typeof attempt.aiReportJson === 'object'
+        ? (attempt.aiReportJson as Record<string, any>)
+        : {};
+    const prevReturnCount = Number(prevReport.returnedCount || 0);
+    const returnedAt = new Date().toISOString();
+    const nextEndsAt = new Date(Date.now() + cleanMinutes * 60_000);
+
+    const nextReport = {
+      ...prevReport,
+      returnedCount: prevReturnCount + 1,
+      returnedAt,
+      returnedMinutes: cleanMinutes,
+      returnNote: String(note || '').slice(0, 500),
+      revisedAfterReturn: false,
+      preReturnSnapshot: {
+        savedAt: returnedAt,
+        returnedMinutes: cleanMinutes,
+        note: String(note || '').slice(0, 500),
+        answers: answersSnapshot,
+      },
+    };
+
+    const [updated] = await db
+      .update(attempts)
+      .set({
+        status: 'in_progress',
+        submittedAt: null,
+        endsAt: nextEndsAt,
+        isPaused: false,
+        pausedAt: null,
+        pausedRemainingSeconds: null,
+        aiReportJson: nextReport,
+      })
+      .where(eq(attempts.id, attempt.id))
+      .returning();
+
+    await db.insert(proctoringEvents).values({
+      assessmentId: joined.assessment.id,
+      attemptId: attempt.id,
+      studentUid: attempt.studentUid,
+      eventType: 'teacher_return',
+      durationSeconds: cleanMinutes * 60,
+      detail: note
+        ? `Returned to student for ${cleanMinutes} min: ${String(note).slice(0, 200)}`
+        : `Returned to student with ${cleanMinutes} min timer.`,
+    });
+
+    return updated;
+  } catch (error: any) {
+    if (error?.message === 'Attempt not found.') throw error;
+    throw wrapDbError('return attempt with timer', error);
+  }
+}
+
+export async function getAttemptRevisionDiff(ownerUid: string, attemptId: string) {
+  try {
+    const [joined] = await db
+      .select({ attempt: attempts, assessment: assessments })
+      .from(attempts)
+      .innerJoin(assessments, eq(attempts.assessmentId, assessments.id))
+      .where(and(eq(attempts.id, attemptId), eq(assessments.ownerUid, ownerUid)))
+      .limit(1);
+    if (!joined) throw new Error('Attempt not found.');
+
+    const [qRows, respRows] = await Promise.all([
+      db
+        .select()
+        .from(questions)
+        .where(eq(questions.assessmentId, joined.assessment.id))
+        .orderBy(asc(questions.position)),
+      db.select().from(responses).where(eq(responses.attemptId, joined.attempt.id)),
+    ]);
+
+    const report =
+      joined.attempt.aiReportJson && typeof joined.attempt.aiReportJson === 'object'
+        ? (joined.attempt.aiReportJson as Record<string, any>)
+        : null;
+    const preSnapshot = report?.preReturnSnapshot as
+      | { savedAt?: string; returnedMinutes?: number; note?: string; answers?: Record<string, string> }
+      | undefined;
+
+    const currentAnswers: Record<string, string> = {};
+    for (const r of respRows) {
+      const val = r.answerJson;
+      currentAnswers[r.questionId] =
+        typeof val === 'string'
+          ? val
+          : Array.isArray(val)
+            ? val.join(', ')
+            : val != null
+              ? JSON.stringify(val)
+              : '';
+    }
+
+    const questionLabels: Record<string, string> = {};
+    qRows.forEach((q, idx) => {
+      if (isGradableQuestion({ question_type: q.questionType })) {
+        questionLabels[q.id] = q.label ? `Q${q.label}` : `Q${idx + 1}`;
+      }
+    });
+
+    const originalAnswers = preSnapshot?.answers || {};
+    const diffs = computeResponseDiffs(originalAnswers, currentAnswers, questionLabels);
+
+    return {
+      attempt_id: joined.attempt.id,
+      student_name: joined.attempt.studentName || 'Student',
+      returned_at: preSnapshot?.savedAt || report?.returnedAt || null,
+      returned_minutes: Number(preSnapshot?.returnedMinutes || report?.returnedMinutes || 0),
+      return_note: preSnapshot?.note || report?.returnNote || '',
+      was_revised_after_return: Boolean(report?.revisedAfterReturn || diffs.some((d) => d.changed)),
+      diffs,
+    };
+  } catch (error: any) {
+    if (error?.message === 'Attempt not found.') throw error;
+    throw wrapDbError('get attempt revision diff', error);
   }
 }
 

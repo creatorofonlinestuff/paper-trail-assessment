@@ -24,16 +24,6 @@
           if (lastPreset) {
             root.setAttribute('data-app-palette', lastPreset);
           }
-          var lastPrefsRaw = window.localStorage.getItem('papertrail:last-display-prefs');
-          if (lastPrefsRaw) {
-            var lp = JSON.parse(lastPrefsRaw);
-            if (lp && typeof lp === 'object') {
-              if (lp.textSize) root.dataset.appTextSize = String(lp.textSize);
-              if (lp.lineSpacing) root.dataset.appSpacing = String(lp.lineSpacing);
-              if (lp.contrast) root.dataset.appContrast = String(lp.contrast);
-              if (lp.typeface) root.dataset.appTypeface = String(lp.typeface);
-            }
-          }
           var raw =
             window.localStorage.getItem('papertrail_active_theme_v1') ||
             window.localStorage.getItem('app_custom_theme_v1') ||
@@ -56,10 +46,6 @@
           if (parsed.id) {
             root.dataset.appCustomPalette = String(parsed.id);
             root.setAttribute('data-custom-palette', String(parsed.id));
-          }
-          if (parsed.canvas) {
-            var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', String(parsed.canvas));
           }
         } catch (e) {}
       })();

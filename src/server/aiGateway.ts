@@ -42,7 +42,6 @@ export type AiProviderId =
   | 'gemini'
   | 'openai'
   | 'anthropic'
-  | 'groq'
   | 'mistral'
   | 'openrouter'
   | 'local';
@@ -130,13 +129,13 @@ export interface GatewayJsonResponse<T = any> {
 }
 
 const DEFAULT_TASK_CHAINS: Record<AiTaskKind, AiProviderId[]> = {
-  autonomous_blueprint: ['gemini', 'anthropic', 'openai', 'groq', 'openrouter', 'mistral'],
-  exam_generation: ['gemini', 'anthropic', 'openai', 'groq', 'openrouter', 'mistral'],
-  grading_evaluation: ['gemini', 'anthropic', 'openai', 'groq', 'openrouter', 'mistral'],
+  autonomous_blueprint: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral'],
+  exam_generation: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral'],
+  grading_evaluation: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral'],
   diagram_analysis: ['gemini', 'openai', 'anthropic', 'openrouter'],
-  palette_refinement: ['gemini', 'openai', 'groq', 'mistral', 'openrouter', 'anthropic'],
-  document_classification: ['gemini', 'groq', 'mistral', 'openai', 'openrouter'],
-  general_reasoning: ['gemini', 'openai', 'anthropic', 'groq', 'mistral', 'openrouter'],
+  palette_refinement: ['gemini', 'openai', 'mistral', 'openrouter', 'anthropic'],
+  document_classification: ['gemini', 'mistral', 'openai', 'openrouter'],
+  general_reasoning: ['gemini', 'openai', 'anthropic', 'mistral', 'openrouter'],
 };
 
 function envModelList(envKey: string, defaults: string[]): string[] {
@@ -171,18 +170,10 @@ export function getModelRegistry(): Record<Exclude<AiProviderId, 'local'>, Provi
     openai: {
       label: 'OpenAI',
       envVar: 'OPENAI_API_KEY',
-      models: envModelList('OPENAI_MODEL', ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1']),
+      models: envModelList('OPENAI_MODEL', ['gpt-4.1', 'gpt-4o', 'gpt-4o-mini']),
       vision: true,
       role: 'Strict structured JSON reasoning & vision',
       baseQualityWeight: 0.94,
-    },
-    groq: {
-      label: 'Groq (Llama 3.3)',
-      envVar: 'GROQ_API_KEY',
-      models: envModelList('GROQ_MODEL', ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']),
-      vision: false,
-      role: 'Ultra-low-latency grading, hints & classification',
-      baseQualityWeight: 0.90,
     },
     mistral: {
       label: 'Mistral AI',
@@ -306,7 +297,7 @@ export function updateTaskPolicy(
   if (typeof patch.provider === 'string') {
     const allowed = new Set(['auto', 'gemini', 'anthropic', 'openai', 'mistral', 'openrouter', 'local']);
     if (allowed.has(patch.provider)) {
-      next.provider = patch.provider as TaskRoutingPolicy['provider'];
+      next.provider = patch.provider as AiProviderId | 'auto';
     }
   }
   if (typeof patch.modelId === 'string') {
@@ -567,7 +558,6 @@ export function getGatewayStatus(): {
     'gemini',
     'anthropic',
     'openai',
-    'groq',
     'mistral',
     'openrouter',
   ];
@@ -980,15 +970,6 @@ export async function completeJsonWithFallback<T = any>(
                 img,
               );
             }
-            if (provider === 'groq') {
-              return await callOpenAiCompatible(
-                'https://api.groq.com/openai/v1/chat/completions',
-                String(process.env.GROQ_API_KEY || '').trim(),
-                model,
-                req,
-                null,
-              );
-            }
             if (provider === 'mistral') {
               return await callOpenAiCompatible(
                 'https://api.mistral.ai/v1/chat/completions',
@@ -1148,9 +1129,7 @@ export async function completeChatTextWithFallback(params: {
       modelId: params.preferredModel,
       preset: params.preset,
     },
-    configuredProviders: configuredProviders.filter(
-      (p): p is Exclude<TaskRoutingPolicy['provider'], 'auto' | 'local'> => p !== 'groq',
-    ),
+    configuredProviders,
     role: params.role || 'teacher',
   });
 
@@ -1268,11 +1247,9 @@ export async function completeChatTextWithFallback(params: {
               const url =
                 provider === 'openai'
                   ? 'https://api.openai.com/v1/chat/completions'
-                  : provider === 'groq'
-                    ? 'https://api.groq.com/openai/v1/chat/completions'
-                    : provider === 'mistral'
-                      ? 'https://api.mistral.ai/v1/chat/completions'
-                      : 'https://openrouter.ai/api/v1/chat/completions';
+                  : provider === 'mistral'
+                    ? 'https://api.mistral.ai/v1/chat/completions'
+                    : 'https://openrouter.ai/api/v1/chat/completions';
               const apiKey = String(process.env[meta.envVar] || '').trim();
               const msgs = [
                 { role: 'system', content: params.systemInstruction },

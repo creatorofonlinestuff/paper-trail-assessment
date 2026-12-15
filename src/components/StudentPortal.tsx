@@ -56,7 +56,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { ExamMessageRecord, WorkspaceClient, getCloudHeaders } from '../lib/cloudClient';
-import { invokeLearningAI, translateStudyText, fetchAiEngineStatus, type AiEngineStatusInfo } from '../lib/geminiClient';
+import { invokeLearningAI, translateStudyText } from '../lib/geminiClient';
 import { PROOF_JUSTIFICATIONS } from '../lib/mathFormat';
 import {
   CONFIDENCE_BET_TIERS,
@@ -81,7 +81,6 @@ import {
   computeSectionQuestionSubtabs,
   extractPaperSections,
   formatCountdownHms,
-  hasNonEmptyAnswer,
   isGradableQuestion,
   normalizeConfidenceWager,
   normalizeQuestionTelemetry,
@@ -93,12 +92,6 @@ import {
 } from '../lib/paperUtils';
 import { TimerChip } from './TimerChip';
 import { AnimatedCheckBadge } from './AnimatedCheckBadge';
-import { StimulusViewerPane, type TextHighlight } from './StimulusViewerPane';
-import { PostExamAuditView } from './PostExamAuditView';
-import { FormulaBookletDrawer } from './FormulaBookletDrawer';
-import { SvgGraphAnnotator } from './SvgGraphAnnotator';
-import { lookupCommandTerm } from '../lib/commandTerms';
-import { useExamIntegrity, type ExamIntegrityTelemetry } from '../hooks/useExamIntegrity';
 import {
   buildStudentCalmPaceHint,
   computeServerClockOffsetMs,
@@ -174,6 +167,8 @@ import {
   saveDisplayPreferences,
   writeLocalJson,
 } from '../lib/storageUtils';
+import { extractFlashcardsFromAssessment } from '../lib/flashcardEngine';
+import { saveTrainingRecord } from '../lib/trainingBankEngine';
 import { useExamTimer } from '../hooks/useExamTimer';
 import { clearExamStorage } from '../utils/resetSession';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -280,9 +275,23 @@ export function StudentPortal({
     console.log('[StudentPortal] Mounting student portal for profile:', profile?.id);
     const restoreAttempt = async () => {
       try {
-        const storedAttempt = readLocalJson(activeAttemptKey(profile.id));
+        const targetAssessmentKey = initialAssessment?.id || initialAssessment?.code || '';
+        const scopedKey = targetAssessmentKey ? activeAttemptKey(profile.id, targetAssessmentKey) : '';
+        const storedAttempt =
+          (scopedKey ? readLocalJson(scopedKey) : null) ||
+          (!targetAssessmentKey ? readLocalJson(activeAttemptKey(profile.id)) : null);
         const storedAttemptId = typeof storedAttempt === 'string' ? storedAttempt : storedAttempt?.id;
         if (!storedAttemptId) {
+          if (alive) setRestoring(false);
+          return;
+        }
+        // Prevent a paused/running test from hijacking an explicitly launched different SEB/test paper
+        if (
+          targetAssessmentKey &&
+          storedAttempt?.assessment_id &&
+          storedAttempt.assessment_id !== initialAssessment?.id &&
+          storedAttempt.assessment_code !== initialAssessment?.code
+        ) {
           if (alive) setRestoring(false);
           return;
         }
@@ -301,12 +310,14 @@ export function StudentPortal({
             .submitAttempt(storedAttemptId, false, Boolean(storedAttempt?.ownerPreview))
             .catch(() => {});
           removeLocalValue(attemptDraftKey(storedAttemptId));
-          removeLocalValue(activeAttemptKey(profile.id));
+          removeLocalValue(activeAttemptKey(profile.id, data?.assessment_id || targetAssessmentKey));
+          if (!targetAssessmentKey) removeLocalValue(activeAttemptKey(profile.id));
           setAttemptsVersion((v) => v + 1);
         } else {
           console.info('[StudentPortal] Clearing completed/stale cached attempt:', storedAttemptId, data?.status);
           removeLocalValue(attemptDraftKey(storedAttemptId));
-          removeLocalValue(activeAttemptKey(profile.id));
+          removeLocalValue(activeAttemptKey(profile.id, data?.assessment_id || targetAssessmentKey));
+          if (!targetAssessmentKey) removeLocalValue(activeAttemptKey(profile.id));
         }
       } catch (err) {
         console.error('[StudentPortal] Error restoring attempt cache, clearing stale storage:', err);
@@ -319,7 +330,7 @@ export function StudentPortal({
     return () => {
       alive = false;
     };
-  }, [profile.id, workspace]);
+  }, [profile.id, workspace, initialAssessment?.id, initialAssessment?.code]);
 
   useEffect(() => {
     writeLocalJson(activeTabKey(profile.id), tab);
@@ -327,20 +338,25 @@ export function StudentPortal({
 
   const openAttempt = (attempt: any) => {
     const resumableAttempt = { ...attempt, student_id: attempt.student_id || profile.id };
+    const scopedId = resumableAttempt.assessment_id || resumableAttempt.assessment?.id || resumableAttempt.id;
     setActiveAttempt(resumableAttempt);
     setAttemptSubmitted(false);
     setExamOpen(true);
     setResultsAttempt(null);
     setTab('attempts');
     setVisitedTabs((current) => new Set([...current, 'attempts']));
+    writeLocalJson(activeAttemptKey(profile.id, scopedId), resumableAttempt);
     writeLocalJson(activeAttemptKey(profile.id), resumableAttempt);
   };
 
   const selectStudentTab = (key: string) => {
+    const scopedId = activeAttempt?.assessment_id || activeAttempt?.assessment?.id;
     if (activeAttempt && !attemptSubmitted) {
+      if (scopedId) writeLocalJson(activeAttemptKey(profile.id, scopedId), activeAttempt);
       writeLocalJson(activeAttemptKey(profile.id), activeAttempt);
       window.dispatchEvent(new CustomEvent('papertrail:flush-attempt'));
     } else if (attemptSubmitted) {
+      if (scopedId) removeLocalValue(activeAttemptKey(profile.id, scopedId));
       removeLocalValue(activeAttemptKey(profile.id));
       setActiveAttempt(null);
       setAttemptSubmitted(false);
@@ -352,6 +368,8 @@ export function StudentPortal({
   };
 
   const closeAttempt = () => {
+    const scopedId = activeAttempt?.assessment_id || activeAttempt?.assessment?.id;
+    if (scopedId) removeLocalValue(activeAttemptKey(profile.id, scopedId));
     removeLocalValue(activeAttemptKey(profile.id));
     setActiveAttempt(null);
     setAttemptSubmitted(false);
@@ -447,6 +465,8 @@ export function StudentPortal({
                   type="button"
                   variant="secondary"
                   onClick={() => {
+                    const scopedId = activeAttempt?.assessment_id || activeAttempt?.assessment?.id;
+                    if (scopedId) removeLocalValue(activeAttemptKey(profile.id, scopedId));
                     removeLocalValue(activeAttemptKey(profile.id));
                     setActiveAttempt(null);
                     setAttemptSubmitted(false);
@@ -2123,12 +2143,6 @@ function StudentHome({
 
   const displayPreview = preview ? redactPreviewForScheduledTest(preview, nowMs) : null;
   const activeCode = (displayPreview?.code || code || '').trim().toUpperCase();
-  const [lobbyAgreed, setLobbyAgreed] = useState(false);
-  const [lockdownOptIn, setLockdownOptIn] = useState(true);
-
-  useEffect(() => {
-    setLobbyAgreed(false);
-  }, [activeCode]);
 
   useEffect(() => {
     if (!preview?.scheduled_start_at || !activeCode) return;
@@ -2480,49 +2494,12 @@ function StudentHome({
                   </div>
                 </dl>
 
-                {!displayPreview.questions_concealed && Array.isArray(displayPreview.sections) && displayPreview.sections.length > 0 && (
-                  <div className="test-joined-section-breakdown">
-                    <strong>Section Breakdown</strong>
-                    <ul>
-                      {displayPreview.sections.map((sec: any, idx: number) => (
-                        <li key={sec.id || idx}>
-                          <span>Section {sec.sectionNumber || idx + 1}{sec.title ? `: ${sec.title}` : ''}</span>
-                          <span>{sec.questionCount ?? sec.questions?.length ?? 0} Qs · {sec.totalMarks ?? 0} marks</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
                 {!displayPreview.questions_concealed && displayPreview.instructions && (
                   <div className="test-joined-instructions">
-                    <strong>Candidate Instructions &amp; Rules</strong>
+                    <strong>Instructions</strong>
                     <p>{displayPreview.instructions}</p>
                   </div>
                 )}
-
-                <div className="test-joined-readiness-box">
-                  <label className="lobby-lockdown-toggle">
-                    <input
-                      type="checkbox"
-                      checked={lockdownOptIn}
-                      onChange={(e) => setLockdownOptIn(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Papertrail Lockdown Mode:</strong> Enable fullscreen focus &amp; session integrity telemetry
-                    </span>
-                  </label>
-                  <label className="lobby-agreement-check">
-                    <input
-                      type="checkbox"
-                      checked={lobbyAgreed}
-                      onChange={(e) => setLobbyAgreed(e.target.checked)}
-                    />
-                    <span>
-                      I confirm I have read the examination rules and will complete this assessment independently without unauthorized external assistance.
-                    </span>
-                  </label>
-                </div>
               </div>
 
               {notice && !sebBlockedInfo && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
@@ -2616,7 +2593,7 @@ function StudentHome({
                   ) : (
                     <Button
                       type="button"
-                      disabled={busy || sebLaunching || displayPreview.is_scheduled_locked || !lobbyAgreed}
+                      disabled={busy || sebLaunching || displayPreview.is_scheduled_locked}
                       onClick={launchInSeb}
                     >
                       {displayPreview.is_scheduled_locked
@@ -2629,7 +2606,7 @@ function StudentHome({
                 ) : (
                   <Button
                     type="button"
-                    disabled={busy || displayPreview.is_scheduled_locked || !lobbyAgreed}
+                    disabled={busy || displayPreview.is_scheduled_locked}
                     onClick={() => start(false)}
                   >
                     {displayPreview.is_scheduled_locked
@@ -3108,16 +3085,6 @@ function ExamAttempt({
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [calcOpen, setCalcOpen] = useState(false);
   const [geoOpen, setGeoOpen] = useState(false);
-  const [formulaOpen, setFormulaOpen] = useState(false);
-  const [commandGlossaryOpen, setCommandGlossaryOpen] = useState(false);
-  const [aiEngineStatus, setAiEngineStatus] = useState<AiEngineStatusInfo | null>(null);
-  const [aiStatusOpen, setAiStatusOpen] = useState(false);
-
-  useEffect(() => {
-    fetchAiEngineStatus().then((st) => {
-      if (st) setAiEngineStatus(st);
-    });
-  }, []);
   const [tutorMode, setTutorMode] = useState(false);
   const [hintCountByQ, setHintCountByQ] = useState<Record<string, number>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -3152,6 +3119,7 @@ function ExamAttempt({
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [examStarted, setExamStarted] = useState(false);
   const [postSubmitDiagnosticsOpen, setPostSubmitDiagnosticsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [endsAt, setEndsAt] = useState(attempt.ends_at);
@@ -3166,52 +3134,21 @@ function ExamAttempt({
   const prevExtraTimeRef = useRef<number>(Number(attempt.extra_time_minutes || 0));
   const [lightboxMedia, setLightboxMedia] = useState<{ src: string; caption?: string } | null>(null);
   const [splitLayoutMode, setSplitLayoutMode] = useState<'auto' | 'split' | 'stack'>('auto');
-  const [splitRatio, setSplitRatio] = useState<number>(() => {
-    const saved = readLocalJson<number>(`papertrail_split_${attempt.id}`);
-    return typeof saved === 'number' && saved >= 28 && saved <= 72 ? saved : 46;
-  });
+  const [splitRatio, setSplitRatio] = useState(46);
   const splitDraggingRef = useRef(false);
   const splitShellRef = useRef<HTMLDivElement | null>(null);
-  const activeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [hideTimerSeconds, setHideTimerSeconds] = useState<boolean>(() =>
-    Boolean(readLocalJson<boolean>(`papertrail_hide_sec_${attempt.id}`)),
-  );
-  const [sharedVideoTimeSec, setSharedVideoTimeSec] = useState<number | null>(null);
-  const [highlightsByQ, setHighlightsByQ] = useState<Record<string, TextHighlight[]>>(
-    () => readLocalJson<Record<string, TextHighlight[]>>(`papertrail_highlights_${attempt.id}`) || {},
-  );
-  const [scratchpadByQ, setScratchpadByQ] = useState<Record<string, string>>(
-    () => readLocalJson<Record<string, string>>(`papertrail_scratchpad_${attempt.id}`) || {},
-  );
-  const [eliminatedByQ, setEliminatedByQ] = useState<Record<string, string[]>>(
-    () => readLocalJson<Record<string, string[]>>(`papertrail_eliminated_${attempt.id}`) || {},
-  );
-
-  useEffect(() => {
-    writeLocalJson(`papertrail_split_${attempt.id}`, splitRatio);
-  }, [attempt.id, splitRatio]);
-
-  useEffect(() => {
-    writeLocalJson(`papertrail_hide_sec_${attempt.id}`, hideTimerSeconds);
-  }, [attempt.id, hideTimerSeconds]);
-
-  useEffect(() => {
-    writeLocalJson(`papertrail_highlights_${attempt.id}`, highlightsByQ);
-  }, [attempt.id, highlightsByQ]);
-
-  useEffect(() => {
-    writeLocalJson(`papertrail_scratchpad_${attempt.id}`, scratchpadByQ);
-  }, [attempt.id, scratchpadByQ]);
-
-  useEffect(() => {
-    writeLocalJson(`papertrail_eliminated_${attempt.id}`, eliminatedByQ);
-  }, [attempt.id, eliminatedByQ]);
   const [translateLang, setTranslateLang] = useState('es');
   const [translatedByQid, setTranslatedByQid] = useState<
     Record<string, { lang: string; text: string; busy?: boolean; error?: string }>
   >({});
   const [mathGuideOpen, setMathGuideOpen] = useState(false);
   const [coachHintsOpen, setCoachHintsOpen] = useState<Record<string, boolean>>({});
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
+  const [flashcardsIdx, setFlashcardsIdx] = useState(0);
+  const [flashcardFlipped, setFlashcardFlipped] = useState(false);
+  const [flashcardsFilterPractice, setFlashcardsFilterPractice] = useState(false);
+  const [practiceCardIds, setPracticeCardIds] = useState<Set<string>>(() => new Set());
+  const [studentTrainingChoice, setStudentTrainingChoice] = useState<'pending' | 'saved' | 'dismissed'>('pending');
 
   const answersRef = useRef<Record<string, any>>({});
   const telemetryRef = useRef<Record<string, QuestionTelemetry>>({});
@@ -3422,7 +3359,7 @@ function ExamAttempt({
   useEffect(() => {
     if (!loaded.current || submitted || dirty.current.size === 0) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => saveDirtyRef.current?.(), 1200);
+    saveTimer.current = setTimeout(() => saveDirtyRef.current?.(), 1000);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
@@ -3470,6 +3407,10 @@ function ExamAttempt({
         dirty.current.clear();
         telemetryDirtyRef.current.clear();
         removeLocalValue(attemptDraftKey(attempt.id));
+        const scopedAssessmentId = assessment?.id || attempt.assessment_id;
+        if (scopedAssessmentId) {
+          removeLocalValue(activeAttemptKey(studentId || attempt.student_id, scopedAssessmentId));
+        }
         removeLocalValue(activeAttemptKey(studentId || attempt.student_id));
         setSyncState('saved');
         setNotice('Your paper was submitted successfully. Your responses will stay hidden until your teacher publishes results.');
@@ -3492,14 +3433,6 @@ function ExamAttempt({
   );
 
   const isUntimed = isUntimedLimit(assessment?.duration_minutes, assessment?.is_untimed);
-  const currentQIdForIntegrity = questions[current]?.id || '';
-
-  const { telemetry: integrityTelemetry } = useExamIntegrity({
-    enabled: !busy && !submitted && !ownerPreview,
-    storageKey: `papertrail_integrity_${attempt.id}`,
-    activeQuestionId: currentQIdForIntegrity,
-    lockdownPreferred: assessment?.delivery_mode === 'seb',
-  });
 
   const { seconds, timerState } = useExamTimer({
     endsAt,
@@ -3517,16 +3450,6 @@ function ExamAttempt({
       void executeSubmit(true);
     },
   });
-
-  // Persist remaining timer state in localStorage so refreshes never lose timer context
-  useEffect(() => {
-    if (busy || submitted || isUntimed) return;
-    writeLocalJson(`papertrail_timer_${attempt.id}`, {
-      remainingSeconds: seconds,
-      endsAt,
-      updatedAt: Date.now(),
-    });
-  }, [attempt.id, seconds, endsAt, busy, submitted, isUntimed]);
 
   useEffect(() => {
     if (busy || submitted) return;
@@ -3834,7 +3757,7 @@ function ExamAttempt({
 
   useEffect(() => {
     if (busy || submitted || !dirty.current.size || !navigator.onLine) return;
-    const retryId = setInterval(() => saveDirtyRef.current?.(), 5000);
+    const retryId = setInterval(() => saveDirtyRef.current?.(), 1000);
     return () => clearInterval(retryId);
   }, [answers, busy, submitted, syncState]);
 
@@ -4039,6 +3962,65 @@ function ExamAttempt({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, submitted, isActive, current, questions, shortcutsOpen, isFrozen]);
 
+  const flashcardDeck = useMemo(
+    () =>
+      extractFlashcardsFromAssessment({
+        title: assessment?.title,
+        subject: assessment?.subject_name || assessment?.subject_label || assessment?.title || 'Assessment Concepts',
+        questions: questions
+          .filter(isGradableQuestion)
+          .map((q) => ({
+            id: q.id,
+            prompt: q.prompt,
+            answer_key: q.answer_key,
+            explanation: q.explanation,
+            display_label: q.label,
+          })),
+      }),
+    [assessment?.id, assessment?.title, assessment?.subject_name, assessment?.subject_label, questions],
+  );
+
+  const visibleFlashcards = useMemo(() => {
+    if (!flashcardsFilterPractice) return flashcardDeck;
+    const filtered = flashcardDeck.filter((card) => practiceCardIds.has(card.id));
+    return filtered.length ? filtered : flashcardDeck;
+  }, [flashcardDeck, flashcardsFilterPractice, practiceCardIds]);
+
+  useEffect(() => {
+    const onOpenFlashcards = () => {
+      setFlashcardsIdx(0);
+      setFlashcardFlipped(false);
+      setFlashcardsOpen(true);
+    };
+    window.addEventListener('papertrail:open-flashcards', onOpenFlashcards);
+    return () => window.removeEventListener('papertrail:open-flashcards', onOpenFlashcards);
+  }, []);
+
+  useEffect(() => {
+    if (!flashcardsOpen) return;
+    const onFlashcardKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setFlashcardsOpen(false);
+      } else if (event.key === ' ') {
+        event.preventDefault();
+        setFlashcardFlipped((f) => !f);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        setFlashcardFlipped(false);
+        setFlashcardsIdx((idx) => (visibleFlashcards.length ? (idx + 1) % visibleFlashcards.length : 0));
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        setFlashcardFlipped(false);
+        setFlashcardsIdx((idx) =>
+          visibleFlashcards.length ? (idx - 1 + visibleFlashcards.length) % visibleFlashcards.length : 0,
+        );
+      }
+    };
+    window.addEventListener('keydown', onFlashcardKey);
+    return () => window.removeEventListener('keydown', onFlashcardKey);
+  }, [flashcardsOpen, visibleFlashcards.length]);
+
   useEffect(() => {
     if (!isActive || !assessment) return;
     const activeQ = questions[current];
@@ -4049,10 +4031,13 @@ function ExamAttempt({
     window.dispatchEvent(
       new CustomEvent('papertrail:student-ai-context', {
         detail: {
+          examTitle: assessment?.title || '',
           subject: assessment?.subject_name || assessment?.subject_label || assessment?.title || '',
           grade: assessment?.ib_programme || '',
           topic: assessment?.topic || '',
+          difficulty: assessment?.difficulty || assessment?.blueprint?.difficulty || '',
           criterion: gMeta?.rubricTitle || activeQ?.criteria?.[0]?.name || '',
+          questionLabel: activeQ?.label || String(current + 1),
           draftExcerpt: rawDraft.slice(0, 500),
           questionPrompt: String(activeQ?.prompt || '').slice(0, 420),
           aiSupportLevel: activeLvl,
@@ -4103,20 +4088,36 @@ function ExamAttempt({
     );
   }
   if (submitted) {
-    if (!isRunningInSeb()) {
-      return (
-        <PostExamAuditView
-          assessment={assessment}
-          questions={questions}
-          responses={answers}
-          candidateName={studentName || 'Candidate'}
-          candidateCode={studentId || attempt.student_id || 'CANDIDATE'}
-          submittedAt={attempt.submitted_at || new Date().toISOString()}
-          telemetry={integrityTelemetry}
-          onReturnHome={onExit}
-        />
-      );
-    }
+    const canOptInTraining = Boolean(assessment?.practice_only || ownerPreview);
+    const handleStudentTrainingOptIn = async () => {
+      const sampleQs = questions.filter(isGradableQuestion).slice(0, 6).map((q) => ({
+        prompt: String(q.prompt || ''),
+        marks: Number(q.marks || 0),
+        answer_key: String(q.answer_key || ''),
+        sample_response: answerText(answers[q.id]).slice(0, 600),
+      }));
+      saveTrainingRecord({
+        title: `${assessment?.title || 'Practice Assessment'} · Student Sample`,
+        subject: assessment?.subject_name || assessment?.subject_label || 'General',
+        board: assessment?.ib_programme || 'Custom',
+        questions: sampleQs,
+      });
+      try {
+        const firstSample = sampleQs[0];
+        if (firstSample && workspace.createAiTrainingExample) {
+          await workspace.createAiTrainingExample({
+            subject: assessment?.subject_name || assessment?.subject_label || 'General',
+            programme: assessment?.ib_programme || 'Custom',
+            question_prompt: String(firstSample.prompt || '').slice(0, 600),
+            markscheme: String(firstSample.answer_key || '').slice(0, 600),
+            student_sample: String(firstSample.sample_response || 'Practice submission').slice(0, 600),
+            awarded_score: `${firstSample.marks || 4} / ${firstSample.marks || 4}`,
+            examiner_notes: `Student practice opt-in from "${assessment?.title || 'Practice Assessment'}"`,
+          });
+        }
+      } catch {}
+      setStudentTrainingChoice('saved');
+    };
     return (
       <div className="submit-confirm">
         <div className="success-mark">
@@ -4127,6 +4128,32 @@ function ExamAttempt({
         <p>
           Your work has been saved. You will not see your answers, marks or feedback until your teacher publishes results.
         </p>
+        {canOptInTraining && studentTrainingChoice !== 'dismissed' && (
+          <div className="training-optin-banner" style={{ maxWidth: 640, margin: '12px auto', textAlign: 'left' }}>
+            <div>
+              <strong>
+                {studentTrainingChoice === 'saved'
+                  ? 'Added to your practice training bank'
+                  : 'Use this practice paper to train Study Coach?'}
+              </strong>
+              <span>
+                {studentTrainingChoice === 'saved'
+                  ? 'Future custom practice variants can now calibrate to this topic and rigor.'
+                  : 'Opt in to contribute your anonymized practice items and worked steps for smarter future practice.'}
+              </span>
+            </div>
+            {studentTrainingChoice === 'pending' && (
+              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                <Button type="button" className="small" variant="secondary" onClick={() => setStudentTrainingChoice('dismissed')}>
+                  No thanks
+                </Button>
+                <Button type="button" className="small" onClick={handleStudentTrainingOptIn}>
+                  Approve for Training
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
           {onPracticeConcept && !ownerPreview && (
             <Button type="button" variant="secondary" onClick={() => setPostSubmitDiagnosticsOpen(true)}>
@@ -4248,18 +4275,6 @@ function ExamAttempt({
               {assessment?.title || 'Assessment'}
               {ownerPreview ? ' · Preview' : ''}
             </strong>
-            {navSections[navActiveSectionIdx] && (
-              <span className="exam-section-pill">
-                Section {navSections[navActiveSectionIdx].sectionNumber}
-                {navSections[navActiveSectionIdx].title &&
-                navSections[navActiveSectionIdx].title !== `Section ${navSections[navActiveSectionIdx].sectionNumber}`
-                  ? `: ${navSections[navActiveSectionIdx].title}`
-                  : ''}
-              </span>
-            )}
-            <span className="exam-candidate-pill" title="Candidate Identity">
-              {studentName || 'Candidate'} · {String(studentId || attempt.student_id || 'ID').slice(0, 10)}
-            </span>
           </div>
           <div className="exam-topbar-center">
             <TimerChip
@@ -4267,45 +4282,16 @@ function ExamAttempt({
               calmTimer={Boolean(displayPrefs.calmTimer)}
               extraTimeMinutes={extraTime}
               milestoneAnnouncement={milestoneAnnouncement}
-              hideSeconds={hideTimerSeconds}
-              onToggleHideSeconds={() => setHideTimerSeconds((v) => !v)}
             />
             <div className="exam-topbar-sync-status" title={syncState === 'saved' ? 'All responses backed up' : 'Syncing changes…'}>
               <span className={'sync-dot ' + (syncState === 'saved' ? 'is-saved' : 'is-syncing')} />
-              <span>{syncState === 'saved' ? 'All changes saved' : 'Saving…'}</span>
+              <span>{syncState === 'saved' ? 'Saved' : 'Syncing'}</span>
             </div>
             <div className="exam-topbar-progress-pill">
               {completed} / {gradableQuestions.length} answered
             </div>
           </div>
           <div className="exam-topbar-right">
-            <div className="exam-a11y-font-group" role="group" aria-label="Font size">
-              {(['small', 'medium', 'large'] as const).map((sz, i) => (
-                <button
-                  key={sz}
-                  type="button"
-                  className={'exam-a11y-btn ' + (displayPrefs.textSize === sz ? 'active' : '')}
-                  onClick={() => setDisplayPrefs((prev: any) => ({ ...prev, textSize: sz }))}
-                  title={`Font size: ${sz}`}
-                >
-                  {i === 0 ? 'A-' : i === 1 ? 'A' : 'A+'}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={'exam-a11y-btn ' + (displayPrefs.palette === 'high_contrast' || displayPrefs.palette === 'midnight' ? 'active' : '')}
-              onClick={() =>
-                setDisplayPrefs((prev: any) => ({
-                  ...prev,
-                  palette:
-                    prev.palette === 'high_contrast' ? 'midnight' : prev.palette === 'midnight' ? 'paper' : 'high_contrast',
-                }))
-              }
-              title="Toggle High-Contrast / Dark Slate mode"
-            >
-              {displayPrefs.palette === 'high_contrast' ? 'Contrast' : displayPrefs.palette === 'midnight' ? 'Dark Slate' : 'Contrast'}
-            </button>
             <Button
               type="button"
               className={'exam-tool-trigger ' + (calcOpen ? 'active' : '')}
@@ -4313,72 +4299,11 @@ function ExamAttempt({
               onClick={() => {
                 setCalcOpen((o) => !o);
                 setGeoOpen(false);
-                setFormulaOpen(false);
               }}
               title="Open scientific calculator"
             >
               <Calculator size={14} /> Calc
             </Button>
-            <Button
-              type="button"
-              className={'exam-tool-trigger ' + (formulaOpen ? 'active' : '')}
-              variant="secondary"
-              onClick={() => {
-                setFormulaOpen((o) => !o);
-                setCalcOpen(false);
-                setGeoOpen(false);
-              }}
-              title="Open IB / IGCSE Formula Booklet"
-            >
-              <BookOpen size={14} /> Formulas
-            </Button>
-            {aiEngineStatus && (
-              <div className="exam-ai-status-wrap">
-                <button
-                  type="button"
-                  className="exam-ai-status-pill tabular-nums"
-                  onClick={() => {
-                    setAiStatusOpen((o) => !o);
-                    fetchAiEngineStatus().then((st) => {
-                      if (st) setAiEngineStatus(st);
-                    });
-                  }}
-                  title={`Active AI Provider: ${aiEngineStatus.activeLabel} (${aiEngineStatus.activeModel})`}
-                >
-                  <span className="ai-dot" />
-                  <span>{aiEngineStatus.activeLabel}</span>
-                  {aiEngineStatus.activeLatencyMs ? (
-                    <span className="ai-latency-tag">{aiEngineStatus.activeLatencyMs}ms</span>
-                  ) : null}
-                </button>
-                {aiStatusOpen && (
-                  <div className="exam-ai-status-popover" role="dialog" aria-label="AI Engine Status">
-                    <div className="exam-ai-status-head">
-                      <strong>AI Engine &amp; Failover Mesh</strong>
-                      <span className="tabular-nums">
-                        {aiEngineStatus.configuredCount ?? aiEngineStatus.providers.filter((p) => p.configured).length} active
-                      </span>
-                    </div>
-                    <div className="exam-ai-status-active">
-                      Active: <strong>{aiEngineStatus.activeLabel}</strong> · <code>{aiEngineStatus.activeModel}</code>
-                    </div>
-                    <div className="exam-ai-provider-list">
-                      {aiEngineStatus.providers.map((p) => (
-                        <div key={p.id} className="exam-ai-provider-row tabular-nums">
-                          <span className={'ai-prov-dot ' + (p.configured ? (p.available !== false ? 'ok' : 'warn') : 'off')} />
-                          <span className="ai-prov-name">{p.label}</span>
-                          <span className="ai-prov-meta">
-                            {p.configured
-                              ? `${p.lastLatencyMs ?? p.avgLatencyMs ? `${p.lastLatencyMs ?? p.avgLatencyMs}ms` : 'Ready'}${typeof p.healthScore === 'number' ? ` · ${p.healthScore}%` : ''}`
-                              : 'No key'}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
             <Button
               type="button"
               className={'exam-tool-trigger ' + (geoOpen ? 'active' : '')}
@@ -4423,21 +4348,71 @@ function ExamAttempt({
               title={
                 submitLockedBySocratic
                   ? 'Complete Socratic Interrogation dialogue first.'
-                  : 'Review summary & submit completed assessment'
+                  : 'Submit completed assessment'
               }
               onClick={() => setConfirmSubmitOpen(true)}
             >
-              {submitLockedBySocratic ? 'Socratic required' : 'Review & Submit'}
+              {submitLockedBySocratic ? 'Socratic required' : 'Submit paper'}
             </Button>
           </div>
         </header>
         {shortcutsOpen && (
-          <div className="shortcut-popover" role="dialog" aria-label="Keyboard shortcuts">
+          <div className="shortcut-popover" role="dialog" aria-label="Paper tools and shortcuts">
             <div className="shortcut-popover-head">
-              <strong>Keyboard shortcuts</strong>
-              <button type="button" className="icon-button" aria-label="Close shortcuts" onClick={() => setShortcutsOpen(false)}>
+              <strong>Tools &amp; shortcuts</strong>
+              <button type="button" className="icon-button" aria-label="Close menu" onClick={() => setShortcutsOpen(false)}>
                 <X size={15} />
               </button>
+            </div>
+            <div className="shortcut-popover-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                className="small"
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  setChatOpen(true);
+                }}
+              >
+                <MessageSquare size={13} /> Proctor chat
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="small"
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  toggleFullscreen();
+                }}
+              >
+                {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {isFullscreen ? 'Exit full screen' : 'Full screen'}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="small"
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  persistDraftRef.current?.();
+                  saveDirtyRef.current?.();
+                  onExit();
+                }}
+              >
+                Save &amp; pause
+              </Button>
+              {teacherMode && onReturnTeacher && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="small"
+                  onClick={() => {
+                    setShortcutsOpen(false);
+                    onReturnTeacher();
+                  }}
+                >
+                  Teacher view
+                </Button>
+              )}
             </div>
             <div>
               <kbd>←</kbd>
@@ -4558,58 +4533,18 @@ function ExamAttempt({
           </div>
         )}
         <div
-          className="exam-progress-bar-wrap"
+          className="exam-hairline-progress"
           role="progressbar"
           aria-label="Assessment completion progress"
           aria-valuenow={completed}
           aria-valuemin={0}
           aria-valuemax={Math.max(1, gradableQuestions.length)}
         >
-          <div className="exam-progress-info">
-            <span className="exam-progress-text">
-              Progress: <strong>{completed}</strong> / {gradableQuestions.length} questions completed
-              {gradableQuestions.length > 0 && completed === gradableQuestions.length && (
-                <span className="pt-ready-banner" key="exam-ready">
-                  <AnimatedCheckBadge variant="completion" size={14} label="Ready to submit!" />
-                </span>
-              )}
-            </span>
-            <strong>{Math.round((completed / Math.max(1, gradableQuestions.length)) * 100)}%</strong>
-          </div>
-          {gradableQuestions.length > 1 && gradableQuestions.length <= 24 ? (
-            <div className="exam-progress-segments" role="group" aria-label="Jump to question by progress">
-              {questions.map((item, idx) => {
-                if (!isGradableQuestion(item)) return null;
-                const ans = answers[item.id]?.answer;
-                const done = Array.isArray(ans) ? ans.length > 0 : ans != null && String(ans).trim() !== '';
-                const flagged = Boolean(answers[item.id]?.flagged);
-                return (
-                  <button
-                    key={item.id || idx}
-                    type="button"
-                    tabIndex={-1}
-                    title={`Question ${item.label || idx + 1}${done ? ' (Completed)' : ''}`}
-                    className={
-                      'exam-progress-seg ' +
-                      (idx === current ? 'current ' : '') +
-                      (done ? 'done ' : '') +
-                      (flagged ? 'flagged' : '')
-                    }
-                    onClick={() => setCurrentQuestion(idx)}
-                  />
-                );
-              })}
-            </div>
-          ) : (
-            <div className="exam-progress-track">
-              <div
-                className="exam-progress-fill"
-                style={{
-                  width: `${gradableQuestions.length ? Math.min(100, Math.round((completed / gradableQuestions.length) * 100)) : 0}%`,
-                }}
-              />
-            </div>
-          )}
+          <span
+            style={{
+              width: `${gradableQuestions.length ? Math.min(100, Math.round((completed / gradableQuestions.length) * 100)) : 0}%`,
+            }}
+          />
         </div>
       </div>
       {timedAlert && (
@@ -4646,25 +4581,82 @@ function ExamAttempt({
           </div>
         </div>
       )}
-      <div className="exam-layout exam-layout-focused">
-        <section className="exam-question-area">
-          <div className="exam-focus-statusbar">
-            <span className={'save-status ' + syncState}>
-              <span className="save-dot" />
-              {isFrozen
-                ? 'Frozen · read-only'
-                : saving
-                  ? 'Saving…'
-                  : syncState === 'offline'
-                    ? 'Offline · saved here'
-                    : syncState === 'queued'
-                      ? 'Changes queued'
-                      : 'Saved'}
-            </span>
-            <span className="exam-focus-counter">
-              Answered <strong>{completed}</strong> of {gradableQuestions.length}
-            </span>
+      {!examStarted && !submitted ? (
+        <div className="exam-waiting-room pt-animate-in">
+          <div className="exam-waiting-icon" aria-hidden="true" style={{ marginBottom: 16, color: 'var(--action)' }}>
+            <Clock3 size={36} />
           </div>
+          <h1>{assessment?.title || 'Assessment Waiting Room'}</h1>
+          <p className="muted" style={{ marginBottom: 20 }}>
+            {assessment?.subject || 'Papertrail Assessment'} &middot; {assessment?.grade || 'Standard'} &middot; {assessment?.duration_minutes ? `${assessment.duration_minutes} minutes` : 'Untimed'} &middot; {questions.length} questions ({examTotalMarks} marks)
+          </p>
+          {assessment?.instructions && (
+            <div className="test-joined-instructions" style={{ marginBottom: 20, textAlign: 'left' }}>
+              <strong>Candidate Instructions</strong>
+              <p>{assessment.instructions}</p>
+            </div>
+          )}
+          <div className="rules-box">
+            <strong>Exam Rules &amp; Integrity Checklist</strong>
+            <ul>
+              <li>Do not switch browser tabs or minimize the window during the exam.</li>
+              <li>All responses are automatically saved in real-time as you type.</li>
+              <li>The countdown timer begins immediately once you click Start Exam.</li>
+              <li>Click Submit Exam when you have completed all questions.</li>
+            </ul>
+          </div>
+          <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginTop: 24 }}>
+            <Button variant="secondary" onClick={() => onExit()}>
+              <ArrowLeft size={14} /> Back to Dashboard
+            </Button>
+            <Button onClick={() => setExamStarted(true)}>
+              Start Exam <ArrowRight size={15} />
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="exam-layout-sidebar pt-animate-in">
+          <aside className="exam-left-sidebar">
+            <div className={`exam-sidebar-timer ${seconds > 0 && seconds <= 120 ? 'timer-pulse-warning' : ''}`}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 2 }}>
+                REMAINING TIME
+              </div>
+              <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'var(--mono-font)' }}>
+                {formatCountdownHms(seconds)}
+              </div>
+            </div>
+            <div className="exam-sidebar-nav-list" aria-label="Question Navigator">
+              {questions.map((q, idx) => {
+                const isCurrent = idx === current;
+                const ans = answers[q.id];
+                const hasAnswer = ans && answerText(ans.answer).trim().length > 0;
+                const isFlagged = ans?.flagged;
+                const statusClass = isCurrent ? 'current' : hasAnswer ? 'answered' : isFlagged ? 'flagged' : '';
+                return (
+                  <button
+                    key={q.id || idx}
+                    type="button"
+                    className={`exam-sidebar-q-pill ${statusClass}`}
+                    onClick={() => setCurrent(idx)}
+                  >
+                    <span>Q{idx + 1} {q.question_type === 'section' ? '(Section)' : ''}</span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      {isFlagged && <Flag size={12} style={{ color: 'var(--warning)' }} />}
+                      {hasAnswer && <CheckCircle2 size={12} style={{ color: 'var(--green)' }} />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="exam-sidebar-submit-pin">
+              <Button variant="secondary" style={{ width: '100%', borderColor: 'var(--danger)', color: 'var(--danger)' }} onClick={() => setConfirmSubmitOpen(true)}>
+                Submit Exam
+              </Button>
+            </div>
+          </aside>
+
+          <main className="exam-right-main">
+            <section className="exam-question-area" style={{ width: '100%', maxWidth: 860, margin: '0 auto' }}>
 
           <SectionQuestionNavigator
             sections={navSections}
@@ -4804,24 +4796,84 @@ function ExamAttempt({
                 </div>
               </>
             ) : (() => {
+              // Inherit section or pinned content stimulus when the current question belongs to that section
+              let sectionIdx = -1;
+              for (let i = current - 1; i >= 0; i -= 1) {
+                if (questions[i]?.question_type === 'section') {
+                  sectionIdx = i;
+                  break;
+                }
+              }
+              const enclosingSection = sectionIdx >= 0 ? questions[sectionIdx] : null;
+              const precedingContents: any[] = [];
+              for (let i = Math.max(0, sectionIdx + 1); i < current; i += 1) {
+                if (questions[i]?.question_type === 'content') {
+                  precedingContents.push(questions[i]);
+                }
+              }
+              const pinnedContent = [...precedingContents]
+                .reverse()
+                .find((item) => Boolean(item?.split_stimulus));
+              const pinnedSection =
+                enclosingSection &&
+                Boolean(
+                  enclosingSection.split_stimulus ||
+                    enclosingSection.youtube_url ||
+                    enclosingSection.image_data_url ||
+                    enclosingSection.graph_config ||
+                    (Array.isArray(enclosingSection.reference_files) && enclosingSection.reference_files.length > 0),
+                )
+                  ? enclosingSection
+                  : null;
+              const inheritedCarrier = pinnedContent || pinnedSection;
+              const stripSectionHeading = (raw: string) =>
+                String(raw || '')
+                  .replace(/^#{1,4}\s*SECTION[^\n]*\n*/gim, '')
+                  .replace(/^\*\*SECTION[^\n]*\n*/gim, '')
+                  .trim();
+
+              const effectiveSource = question.source?.trim()
+                ? question.source
+                : inheritedCarrier
+                  ? stripSectionHeading(inheritedCarrier.source || inheritedCarrier.prompt || '')
+                  : '';
+              const effectiveYoutubeUrl = question.youtube_url || inheritedCarrier?.youtube_url || '';
+              const effectiveYoutubeStart = question.youtube_url
+                ? question.youtube_start || 0
+                : inheritedCarrier?.youtube_start || 0;
+              const effectiveYoutubeEnd = question.youtube_url
+                ? question.youtube_end || 0
+                : inheritedCarrier?.youtube_end || 0;
+              const effectiveImageDataUrl = question.image_data_url || inheritedCarrier?.image_data_url || '';
+              const effectiveMediaCaption = question.media_caption || inheritedCarrier?.media_caption || '';
+              const effectiveVideoDataUrl = question.video_data_url || inheritedCarrier?.video_data_url || '';
+              const effectiveGraphConfig = question.graph_config || inheritedCarrier?.graph_config || null;
+              const effectiveRefFiles: ReferenceFileItem[] =
+                Array.isArray(question.reference_files) && question.reference_files.length > 0
+                  ? question.reference_files
+                  : Array.isArray(inheritedCarrier?.reference_files)
+                    ? inheritedCarrier.reference_files
+                    : [];
+
               const youtubeSpec = parseYouTubeEmbed(
-                question.youtube_url || '',
-                question.youtube_start || 0,
-                question.youtube_end || 0,
+                effectiveYoutubeUrl,
+                effectiveYoutubeStart,
+                effectiveYoutubeEnd,
               );
               const hasStimulus = Boolean(
-                question.source?.trim() ||
-                  question.image_data_url ||
-                  question.video_data_url ||
+                effectiveSource?.trim() ||
+                  effectiveImageDataUrl ||
+                  effectiveVideoDataUrl ||
                   youtubeSpec ||
-                  question.graph_config ||
-                  (Array.isArray(question.reference_files) && question.reference_files.length > 0),
+                  effectiveGraphConfig ||
+                  effectiveRefFiles.length > 0,
               );
               const defaultSplit = Boolean(
                 question.split_stimulus ||
-                  (question.source && String(question.source).length >= 240) ||
+                  inheritedCarrier?.split_stimulus ||
+                  (effectiveSource && String(effectiveSource).length >= 240) ||
                   youtubeSpec ||
-                  question.graph_config,
+                  effectiveGraphConfig,
               );
               const useSplit =
                 hasStimulus &&
@@ -4829,75 +4881,77 @@ function ExamAttempt({
               const translationEntry = translatedByQid[question.id];
               const isSubpart = Boolean(question.parent_id);
 
-              const handleCiteTimestamp = (citationTag: string) => {
-                if (isFrozen) return;
-                const ta = activeTextareaRef.current;
-                const currentVal = String(answers[question.id]?.answer || '');
-                if (ta && typeof ta.selectionStart === 'number') {
-                  const startPos = ta.selectionStart;
-                  const endPos = ta.selectionEnd ?? startPos;
-                  const prefix = startPos > 0 && !/\s$/.test(currentVal.slice(0, startPos)) ? ' ' : '';
-                  const suffix = endPos < currentVal.length && !/^\s/.test(currentVal.slice(endPos)) ? ' ' : '';
-                  const nextVal =
-                    currentVal.slice(0, startPos) + prefix + citationTag + suffix + currentVal.slice(endPos);
-                  setAnswer(question.id, nextVal);
-                  window.requestAnimationFrame(() => {
-                    ta.focus();
-                    const caret = startPos + prefix.length + citationTag.length + suffix.length;
-                    ta.setSelectionRange(caret, caret);
-                  });
-                } else {
-                  const nextVal = currentVal.trim() ? `${currentVal.trimEnd()} ${citationTag} ` : `${citationTag} `;
-                  setAnswer(question.id, nextVal);
-                }
-              };
-
-              const inferredCommandTerm = (() => {
-                if (question.command_term) return String(question.command_term).toUpperCase();
-                const m = String(question.prompt || '').match(
-                  /\b(ANALYZE|ANALYSE|EVALUATE|EXPLAIN|COMPARE|CONTRAST|DISCUSS|JUSTIFY|CALCULATE|DERIVE|DESCRIBE|OUTLINE|STATE|IDENTIFY|SUGGEST|TO WHAT EXTENT)\b/i,
-                );
-                return m ? m[1].toUpperCase() : '';
-              })();
-
               const stimulusBlock = hasStimulus ? (
-                <StimulusViewerPane
-                  question={question}
-                  questionIndex={current}
-                  highlights={highlightsByQ[question.id] || []}
-                  onAddHighlight={(hl) =>
-                    setHighlightsByQ((prev) => ({
-                      ...prev,
-                      [question.id]: [...(prev[question.id] || []), hl],
-                    }))
-                  }
-                  onUpdateHighlightNote={(hlId, note) =>
-                    setHighlightsByQ((prev) => ({
-                      ...prev,
-                      [question.id]: (prev[question.id] || []).map((h) =>
-                        h.id === hlId ? { ...h, note } : h,
-                      ),
-                    }))
-                  }
-                  onRemoveHighlight={(hlId) =>
-                    setHighlightsByQ((prev) => ({
-                      ...prev,
-                      [question.id]: (prev[question.id] || []).filter((h) => h.id !== hlId),
-                    }))
-                  }
-                  onClearHighlights={() =>
-                    setHighlightsByQ((prev) => ({ ...prev, [question.id]: [] }))
-                  }
-                  scratchpadText={scratchpadByQ[question.id] || ''}
-                  onScratchpadChange={(txt) =>
-                    setScratchpadByQ((prev) => ({ ...prev, [question.id]: txt }))
-                  }
-                  onCiteTimestamp={(tag) => handleCiteTimestamp(tag)}
-                  onOpenLightbox={(src, caption) => setLightboxMedia({ src, caption })}
-                  sharedVideoTimeSec={sharedVideoTimeSec}
-                  onVideoTimeUpdate={(sec) => setSharedVideoTimeSec(sec)}
-                  disabled={isFrozen}
-                />
+                <div className="exam-stimulus-stack">
+                  {!question.source?.trim() && inheritedCarrier && (
+                    <div className="eyebrow">SHARED SECTION STIMULUS</div>
+                  )}
+                  {effectiveSource && (
+                    <div className="exam-source">
+                      <MathText as="p" text={effectiveSource} />
+                    </div>
+                  )}
+                  {effectiveGraphConfig && (
+                    <div className="exam-stimulus-graph">
+                      <FunctionPlotter graphConfig={effectiveGraphConfig} height={240} />
+                    </div>
+                  )}
+                  {effectiveImageDataUrl && (
+                    <div className="question-media-preview exam-diagram-zoomable">
+                      <button
+                        type="button"
+                        className="diagram-zoom-trigger"
+                        onClick={() =>
+                          setLightboxMedia({
+                            src: effectiveImageDataUrl,
+                            caption: effectiveMediaCaption || `Diagram for Question ${question.label || current + 1}`,
+                          })
+                        }
+                        title="Click to inspect diagram full size"
+                      >
+                        <img
+                          src={effectiveImageDataUrl}
+                          alt={effectiveMediaCaption || `Diagram for question ${question.label || current + 1}`}
+                        />
+                        <span className="diagram-zoom-pill">
+                          <ZoomIn size={13} /> Zoom
+                        </span>
+                      </button>
+                      {effectiveMediaCaption && (
+                        <small className="media-figure-caption">{effectiveMediaCaption}</small>
+                      )}
+                    </div>
+                  )}
+                  {youtubeSpec && (
+                    <div className="exam-youtube-card">
+                      <div className="eyebrow">VIDEO STIMULUS</div>
+                      <div className="exam-youtube-frame-wrap">
+                        <iframe
+                          src={youtubeSpec.embedUrl}
+                          title={`Video stimulus for Q${question.label || current + 1}`}
+                          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                          referrerPolicy="strict-origin-when-cross-origin"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {effectiveVideoDataUrl && (
+                    <div className="question-media-preview">
+                      <video controls className="exam-video-player" src={effectiveVideoDataUrl} />
+                    </div>
+                  )}
+                  {effectiveRefFiles.length > 0 && (
+                    <div className="ref-files-list">
+                      <strong>{question.reference_files?.length ? 'Question Files:' : 'Shared Stimulus Files:'}</strong>
+                      {effectiveRefFiles.map((rf: ReferenceFileItem, rfIdx: number) => (
+                        <a key={rfIdx} href={rf.data_url} download={rf.name} className="ref-file-chip">
+                          <Download size={12} /> {rf.name}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ) : null;
 
               const answerWorkspaceBlock = (
@@ -4975,15 +5029,6 @@ function ExamAttempt({
                       canSelfCheckProof={ownerPreview || Boolean(assessment?.practice_only)}
                       onOpenMathGuide={() => setMathGuideOpen(true)}
                       onChange={(value) => setAnswer(question.id, value)}
-                      eliminatedOptions={eliminatedByQ[question.id] || []}
-                      onToggleEliminate={(opt) =>
-                        setEliminatedByQ((prev) => {
-                          const cur = prev[question.id] || [];
-                          const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
-                          return { ...prev, [question.id]: next };
-                        })
-                      }
-                      activeTextareaRef={activeTextareaRef}
                     />
                   </div>
                   <div className="exam-question-actions-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
@@ -5022,64 +5067,13 @@ function ExamAttempt({
 
               return (
                 <>
-                  {navSections[navActiveSectionIdx] && (navSections.length > 1 || navSections[navActiveSectionIdx].description) && (
-                    <div className="exam-section-tba-banner">
-                      <strong>
-                        Section {navSections[navActiveSectionIdx].sectionNumber}
-                        {navSections[navActiveSectionIdx].title &&
-                        navSections[navActiveSectionIdx].title !== `Section ${navSections[navActiveSectionIdx].sectionNumber}`
-                          ? ` · ${navSections[navActiveSectionIdx].title}`
-                          : ''}
-                      </strong>
-                      {navSections[navActiveSectionIdx].description && (
-                        <span>{navSections[navActiveSectionIdx].description}</span>
-                      )}
-                    </div>
-                  )}
                   <div className="exam-question-meta">
                     <span>
                       {isSubpart ? 'SUBPART' : 'QUESTION'} {question.label || current + 1}
                     </span>
-                    {inferredCommandTerm && (
-                      <div className="command-term-wrap">
-                        <button
-                          type="button"
-                          className="command-term-badge command-term-btn"
-                          onClick={() => setCommandGlossaryOpen((o) => !o)}
-                          title="Click for examiner command-term expectations"
-                        >
-                          {inferredCommandTerm} ▾
-                        </button>
-                        {commandGlossaryOpen && (() => {
-                          const def = lookupCommandTerm(inferredCommandTerm);
-                          return (
-                            <div className="command-glossary-popover" role="dialog" aria-label="Command Term Glossary">
-                              <div className="command-glossary-head">
-                                <strong>{def.term}</strong>
-                                <span>{def.level}</span>
-                                <button
-                                  type="button"
-                                  className="icon-button"
-                                  onClick={() => setCommandGlossaryOpen(false)}
-                                  aria-label="Close glossary"
-                                >
-                                  <X size={13} />
-                                </button>
-                              </div>
-                              <p>{def.expectation}</p>
-                              <ul>
-                                {def.checklist.map((pt, i) => (
-                                  <li key={i}>{pt}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    )}
-                    <span className="marks-badge tabular-nums">[{question.marks} marks]</span>
+                    <span>{question.marks} marks</span>
                     <SpeechButton
-                      text={[question.source, question.prompt].filter(Boolean).join('. ')}
+                      text={[effectiveSource, question.prompt].filter(Boolean).join('. ')}
                       rate={ttsRate}
                     />
                     <div className="exam-translate-inline">
@@ -5257,14 +5251,9 @@ function ExamAttempt({
                     <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
                       <ArrowLeft size={15} /> Previous
                     </Button>
-                    <div className="exam-footer-center">
-                      <span>
-                        Item {current + 1} of {questions.length}
-                      </span>
-                      <span className="exam-monitored-badge" title="Tab focus, paste events, and question timing are recorded">
-                        <ShieldCheck size={13} /> Exam Session Monitored
-                      </span>
-                    </div>
+                    <span>
+                      Item {current + 1} of {questions.length}
+                    </span>
                     <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
                       Next <ArrowRight size={15} />
                     </Button>
@@ -5275,8 +5264,10 @@ function ExamAttempt({
           ) : (
             <Empty title="This paper has no questions" text="Let your teacher know that the assessment needs questions." />
           )}
-        </section>
-      </div>
+            </section>
+          </main>
+        </div>
+      )}
 
       {!isUntimed && seconds <= 0 && timeUpModalOpen && !assessment?.auto_submit && (
         <div className="frozen-timeup-overlay" role="dialog" aria-modal="true" aria-label="Time is up">
@@ -5465,96 +5456,20 @@ function ExamAttempt({
           <ScientificCalculator onClose={() => setCalcOpen(false)} />
         </aside>
       )}
-      {formulaOpen && (
-        <FormulaBookletDrawer
-          open={formulaOpen}
-          onClose={() => setFormulaOpen(false)}
-          onInsertFormula={(latex) => {
-            const activeQ = questions[current];
-            if (!activeQ || isFrozen) return;
-            const cur = String(answers[activeQ.id]?.answer || '');
-            setAnswer(activeQ.id, cur ? `${cur} ${latex}` : latex);
-          }}
-        />
-      )}
       {geoOpen && (
         <aside className="exam-tool-drawer wide" role="dialog" aria-label="GeoGebra Graphing Workspace">
           <GeoGebraPanel onClose={() => setGeoOpen(false)} />
         </aside>
       )}
 
-      {confirmSubmitOpen && (
-        <div className="modal-backdrop" role="presentation" onClick={() => setConfirmSubmitOpen(false)}>
-          <div
-            className="modal-dialog pre-submit-review-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Pre-Submission Review"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-head">
-              <div>
-                <div className="eyebrow" style={{ marginBottom: 4 }}>PRE-SUBMISSION REVIEW</div>
-                <h2 style={{ margin: 0 }}>Review your assessment before final submission</h2>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Close review modal"
-                onClick={() => setConfirmSubmitOpen(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="pre-submit-stats-grid">
-              <div className="pre-submit-stat">
-                <span>Answered</span>
-                <strong>{completed} / {gradableQuestions.length}</strong>
-              </div>
-              <div className="pre-submit-stat">
-                <span>Unanswered</span>
-                <strong>{Math.max(0, gradableQuestions.length - completed)}</strong>
-              </div>
-              <div className="pre-submit-stat">
-                <span>Flagged for Review</span>
-                <strong>{gradableQuestions.filter((q) => Boolean(answers[q.id]?.flagged)).length}</strong>
-              </div>
-            </div>
-            <div className="pre-submit-qgrid">
-              {gradableQuestions.map((q, idx) => {
-                const isAns = hasNonEmptyAnswer(answers[q.id]?.answer);
-                const isFlag = Boolean(answers[q.id]?.flagged);
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    className={`pre-submit-qpill ${isAns ? 'is-answered' : 'is-unanswered'} ${isFlag ? 'is-flagged' : ''}`}
-                    onClick={() => {
-                      const targetIdx = questions.findIndex((item) => item.id === q.id);
-                      if (targetIdx >= 0) setCurrentQuestion(targetIdx);
-                      setConfirmSubmitOpen(false);
-                    }}
-                  >
-                    <span>Q{q.label || idx + 1}</span>
-                    {isFlag && <Flag size={11} />}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="muted" style={{ fontSize: 13, margin: '10px 0 16px' }}>
-              Once submitted, your answers will be locked and recorded with session integrity telemetry.
-            </p>
-            <div className="modal-actions">
-              <Button type="button" variant="secondary" onClick={() => setConfirmSubmitOpen(false)}>
-                Return to Exam
-              </Button>
-              <Button type="button" variant="primary" onClick={() => executeSubmit(false)}>
-                Confirm &amp; Submit Assessment
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={confirmSubmitOpen}
+        title="Submit this assessment?"
+        message="You will not be able to change your answers afterwards."
+        confirmLabel="Submit paper"
+        onCancel={() => setConfirmSubmitOpen(false)}
+        onConfirm={() => executeSubmit(false)}
+      />
 
       <MathGuideModal open={mathGuideOpen} onClose={() => setMathGuideOpen(false)} />
 
@@ -5581,6 +5496,134 @@ function ExamAttempt({
               </button>
             </div>
             <img src={lightboxMedia.src} alt={lightboxMedia.caption || 'Enlarged diagram'} />
+          </div>
+        </div>
+      )}
+
+      {flashcardsOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setFlashcardsOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Interactive Flashcard Review"
+        >
+          <div className="modal-dialog pt-flashcard-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <div className="eyebrow">KEY TERMS &amp; CONCEPTS</div>
+                <h2>Flashcard Review · {assessment?.title || 'Assessment'}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close flashcards"
+                onClick={() => setFlashcardsOpen(false)}
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="pt-flashcard-toolbar">
+              <span>
+                Card {visibleFlashcards.length ? (flashcardsIdx % visibleFlashcards.length) + 1 : 0} of{' '}
+                {visibleFlashcards.length}
+              </span>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={'button secondary small ' + (flashcardsFilterPractice ? 'active' : '')}
+                  onClick={() => {
+                    setFlashcardsFilterPractice((prev) => !prev);
+                    setFlashcardsIdx(0);
+                    setFlashcardFlipped(false);
+                  }}
+                >
+                  Only Need Practice ({practiceCardIds.size})
+                </button>
+              </div>
+            </div>
+            {(() => {
+              const card = visibleFlashcards[flashcardsIdx % Math.max(1, visibleFlashcards.length)];
+              if (!card) return <p>No flashcards available for this paper.</p>;
+              const needsPractice = practiceCardIds.has(card.id);
+              return (
+                <>
+                  <div
+                    className={'pt-flashcard-stage ' + (flashcardFlipped ? 'is-flipped' : '')}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Click or press Space to flip flashcard"
+                    onClick={() => setFlashcardFlipped((f) => !f)}
+                  >
+                    <div className="pt-flashcard-inner">
+                      <div className="pt-flashcard-face pt-flashcard-front">
+                        <span className="eyebrow">
+                          {card.questionRef} · {card.subject}
+                        </span>
+                        <h3>
+                          <MathText text={card.term} />
+                        </h3>
+                        <small>Click or press Space to reveal explanation</small>
+                      </div>
+                      <div className="pt-flashcard-face pt-flashcard-back">
+                        <span className="eyebrow">DEFINITION &amp; RUBRIC TARGET</span>
+                        <div className="pt-flashcard-def">
+                          <MathText text={card.definition} />
+                        </div>
+                        <small>Click or press Space to flip back</small>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pt-flashcard-footer">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="small"
+                      onClick={() => {
+                        setFlashcardFlipped(false);
+                        setFlashcardsIdx((idx) => (idx - 1 + visibleFlashcards.length) % visibleFlashcards.length);
+                      }}
+                    >
+                      <ArrowLeft size={14} /> Prev
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={needsPractice ? 'primary' : 'secondary'}
+                      className="small"
+                      onClick={() => {
+                        setPracticeCardIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(card.id)) next.delete(card.id);
+                          else next.add(card.id);
+                          return next;
+                        });
+                      }}
+                    >
+                      {needsPractice ? 'Marked: Need Practice' : 'Need More Practice'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="small"
+                      onClick={() => setFlashcardFlipped((f) => !f)}
+                    >
+                      <RefreshCw size={14} /> Flip (Space)
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="small"
+                      onClick={() => {
+                        setFlashcardFlipped(false);
+                        setFlashcardsIdx((idx) => (idx + 1) % visibleFlashcards.length);
+                      }}
+                    >
+                      Next <ArrowRight size={14} />
+                    </Button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -5799,9 +5842,6 @@ function ExamAnswer({
   canSelfCheckProof = false,
   onOpenMathGuide,
   onChange,
-  eliminatedOptions = [],
-  onToggleEliminate,
-  activeTextareaRef,
 }: {
   workspace?: WorkspaceClient;
   question: any;
@@ -5810,12 +5850,8 @@ function ExamAnswer({
   canSelfCheckProof?: boolean;
   onOpenMathGuide?: () => void;
   onChange: (value: any) => void;
-  eliminatedOptions?: string[];
-  onToggleEliminate?: (option: string) => void;
-  activeTextareaRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const [showMathPad, setShowMathPad] = useState(false);
-  const [showSvgPlotter, setShowSvgPlotter] = useState(false);
   const [proofModeActive, setProofModeActive] = useState(Boolean(question.proof_mode));
   const [proofSteps, setProofSteps] = useState<ProofStepItem[]>(() => parseProofSteps(value));
   const [proofCheckBusy, setProofCheckBusy] = useState(false);
@@ -6013,36 +6049,20 @@ function ExamAnswer({
   if (question.question_type === 'multiple_choice') {
     return (
       <div className="choice-list">
-        {(question.options || []).map((option: string) => {
-          const isEliminated = eliminatedOptions.includes(option);
-          return (
-            <div className={'choice-option-row ' + (isEliminated ? 'is-eliminated' : '')} key={option}>
-              <label className={'choice-option ' + (value === option ? 'chosen' : '') + (isEliminated ? ' eliminated' : '')}>
-                <input
-                  type="radio"
-                  name={'question-' + question.id}
-                  checked={value === option}
-                  disabled={disabled}
-                  onChange={() => onChange(option)}
-                />
-                <span>
-                  <MathText text={option} />
-                </span>
-              </label>
-              {!disabled && onToggleEliminate && (
-                <button
-                  type="button"
-                  className={'choice-eliminate-btn ' + (isEliminated ? 'active' : '')}
-                  onClick={() => onToggleEliminate(option)}
-                  title={isEliminated ? 'Restore option' : 'Eliminate / strike-through option'}
-                  aria-label={isEliminated ? `Restore ${option}` : `Eliminate ${option}`}
-                >
-                  {isEliminated ? 'Restore' : 'Strike'}
-                </button>
-              )}
-            </div>
-          );
-        })}
+        {(question.options || []).map((option: string) => (
+          <label className={'choice-option ' + (value === option ? 'chosen' : '')} key={option}>
+            <input
+              type="radio"
+              name={'question-' + question.id}
+              checked={value === option}
+              disabled={disabled}
+              onChange={() => onChange(option)}
+            />
+            <span>
+              <MathText text={option} />
+            </span>
+          </label>
+        ))}
       </div>
     );
   }
@@ -6050,37 +6070,21 @@ function ExamAnswer({
     const selected = Array.isArray(value) ? value : [];
     return (
       <div className="choice-list">
-        {(question.options || []).map((option: string) => {
-          const isEliminated = eliminatedOptions.includes(option);
-          return (
-            <div className={'choice-option-row ' + (isEliminated ? 'is-eliminated' : '')} key={option}>
-              <label className={'choice-option ' + (selected.includes(option) ? 'chosen' : '') + (isEliminated ? ' eliminated' : '')}>
-                <input
-                  type="checkbox"
-                  checked={selected.includes(option)}
-                  disabled={disabled}
-                  onChange={(event) =>
-                    onChange(event.target.checked ? [...selected, option] : selected.filter((item) => item !== option))
-                  }
-                />
-                <span>
-                  <MathText text={option} />
-                </span>
-              </label>
-              {!disabled && onToggleEliminate && (
-                <button
-                  type="button"
-                  className={'choice-eliminate-btn ' + (isEliminated ? 'active' : '')}
-                  onClick={() => onToggleEliminate(option)}
-                  title={isEliminated ? 'Restore option' : 'Eliminate / strike-through option'}
-                  aria-label={isEliminated ? `Restore ${option}` : `Eliminate ${option}`}
-                >
-                  {isEliminated ? 'Restore' : 'Strike'}
-                </button>
-              )}
-            </div>
-          );
-        })}
+        {(question.options || []).map((option: string) => (
+          <label className={'choice-option ' + (selected.includes(option) ? 'chosen' : '')} key={option}>
+            <input
+              type="checkbox"
+              checked={selected.includes(option)}
+              disabled={disabled}
+              onChange={(event) =>
+                onChange(event.target.checked ? [...selected, option] : selected.filter((item) => item !== option))
+              }
+            />
+            <span>
+              <MathText text={option} />
+            </span>
+          </label>
+        ))}
       </div>
     );
   }
@@ -6184,106 +6188,12 @@ function ExamAnswer({
       </div>
     );
   }
-  if (question.question_type === 'data_table' || Array.isArray(question.table_template?.headers)) {
-    const headers: string[] = Array.isArray(question.table_template?.headers)
-      ? question.table_template.headers
-      : ['Variable', 'Trial 1', 'Trial 2', 'Mean'];
-    const rowCount = Math.max(2, Number(question.table_template?.rows || 3));
-    const parsedGrid: string[][] = (() => {
-      if (Array.isArray(value)) return value;
-      if (typeof value === 'string' && value.trim().startsWith('[')) {
-        try {
-          const arr = JSON.parse(value);
-          if (Array.isArray(arr)) return arr;
-        } catch {
-          // fall through
-        }
-      }
-      return Array.from({ length: rowCount }, () => Array.from({ length: headers.length }, () => ''));
-    })();
-
-    const updateCell = (rIdx: number, cIdx: number, cellVal: string) => {
-      const next = parsedGrid.map((row, ri) =>
-        ri === rIdx ? row.map((cell, ci) => (ci === cIdx ? cellVal : cell)) : row,
-      );
-      onChange(JSON.stringify(next));
-    };
-
-    return (
-      <div className="data-table-fill-wrap">
-        <table className="data-table-fill">
-          <thead>
-            <tr>
-              {headers.map((h, i) => (
-                <th key={i}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {parsedGrid.map((row, rIdx) => (
-              <tr key={rIdx}>
-                {headers.map((_, cIdx) => (
-                  <td key={cIdx}>
-                    <input
-                      type="text"
-                      disabled={disabled}
-                      value={row[cIdx] ?? ''}
-                      onChange={(e) => updateCell(rIdx, cIdx, e.target.value)}
-                      placeholder="—"
-                    />
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  const rawText = String(value || '');
-  const wordCount = rawText.trim() ? rawText.trim().split(/\s+/).length : 0;
-  const charCount = rawText.length;
-  const SCI_SYMBOLS = ['∑', '∫', '√', 'π', 'Δ', 'θ', '≤', '≥', '→', 'H₂O', '×10ⁿ'];
-
-  const insertSymbol = (sym: string) => {
-    const ta = activeTextareaRef?.current;
-    if (ta && typeof ta.selectionStart === 'number') {
-      const s = ta.selectionStart;
-      const e = ta.selectionEnd ?? s;
-      const next = rawText.slice(0, s) + sym + rawText.slice(e);
-      onChange(next);
-      window.requestAnimationFrame(() => {
-        ta.focus();
-        ta.setSelectionRange(s + sym.length, s + sym.length);
-      });
-    } else {
-      onChange(rawText + sym);
-    }
-  };
-
   const hasMath = typeof value === 'string' && /[$\\]/.test(value);
   return (
     <div className="exam-text-answer-wrap">
       {question.question_type === 'multimedia_response' && (
         <div className="focus-mode-note">
           <Video size={14} /> Review the attached video or reference file above, then respond clearly below.
-        </div>
-      )}
-      {!disabled && (
-        <div className="sci-symbol-pad" role="toolbar" aria-label="Math and scientific symbol pad">
-          <span className="sci-pad-label">Symbols:</span>
-          {SCI_SYMBOLS.map((sym) => (
-            <button
-              key={sym}
-              type="button"
-              className="sci-sym-btn"
-              onClick={() => insertSymbol(sym)}
-              title={`Insert ${sym}`}
-            >
-              {sym}
-            </button>
-          ))}
         </div>
       )}
       {!disabled && (
@@ -6309,14 +6219,6 @@ function ExamAnswer({
           </button>
           <button
             type="button"
-            className={'button secondary math-pad-toggle ' + (showSvgPlotter ? 'active' : '')}
-            onClick={() => setShowSvgPlotter((s) => !s)}
-            title="Open interactive SVG graph & vector diagram plotter"
-          >
-            <LineChart size={13} /> {showSvgPlotter ? 'Hide Graph Plotter' : 'Graph Plotter'}
-          </button>
-          <button
-            type="button"
             className="button secondary math-pad-toggle"
             onClick={() => {
               setProofModeActive(true);
@@ -6339,38 +6241,17 @@ function ExamAnswer({
           onInsert={(snippet) => onChange((value ? String(value) + ' ' : '') + snippet + ' ')}
         />
       )}
-      {!disabled && showSvgPlotter && (
-        <SvgGraphAnnotator
-          disabled={disabled}
-          onInsertSummary={(summary) =>
-            onChange((value ? String(value).trimEnd() + '\n' : '') + summary)
-          }
-        />
-      )}
-      <div className="exam-textarea-container" ref={(el) => {
-        if (activeTextareaRef && el) {
-          const found = el.querySelector('textarea');
-          if (found) (activeTextareaRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = found;
+      <RichContentEditor
+        rows={question.question_type === 'short' ? 3 : 8}
+        value={String(value || '')}
+        disabled={disabled}
+        onChange={(next) => onChange(next)}
+        placeholder={
+          question.question_type === 'short'
+            ? 'Write your answer… (use + Insert Table for formatted tables or $LaTeX$ for math)'
+            : 'Write your response here… (click + Insert Table for live formatted tables or Insert Math for equations)'
         }
-      }}>
-        <RichContentEditor
-          rows={question.question_type === 'short' ? 3 : 8}
-          value={rawText}
-          disabled={disabled}
-          onChange={(next) => onChange(next)}
-          placeholder={
-            question.question_type === 'short'
-              ? 'Write your answer… (use + Insert Table for formatted tables or $LaTeX$ for math)'
-              : 'Write your response here… (click + Insert Table for live formatted tables or Insert Math for equations)'
-          }
-        />
-      </div>
-      <div className="exam-word-char-counter" aria-live="polite">
-        <span>{wordCount} {wordCount === 1 ? 'word' : 'words'}</span>
-        <span>·</span>
-        <span>{charCount} {charCount === 1 ? 'char' : 'chars'}</span>
-        {hasMath && <span>· LaTeX detected</span>}
-      </div>
+      />
     </div>
   );
 }

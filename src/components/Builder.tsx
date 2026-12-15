@@ -176,6 +176,9 @@ import { TeaRubricPresetSelector } from './TeaRubricPresetSelector';
 import { TeksAlignmentChecker, type TeksAlignmentBlueprintState } from './TeksAlignmentChecker';
 import { type CopyPaperDraftPayload } from './CopyPaperModal';
 import { QuickTimerPicker, type UndoTimingSnapshot } from './QuickTimerPicker';
+import { YouTubeMediaPicker } from './YouTubeMediaPicker';
+import { generateSvgDiagramSvg } from '../lib/customExamGeneratorEngine';
+import { type ResponseDiffItem } from '../lib/diffAuditEngine';
 import {
   appendTimingChangeLog,
   computeClassPaceSummary,
@@ -280,6 +283,7 @@ export function Builder({
     peer_anonymize: true,
     ai_support_level: 'hints_only' as TaskAiLevel,
     tea_rubric_preset_id: 'tea-staar-rla-scr',
+    difficulty: 'Standard',
     blueprint: null as Record<string, any> | null,
   });
   const [quickInsertSyncMarks, setQuickInsertSyncMarks] = useState(true);
@@ -337,6 +341,7 @@ export function Builder({
   const [diagramPrefsOpen, setDiagramPrefsOpen] = useState(false);
   const [rubricLibraryOpen, setRubricLibraryOpen] = useState(false);
   const [rubricTargetIdx, setRubricTargetIdx] = useState<number | null>(null);
+  const [aiRubricGenerating, setAiRubricGenerating] = useState(false);
   const [importText, setImportText] = useState('');
   const [fileName, setFileName] = useState('');
   const [scriberOpen, setScriberOpen] = useState(false);
@@ -526,6 +531,20 @@ export function Builder({
   const [chatAttemptId, setChatAttemptId] = useState('');
   const [chatDraft, setChatDraft] = useState('');
   const [chatSending, setChatSending] = useState(false);
+  const [returnModalAttempt, setReturnModalAttempt] = useState<any | null>(null);
+  const [returnMinutes, setReturnMinutes] = useState(15);
+  const [returnNote, setReturnNote] = useState('');
+  const [returnBusy, setReturnBusy] = useState(false);
+  const [diffBusyId, setDiffBusyId] = useState('');
+  const [diffModalData, setDiffModalData] = useState<{
+    attempt_id: string;
+    student_name: string;
+    returned_at: string | null;
+    returned_minutes: number;
+    return_note: string;
+    was_revised_after_return: boolean;
+    diffs: ResponseDiffItem[];
+  } | null>(null);
 
   // Cell 4 IB Examiner AI Training Exemplars
   const [trainingOpen, setTrainingOpen] = useState(false);
@@ -633,6 +652,7 @@ export function Builder({
             (paper.ai_support_level as TaskAiLevel) || savedGuardrail?.aiSupportLevel || 'hints_only',
           tea_rubric_preset_id:
             paper.tea_rubric_preset_id || savedGuardrail?.rubricTemplateId || 'tea-staar-rla-scr',
+          difficulty: paper.difficulty || paper.blueprint?.difficulty || 'Standard',
           blueprint: paper.blueprint && typeof paper.blueprint === 'object' ? paper.blueprint : null,
         });
         setTimingLog(loadTimingChangeLog(paper.id));
@@ -1778,13 +1798,11 @@ export function Builder({
     setLastSaveError(null);
     try {
       const nextTagMap = buildQuestionTagMap(questions);
-      const mergedBlueprint =
-        Object.keys(nextTagMap).length > 0 || effectiveForm.blueprint
-          ? {
-              ...(effectiveForm.blueprint && typeof effectiveForm.blueprint === 'object' ? effectiveForm.blueprint : {}),
-              ...(Object.keys(nextTagMap).length > 0 ? { question_meta_tags: nextTagMap } : {}),
-            }
-          : null;
+      const mergedBlueprint = {
+        ...(effectiveForm.blueprint && typeof effectiveForm.blueprint === 'object' ? effectiveForm.blueprint : {}),
+        difficulty: effectiveForm.difficulty || effectiveForm.blueprint?.difficulty || 'Standard',
+        ...(Object.keys(nextTagMap).length > 0 ? { question_meta_tags: nextTagMap } : {}),
+      };
       const formWithMeta = {
         ...effectiveForm,
         blueprint: mergedBlueprint,
@@ -1823,8 +1841,9 @@ export function Builder({
         message: publishedAction ? 'Paper published for students.' : 'Assessment saved.',
         schemaWarning: saved.schemaWarning,
         paper: saved.paper,
+        questions,
         keepOpen,
-      });
+      } as any);
       if (publishedAction && nextCode) {
         setPublishBannerOpen(true);
         setNotice('');
@@ -1873,6 +1892,7 @@ export function Builder({
 
   useEffect(() => {
     if (!initialDraft || assessment?.id) return;
+    const extraDraft = initialDraft as any;
     setForm((prev) => ({
       ...prev,
       title: initialDraft.title || prev.title,
@@ -1881,6 +1901,9 @@ export function Builder({
       topic: initialDraft.topic || '',
       grade: initialDraft.grade || '',
       instructions: initialDraft.instructions || '',
+      duration_minutes: Number(extraDraft.duration_minutes) > 0 ? Number(extraDraft.duration_minutes) : prev.duration_minutes,
+      difficulty: extraDraft.difficulty || prev.difficulty || 'Standard',
+      blueprint: extraDraft.blueprint ? { ...(prev.blueprint || {}), ...extraDraft.blueprint } : prev.blueprint,
     }));
     if (Array.isArray(initialDraft.questions) && initialDraft.questions.length > 0) {
       setQuestions(
@@ -3908,9 +3931,25 @@ export function Builder({
                                   rows={2}
                                   value={question.source || ''}
                                   onChange={(e) => updateQuestion(index, { source: e.target.value })}
-                                  placeholder="TBA details, suggested timing, or directions for all questions in this section…"
+                                  placeholder="TBA details, suggested timing, or shared passage/directions inherited by all questions in this section…"
                                 />
                               </Field>
+                              <div className="question-studio-toggles">
+                                <Toggle
+                                  label="Pin section stimulus across all questions in this section (split sticky view)"
+                                  checked={Boolean(question.split_stimulus)}
+                                  onChange={(v) => updateQuestion(index, { split_stimulus: v })}
+                                />
+                              </div>
+                              <YouTubeMediaPicker
+                                youtubeUrl={question.youtube_url || ''}
+                                youtubeStart={Number(question.youtube_start || 0)}
+                                youtubeEnd={Number(question.youtube_end || 0)}
+                                defaultSearchTopic={question.prompt || form.topic || ''}
+                                onChangeUrl={(nextUrl) => updateQuestion(index, { youtube_url: nextUrl })}
+                                onChangeStart={(sec) => updateQuestion(index, { youtube_start: sec })}
+                                onChangeEnd={(sec) => updateQuestion(index, { youtube_end: sec })}
+                              />
                             </>
                           ) : isContent ? (
                             <>
@@ -3923,6 +3962,22 @@ export function Builder({
                                   showInsertTableChip
                                 />
                               </Field>
+                              <div className="question-studio-toggles">
+                                <Toggle
+                                  label="Pin content block across section questions (sticky left pane)"
+                                  checked={Boolean(question.split_stimulus)}
+                                  onChange={(v) => updateQuestion(index, { split_stimulus: v })}
+                                />
+                              </div>
+                              <YouTubeMediaPicker
+                                youtubeUrl={question.youtube_url || ''}
+                                youtubeStart={Number(question.youtube_start || 0)}
+                                youtubeEnd={Number(question.youtube_end || 0)}
+                                defaultSearchTopic={form.topic || question.label || ''}
+                                onChangeUrl={(nextUrl) => updateQuestion(index, { youtube_url: nextUrl })}
+                                onChangeStart={(sec) => updateQuestion(index, { youtube_start: sec })}
+                                onChangeEnd={(sec) => updateQuestion(index, { youtube_end: sec })}
+                              />
                               <div className="question-media-field">
                                 <div className="question-media-bar">
                                   <label className="button secondary media-upload-btn">
@@ -3953,13 +4008,29 @@ export function Builder({
                                     />
                                   </label>
                                   {question.image_data_url && (
-                                    <Button
-                                      type="button"
-                                      variant="quiet"
-                                      onClick={() => updateQuestion(index, { image_data_url: '' })}
-                                    >
-                                      Remove image
-                                    </Button>
+                                    <>
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        onClick={() =>
+                                          updateQuestion(index, {
+                                            image_data_url: generateSvgDiagramSvg(
+                                              question.prompt || form.topic || 'Concept',
+                                              index + Math.floor(Math.random() * 5) + 1,
+                                            ),
+                                          })
+                                        }
+                                      >
+                                        <RefreshCw size={13} /> Regenerate Diagram
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="quiet"
+                                        onClick={() => updateQuestion(index, { image_data_url: '' })}
+                                      >
+                                        Remove image
+                                      </Button>
+                                    </>
                                   )}
                                   {question.video_data_url && (
                                     <Button
@@ -4187,13 +4258,29 @@ export function Builder({
                                     />
                                   </label>
                                   {question.image_data_url && (
-                                    <Button
-                                      type="button"
-                                      variant="quiet"
-                                      onClick={() => updateQuestion(index, { image_data_url: '', media_caption: '' })}
-                                    >
-                                      Remove image
-                                    </Button>
+                                    <>
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        onClick={() =>
+                                          updateQuestion(index, {
+                                            image_data_url: generateSvgDiagramSvg(
+                                              question.prompt || form.topic || 'Concept',
+                                              index + Math.floor(Math.random() * 5) + 1,
+                                            ),
+                                          })
+                                        }
+                                      >
+                                        <RefreshCw size={13} /> Regenerate Diagram
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="quiet"
+                                        onClick={() => updateQuestion(index, { image_data_url: '', media_caption: '' })}
+                                      >
+                                        Remove image
+                                      </Button>
+                                    </>
                                   )}
                                   {question.video_data_url && (
                                     <Button
@@ -4205,40 +4292,15 @@ export function Builder({
                                     </Button>
                                   )}
                                 </div>
-                                <div className="youtube-embed-row">
-                                  <Field
-                                    label="Embed YouTube Video (privacy-enhanced)"
-                                    hint={
-                                      question.youtube_url?.trim()
-                                        ? youtubeParsed
-                                          ? `Valid embed ready (${youtubeParsed.id})`
-                                          : 'Enter a valid youtube.com/watch?v=... or youtu.be/... link'
-                                        : 'Optional video stimulus played safely in exam mode'
-                                    }
-                                  >
-                                    <input
-                                      value={question.youtube_url || ''}
-                                      onChange={(e) => updateQuestion(index, { youtube_url: e.target.value })}
-                                      placeholder="https://www.youtube.com/watch?v=..."
-                                    />
-                                  </Field>
-                                  <Field label="Start (sec)">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      value={question.youtube_start || 0}
-                                      onChange={(e) => updateQuestion(index, { youtube_start: Number(e.target.value) || 0 })}
-                                    />
-                                  </Field>
-                                  <Field label="End (sec)">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      value={question.youtube_end || 0}
-                                      onChange={(e) => updateQuestion(index, { youtube_end: Number(e.target.value) || 0 })}
-                                    />
-                                  </Field>
-                                </div>
+                                <YouTubeMediaPicker
+                                  youtubeUrl={question.youtube_url || ''}
+                                  youtubeStart={Number(question.youtube_start || 0)}
+                                  youtubeEnd={Number(question.youtube_end || 0)}
+                                  defaultSearchTopic={form.topic || question.prompt?.slice(0, 60) || ''}
+                                  onChangeUrl={(nextUrl) => updateQuestion(index, { youtube_url: nextUrl })}
+                                  onChangeStart={(sec) => updateQuestion(index, { youtube_start: sec })}
+                                  onChangeEnd={(sec) => updateQuestion(index, { youtube_end: sec })}
+                                />
                                 {question.image_data_url && (
                                   <div className="question-media-preview">
                                     <img
@@ -5367,6 +5429,23 @@ export function Builder({
                     ))}
                   </select>
                 </Field>
+                <Field label="Difficulty level" hint="Displayed on exam metadata and used to guide AI study & variant generation.">
+                  <select
+                    aria-label="Difficulty level"
+                    value={form.difficulty || 'Standard'}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        difficulty: e.target.value,
+                        blueprint: { ...(form.blueprint || {}), difficulty: e.target.value },
+                      })
+                    }
+                  >
+                    <option value="Standard">Standard</option>
+                    <option value="Honors">Honors</option>
+                    <option value="Rigorous">Rigorous</option>
+                  </select>
+                </Field>
                 <Field label="Term Grade Weight (%)" hint="0–100% weighting applied in weighted gradebook summaries.">
                   <input
                     disabled={lockQuestions}
@@ -6126,6 +6205,12 @@ export function Builder({
                                     <AlertTriangle size={12} /> {focusCount} TAB EXIT{focusCount === 1 ? '' : 'S'}
                                   </span>
                                 ) : null}
+                                {att.revised_after_return && (
+                                  <span className="revised-return-pill">REVISED AFTER RETURN</span>
+                                )}
+                                {!att.revised_after_return && Number(att.returned_count || 0) > 0 && (
+                                  <span className="returned-count-pill">Returned ×{att.returned_count}</span>
+                                )}
                               </div>
                               <div className="studio-roster-actions">
                                 {lockState.locked && (
@@ -6147,6 +6232,40 @@ export function Builder({
                                     title="Run Gemini proctoring & oral-verification audit"
                                   >
                                     <ShieldAlert size={13} /> {auditBusyId === att.id ? 'Auditing…' : 'Integrity audit'}
+                                  </Button>
+                                )}
+                                {(att.lifecycle === 'submitted' || att.lifecycle === 'time_up') && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      setReturnModalAttempt(att);
+                                      setReturnMinutes(15);
+                                      setReturnNote('');
+                                    }}
+                                    title="Reopen attempt with a custom revision timer and snapshot pre-return answers"
+                                  >
+                                    <Clock3 size={13} /> Return Paper
+                                  </Button>
+                                )}
+                                {(Number(att.returned_count || 0) > 0 || att.revised_after_return) && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    disabled={diffBusyId === att.id}
+                                    onClick={async () => {
+                                      setDiffBusyId(att.id);
+                                      try {
+                                        const res = await workspace.getAttemptRevisionDiff(att.id);
+                                        setDiffModalData(res);
+                                      } catch (err: any) {
+                                        showToast(messageOf(err) || 'Could not load revision diff.', 'error');
+                                      } finally {
+                                        setDiffBusyId('');
+                                      }
+                                    }}
+                                  >
+                                    <ScanEye size={13} /> {diffBusyId === att.id ? 'Loading…' : 'View Changes (Diff)'}
                                   </Button>
                                 )}
                                 {isActiveSession && (
@@ -6798,6 +6917,140 @@ export function Builder({
             onCancel={() => setPendingDeleteItem(null)}
           />
         )
+      )}
+
+      {returnModalAttempt && (
+        <div className="modal-backdrop" role="presentation" onClick={() => !returnBusy && setReturnModalAttempt(null)}>
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="return-paper-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <div>
+                <div className="eyebrow">REOPEN &amp; SNAPSHOT ANSWERS</div>
+                <h2 id="return-paper-title">Return Paper to {returnModalAttempt.student?.display_name || 'Student'}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close Return Paper modal"
+                onClick={() => !returnBusy && setReturnModalAttempt(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="muted" style={{ margin: '0 0 12px' }}>
+              Papertrail snapshots all current student answers before unlocking the attempt with a custom timer so you can audit exact line edits afterward.
+            </p>
+            <div className="form-grid">
+              <Field label="Custom Revision Timer (minutes)">
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={returnMinutes}
+                  onChange={(e) => setReturnMinutes(Math.max(1, Math.min(240, Number(e.target.value) || 15)))}
+                />
+              </Field>
+              <Field label="Revision Note for Student (optional)">
+                <input
+                  value={returnNote}
+                  onChange={(e) => setReturnNote(e.target.value)}
+                  placeholder="e.g. Check units on Q2b and add base case step on Q3"
+                />
+              </Field>
+            </div>
+            <div className="modal-actions">
+              <Button type="button" variant="quiet" disabled={returnBusy} onClick={() => setReturnModalAttempt(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={returnBusy}
+                onClick={async () => {
+                  setReturnBusy(true);
+                  try {
+                    await workspace.returnAttemptWithTimer(returnModalAttempt.id, returnMinutes, returnNote);
+                    showToast(
+                      `Returned paper to ${returnModalAttempt.student?.display_name || 'Student'} (${returnMinutes} min timer).`,
+                      'success',
+                    );
+                    setReturnModalAttempt(null);
+                    await loadLiveMonitoring(true);
+                  } catch (err: any) {
+                    showToast(messageOf(err) || 'Could not return paper.', 'error');
+                  } finally {
+                    setReturnBusy(false);
+                  }
+                }}
+              >
+                <Clock3 size={14} /> {returnBusy ? 'Returning…' : `Return with ${returnMinutes}m Timer`}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {diffModalData && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setDiffModalData(null)}>
+          <div
+            className="modal-dialog diff-viewer-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="diff-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <div>
+                <div className="eyebrow">REVISION AUDIT TRAIL</div>
+                <h2 id="diff-modal-title">Changes After Return · {diffModalData.student_name}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close revision diff"
+                onClick={() => setDiffModalData(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="muted" style={{ margin: '0 0 14px' }}>
+              Returned {diffModalData.returned_at ? new Date(diffModalData.returned_at).toLocaleString() : 'recently'} ({diffModalData.returned_minutes} min)
+              {diffModalData.return_note ? ` · Note: "${diffModalData.return_note}"` : ''}
+            </p>
+            <div className="diff-list">
+              {diffModalData.diffs.length === 0 ? (
+                <Empty title="No saved responses recorded yet" text="Responses will appear here once submitted." />
+              ) : (
+                diffModalData.diffs.map((item) => (
+                  <article key={item.questionId} className={'diff-item-card ' + (item.changed ? 'is-changed' : '')}>
+                    <div className="diff-item-head">
+                      <strong>{item.displayLabel}</strong>
+                      <span className={item.changed ? 'diff-badge changed' : 'diff-badge same'}>
+                        {item.changed
+                          ? `Modified (+${item.addedCount} / -${item.removedCount} words)`
+                          : 'Unchanged'}
+                      </span>
+                    </div>
+                    <div className="diff-modal-grid">
+                      <div className="diff-col orig">
+                        <small>Original Before Return</small>
+                        <pre>{item.originalAnswer}</pre>
+                      </div>
+                      <div className="diff-col rev">
+                        <small>Current / Resubmitted Answer</small>
+                        <pre>{item.revisedAnswer}</pre>
+                      </div>
+                    </div>
+                  </article>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

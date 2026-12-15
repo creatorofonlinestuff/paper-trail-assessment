@@ -26,6 +26,10 @@ import {
   paletteTasteStorageKey,
 } from '../lib/customPaletteEngine';
 import {
+  clearPersistedActiveTheme,
+  persistActiveThemeLocally,
+} from '../lib/themePersistenceEngine';
+import {
   BRAND_MOOD_PRESETS,
   BrandMoodKey,
   CURATED_STUDIO_PRESETS,
@@ -46,7 +50,6 @@ import {
   solveSemanticContrast,
 } from '../lib/hybridPaletteEngine';
 import { readLocalJson, writeLocalJson } from '../lib/storageUtils';
-import { persistActiveThemeLocally, readPersistedActiveTheme } from '../lib/themePersistenceEngine';
 import { auth } from '../lib/firebase';
 import { getInMemoryAuthSession } from '../lib/cloudClient';
 import { PAPERTRAIL_IDENTITY_TOKENS, PapertrailLogo } from './PapertrailBrand';
@@ -150,31 +153,7 @@ export function CustomPaletteStudio({
       source: 'subject',
     }),
   );
-  const [activePreview, setActivePreview] = useState<SemanticPalette>(() => {
-    const persisted = readPersistedActiveTheme(userId);
-    if (persisted) {
-      return solveSemanticContrast({
-        id: persisted.id,
-        name: persisted.name,
-        subtitle: persisted.subtitle || 'Active workspace theme',
-        mode: persisted.mode === 'light' ? 'light' : 'dark',
-        harmony: 'editorial',
-        source: persisted.source === 'ai' ? 'ai' : 'manual',
-        primary: persisted.primary || persisted.accent,
-        secondary: persisted.secondary || persisted.accent,
-        accent: persisted.accent,
-        canvas: persisted.canvas,
-        surface: persisted.surface,
-        text: persisted.ink,
-        success: persisted.success || (persisted.mode === 'light' ? '#16794C' : '#43B581'),
-        warning: persisted.warning || (persisted.mode === 'light' ? '#A15C07' : '#E3A43B'),
-        error: persisted.error || (persisted.mode === 'light' ? '#A32020' : '#E56B6F'),
-        border: persisted.cssVars?.['--line'] || (persisted.mode === 'light' ? '#D6D9E0' : '#2C3340'),
-        focus: persisted.accent,
-      });
-    }
-    return candidates[0];
-  });
+  const [activePreview, setActivePreview] = useState<SemanticPalette>(() => candidates[0]);
   const [cbMode, setCbMode] = useState<ColorBlindMode>('none');
   const [showBuilder, setShowBuilder] = useState(true);
   const [showBrandKit, setShowBrandKit] = useState(false);
@@ -320,8 +299,6 @@ export function CustomPaletteStudio({
   const handleApplyToWorkspace = (pal: SemanticPalette) => {
     const solved = solveSemanticContrast(pal);
     applySemanticPaletteToDom(solved);
-    const legacy = toLegacyDefinition(solved);
-    persistActiveThemeLocally(legacy, userId);
     const nextHist = pushPaletteHistory(solved);
     setHistory(nextHist);
     setTasteEvents((prev) => [
@@ -332,8 +309,13 @@ export function CustomPaletteStudio({
         mode: solved.mode === 'light' ? 'light' : 'dark',
       },
     ]);
-    onSelectCustomPalette(legacy);
-    setNotice(`Applied "${solved.name}" (WCAG AA verified). Saved & synced across refreshes.`);
+    const legacyDef = toLegacyDefinition(solved);
+    const persisted = persistActiveThemeLocally(legacyDef, userId);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }));
+    }
+    onSelectCustomPalette(legacyDef);
+    setNotice(`Applied "${solved.name}" (WCAG AA verified). Saved across reloads.`);
     setNoticeTone('success');
   };
 
@@ -507,6 +489,10 @@ export function CustomPaletteStudio({
               className="text-button"
               onClick={() => {
                 applySemanticPaletteToDom(null);
+                clearPersistedActiveTheme(userId);
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
+                }
                 onClearCustomPalette();
                 setNotice('Restored default preset theme.');
                 setNoticeTone('info');

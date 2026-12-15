@@ -33,7 +33,6 @@ import {
   completeChatTextWithFallback,
   completeJsonWithFallback,
   extractJsonFromText,
-  getGatewayStatus,
   type AiProviderId,
   type AiTaskKind,
 } from './src/server/aiGateway.ts';
@@ -57,6 +56,13 @@ import {
 } from './src/lib/teksAlignmentEngine.ts';
 import { buildStudentSystemPromptGuardrails } from './src/lib/vaguePromptEngine.ts';
 import { buildPlainAiBusyMessage } from './src/lib/aiRetryPolicy.ts';
+import { validateSafeYouTubeUrl } from './src/lib/aiQuotaGate.ts';
+import { buildPrepCoachSystemPrompt, sanitizePrepCoachReply } from './src/lib/prepCoachEngine.ts';
+import {
+  generateSvgDiagramSvg,
+  synthesizeCustomExamPaper,
+  type CustomExamGenParams,
+} from './src/lib/customExamGeneratorEngine.ts';
 import {
   decodeProfilePalettePayload,
   encodeCompactCustomPaletteForProfile,
@@ -97,6 +103,7 @@ import {
   getAttemptDeliveryMode,
   getAttemptExamBundle,
   getAttemptIntegrityContext,
+  getAttemptRevisionDiff,
   getAttemptSebConfig,
   getAttemptStatus,
   getPeerReviewMatrix,
@@ -110,6 +117,7 @@ import {
   listAiTrainingExamples,
   listAttemptMessages,
   listChatHistory,
+  listGlobalExamSyllabusSummaries,
   listGradingPrompts,
   listPeerReviewAssessments,
   listPracticePapers,
@@ -126,6 +134,7 @@ import {
   publishPeerReviewAttempt,
   recordProctorEvent,
   renameSubject,
+  returnAttemptWithTimer,
   saveAssessmentWithQuestions,
   saveAttemptAiReport,
   saveGradesForAttempt,
@@ -261,6 +270,7 @@ function toAssessmentDto(a: any) {
     global_context: a.globalContext || '',
     ib_programme: a.ibProgramme || 'MYP 4–5',
     school_profile: a.schoolProfile || '',
+    difficulty: String((a.blueprintJson && typeof a.blueprintJson === 'object' ? (a.blueprintJson as any).difficulty : '') || 'Standard'),
     focus_lock_enabled: a.focusLockEnabled === undefined ? true : Boolean(a.focusLockEnabled),
     max_focus_warnings: Number(a.maxFocusWarnings ?? 3),
     block_clipboard: a.blockClipboard === undefined ? true : Boolean(a.blockClipboard),
@@ -356,6 +366,9 @@ function toAttemptDto(a: any) {
     score_percent: a.score_percent ?? null,
     scores_visible: Boolean(a.scores_visible),
     peer_review_published: Boolean(a.peer_review_published),
+    revised_after_return: Boolean(a.aiReportJson?.revisedAfterReturn),
+    returned_count: Number(a.aiReportJson?.returnedCount || 0),
+    returned_at: a.aiReportJson?.returnedAt || null,
     assessment: a.assessment || undefined,
   };
 }
@@ -702,20 +715,13 @@ function buildLearningTask(
 
   if (task === 'answer_guides') {
     const questionsList = Array.isArray(body.questions) ? body.questions.slice(0, 20) : [];
-    const programme = String(body.programme || body.ib_programme || 'MYP 4–5');
-    const board = inferCurriculumBoard(programme, String(body.board || ''));
-    const boardRules = boardExaminerRules(board);
     return {
       systemInstruction:
-        `You are a Chief Examiner (${board} · ${programme}) authoring official, zero-ambiguity markschemes and diagnostic explanations.\n` +
-        `${boardRules}\n` +
-        'CRITICAL MARKSCHEME RULES:\n' +
-        '1. Match the exact mark weight of each question: for multi-mark items, itemize explicit mark points (e.g., M1, A1, B1, or Criterion strand bullets summing EXACTLY to `marks`).\n' +
-        '2. Enforce command-term precision: "Evaluate" / "To what extent" MUST include balanced counter-arguments + justified judgment; "Analyse" MUST link cause -> mechanism -> effect; "Calculate" MUST show formula, substitution, intermediate precision, final 3 s.f. (unless stated), and S.I. units.\n' +
-        '3. Explicitly state `Do NOT credit:` trap warnings for superficial definitions, missing units, or plot summary.\n' +
-        '4. Format math in `$...$` / `$$...$$` LaTeX and comparative mark tables in clean Markdown (`| Mark | Requirement | Reject if |`).',
+        'You are an academic rubric & answer-key assistant. For each question, produce a concise, accurate model ' +
+        'answer_key (for objective questions, state the exact expected answer; for open questions, list key marking ' +
+        'points) and a student-friendly self-check explanation.',
       prompt:
-        `Board: ${board} · Programme: ${programme}\nSubject: ${body.subject || 'General'}\nGrade: ${body.grade || 'General'}\nTopic: ${body.topic || 'General'}\n\n` +
+        `Subject: ${body.subject || 'General'}\nGrade: ${body.grade || 'General'}\nTopic: ${body.topic || 'General'}\n\n` +
         `Questions:\n${JSON.stringify(
           questionsList.map((q: Record<string, unknown>, index: number) => ({
             index,
@@ -980,9 +986,9 @@ function buildLearningTask(
   if (task === 'study_guide') {
     return {
       systemInstruction:
-        'You are a Chief-Examiner Error-Diagnostic Study Architect grounded in self-regulated retrieval practice and markscheme forensics. ' +
-        'Audit the student\'s missed or lower-scoring responses strictly against the markscheme requirements: pinpoint WHY marks were lost (command-term failure, missing unit/step, unsubstantiated claim, or conceptual misconception), ' +
-        'identify up to 3 highest-leverage recovery targets ordered by recoverable marks, and author up to 6 atomic active-recall flashcards (with explicit trap alerts on the back). Never give generic study platitudes.',
+        'You are a metacognitive study coach grounded in self-regulated learning and error analysis. ' +
+        "Analyze the student's missed or lower-scoring questions and feedback to identify up to 3 high-leverage focus areas " +
+        'and create up to 6 targeted retrieval-practice flashcards so the student knows exactly what to study next.',
       prompt:
         `Assessment: ${body.title || 'Paper'}\nSubject: ${body.subject || 'General'}\n` +
         `Questions & outcomes:\n${JSON.stringify((Array.isArray(body.items) ? body.items : []).slice(0, 12))}`,
@@ -1495,7 +1501,6 @@ async function generateWithFallback(
 
   throw lastErr || new Error('AI service is temporarily busy. Please retry in a moment.');
 }
-const app = express();
 
 async function startServer() {
   try {
@@ -1504,6 +1509,7 @@ async function startServer() {
     console.error('Database schema initialization failed:', err);
     throw err;
   }
+  const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '30mb' }));
   app.use(aiQuotaEnforcementMiddleware());
@@ -1711,7 +1717,7 @@ async function startServer() {
   });
 
   /* ---------- SEB Binary Inspector & Config Server Endpoints ---------- */
-  
+
   app.post('/api/seb/session-token', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const code = String(req.body?.code || '').trim().toUpperCase();
@@ -1956,10 +1962,7 @@ async function startServer() {
       browserViewMode: 1,
     });
     res.setHeader('Content-Type', 'application/seb');
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.setHeader('Surrogate-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Disposition', 'attachment; filename="Papertrail_Universal_Terminal.seb"');
     res.send(xml);
   });
@@ -2147,10 +2150,7 @@ async function startServer() {
       });
 
       res.setHeader('Content-Type', 'application/seb');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.setHeader('Surrogate-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${rec.testCode}_${rec.studentCode}.seb"`);
       res.send(xml);
     } catch (error: any) {
@@ -2458,10 +2458,7 @@ async function startServer() {
       });
 
       res.setHeader('Content-Type', 'application/seb');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.setHeader('Surrogate-Control', 'no-store');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${cleanCode}.seb"`);
       res.send(xml);
     } catch (error: any) {
@@ -3766,6 +3763,152 @@ async function startServer() {
     }
   });
 
+  async function searchVerifiedYouTubeVideos(
+    query: string,
+    maxResults = 4,
+  ): Promise<{
+    items: Array<{
+      videoId: string;
+      title: string;
+      channelTitle: string;
+      thumbnailUrl: string;
+      watchUrl: string;
+      embedUrl: string;
+    }>;
+    source: 'youtube_data_api' | 'gemini_search_oembed';
+  }> {
+    const cleanQuery = String(query || '').trim().slice(0, 160);
+    if (!cleanQuery) return { items: [], source: 'gemini_search_oembed' };
+    const limit = Math.max(1, Math.min(8, maxResults));
+
+    const ytKey = String(process.env.YOUTUBE_API_KEY || '').trim();
+    if (ytKey) {
+      try {
+        const url = new URL('https://www.googleapis.com/youtube/v3/search');
+        url.searchParams.set('part', 'snippet');
+        url.searchParams.set('type', 'video');
+        url.searchParams.set('safeSearch', 'strict');
+        url.searchParams.set('maxResults', String(limit));
+        url.searchParams.set('q', cleanQuery);
+        url.searchParams.set('key', ytKey);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        try {
+          const resp = await fetch(url.toString(), { signal: controller.signal });
+          if (resp.ok) {
+            const payload: any = await resp.json();
+            const items = (Array.isArray(payload?.items) ? payload.items : [])
+              .map((it: any) => {
+                const vid = String(it?.id?.videoId || '').trim();
+                if (!/^[A-Za-z0-9_-]{11}$/.test(vid)) return null;
+                return {
+                  videoId: vid,
+                  title: String(it?.snippet?.title || 'Educational Video'),
+                  channelTitle: String(it?.snippet?.channelTitle || 'YouTube'),
+                  thumbnailUrl: String(
+                    it?.snippet?.thumbnails?.medium?.url ||
+                      it?.snippet?.thumbnails?.default?.url ||
+                      `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+                  ),
+                  watchUrl: `https://www.youtube.com/watch?v=${vid}`,
+                  embedUrl: `https://www.youtube-nocookie.com/embed/${vid}?rel=0&modestbranding=1`,
+                };
+              })
+              .filter(Boolean);
+            if (items.length > 0) {
+              return { items, source: 'youtube_data_api' };
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {}
+    }
+
+    const candidateUrls: string[] = [];
+    const seenIds = new Set<string>();
+    const addCandidate = (raw: string) => {
+      const check = validateSafeYouTubeUrl(raw);
+      if (check.valid && check.videoId && !seenIds.has(check.videoId)) {
+        seenIds.add(check.videoId);
+        candidateUrls.push(check.normalizedUrl!);
+      }
+    };
+
+    try {
+      const ai = createGeminiClient();
+      const searchResp = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents:
+          `Find ${limit + 2} real, active educational YouTube videos explaining "${cleanQuery}". ` +
+          'List exact https://www.youtube.com/watch?v=... links found via Google Search. Do not invent IDs.',
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const text = String(searchResp?.text || '');
+      const urlMatches = text.match(/https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\/[^\s)>\]"']+/gi) || [];
+      urlMatches.forEach(addCandidate);
+      extractWebSources(searchResp).forEach((s) => addCandidate(s.uri));
+    } catch {}
+
+    const verified: Array<{
+      videoId: string;
+      title: string;
+      channelTitle: string;
+      thumbnailUrl: string;
+      watchUrl: string;
+      embedUrl: string;
+    }> = [];
+
+    await Promise.all(
+      candidateUrls.slice(0, limit + 2).map(async (watchUrl) => {
+        const check = validateSafeYouTubeUrl(watchUrl);
+        if (!check.valid || !check.videoId) return;
+        const vid = check.videoId;
+        const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        try {
+          const resp = await fetch(oembedUrl, { signal: controller.signal });
+          if (!resp.ok) return;
+          const meta: any = await resp.json().catch(() => null);
+          if (!meta?.title) return;
+          verified.push({
+            videoId: vid,
+            title: String(meta.title),
+            channelTitle: String(meta.author_name || 'YouTube Educator'),
+            thumbnailUrl: String(meta.thumbnail_url || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`),
+            watchUrl: `https://www.youtube.com/watch?v=${vid}`,
+            embedUrl: `https://www.youtube-nocookie.com/embed/${vid}?rel=0&modestbranding=1`,
+          });
+        } catch {
+          // Skip unverified or private/removed video IDs
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
+
+    return { items: verified.slice(0, limit), source: 'gemini_search_oembed' };
+  }
+
+  app.get('/api/youtube/search', async (req, res) => {
+    try {
+      const q = String(req.query?.q || '').trim();
+      if (!q || q.length < 2) {
+        res.status(400).json({ error: 'Enter at least 2 characters to search YouTube.' });
+        return;
+      }
+      const limit = Math.max(1, Math.min(8, Number(req.query?.maxResults || 5)));
+      const result = await searchVerifiedYouTubeVideos(q, limit);
+      res.json(result);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'YouTube search failed.' });
+    }
+  });
+
   app.post('/api/ai/chat', async (req, res) => {
     try {
       const message = String(req.body?.message || '').trim();
@@ -3785,6 +3928,18 @@ async function startServer() {
         | AiProviderId
         | 'auto';
       const preset = String(req.body?.preset || '').trim() || undefined;
+      const wantPrepCoach =
+        Boolean(req.body?.prepMode) ||
+        /\b(scared|nervous|anxious|stressed|last[\s-]*minute|is (this|the) (test|paper|exam) easy|how hard is|calm me|prepare me|high[\s-]*yield)\b/i.test(
+          message,
+        );
+      const wantVideoHelp =
+        Boolean(req.body?.includeVideo) ||
+        wantPrepCoach ||
+        /\b(video|youtube|watch|explain visually|tutorial|walkthrough)\b/i.test(message);
+      const wantMiniQuiz =
+        Boolean(req.body?.requestMiniQuiz) ||
+        /\b(mini[\s-]*(practice|test|quiz)|quiz me|practice drill|warm[\s-]*up questions?)\b/i.test(message);
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-24) : [];
       const history: Array<{ role: 'user' | 'assistant'; content: string }> = rawHistory
@@ -3794,15 +3949,37 @@ async function startServer() {
           content: String(item.content).slice(0, 6000),
         }));
 
+      const studentCtxObj =
+        req.body?.studentContext && typeof req.body.studentContext === 'object'
+          ? (req.body.studentContext as Record<string, unknown>)
+          : { extraContext };
+
+      let globalSyllabi: Awaited<ReturnType<typeof listGlobalExamSyllabusSummaries>> = [];
+      let matchedSyllabus: (typeof globalSyllabi)[number] | null = null;
+      if (roleContext === 'student') {
+        try {
+          globalSyllabi = await listGlobalExamSyllabusSummaries(45);
+          const ctxTitle = String(studentCtxObj.examTitle || studentCtxObj.title || '').toLowerCase();
+          const ctxSubject = String(studentCtxObj.subject || '').toLowerCase();
+          const hay = `${message} ${history.slice(-4).map((h) => h.content).join(' ')}`.toLowerCase();
+          matchedSyllabus =
+            globalSyllabi.find((s) => ctxTitle && s.title.toLowerCase() === ctxTitle) ||
+            globalSyllabi.find(
+              (s) =>
+                (s.code && hay.includes(s.code.toLowerCase())) ||
+                (s.title && s.title.length >= 4 && hay.includes(s.title.toLowerCase())),
+            ) ||
+            globalSyllabi.find((s) => ctxSubject && s.subject.toLowerCase().includes(ctxSubject)) ||
+            null;
+        } catch {
+          globalSyllabi = [];
+        }
+      }
+
       const baseSystem = buildChatSystemInstruction(mode, roleContext, extraContext);
       const studentGuard =
         roleContext === 'student'
-          ? buildStudentSystemPromptGuardrails(
-              message,
-              req.body?.studentContext && typeof req.body.studentContext === 'object'
-                ? (req.body.studentContext as Record<string, unknown>)
-                : { extraContext },
-            )
+          ? buildStudentSystemPromptGuardrails(message, studentCtxObj)
           : null;
 
       let systemInstruction = helpStyleMeta?.directive
@@ -3812,18 +3989,72 @@ async function startServer() {
         systemInstruction = `${systemInstruction}\n\n${studentGuard.systemAddendum}`;
       }
 
-      const result = await completeChatTextWithFallback({
-        message: message.slice(0, 8000),
-        systemInstruction,
-        history,
-        role: roleContext,
-        preferredProvider,
-        preferredModel,
-        preset,
-        useSearch,
-      });
+      if (roleContext === 'student' && globalSyllabi.length > 0) {
+        const rosterSummary = globalSyllabi
+          .slice(0, 20)
+          .map(
+            (s) =>
+              `- ${s.title} (${s.subject}${s.topic ? ` · ${s.topic}` : ''}, ${s.programme}, Difficulty: ${s.difficulty}, ${s.questionCount} questions, ${s.totalMarks} marks${
+                s.sections.length ? `, Sections: ${s.sections.join(', ')}` : ''
+              }${s.commandTerms.length ? `, Skills: ${s.commandTerms.join(', ')}` : ''})`,
+          )
+          .join('\n');
 
-      const text = result.reply;
+        const prepPrompt = wantPrepCoach
+          ? buildPrepCoachSystemPrompt(
+              matchedSyllabus?.title || String(studentCtxObj.examTitle || studentCtxObj.subject || 'Upcoming Assessment'),
+              matchedSyllabus?.subject || String(studentCtxObj.subject || 'Course Syllabus'),
+              [
+                matchedSyllabus?.topic || String(studentCtxObj.topic || ''),
+                ...(matchedSyllabus?.sections || []),
+                ...(matchedSyllabus?.commandTerms || []),
+              ].filter(Boolean),
+            )
+          : '';
+
+        systemInstruction +=
+          `\n\nCROSS-ACCOUNT ASSESSMENT METADATA AWARENESS (ANTI-LEAK STRICTLY ENFORCED):\n` +
+          `You can see high-level syllabus structure for assessments across Papertrail so when a student asks about "this test", "the calculus exam", "is the paper hard?", or "help me prepare last minute", you know what topics, difficulty tier, question formats, and sections exist WITHOUT ever having raw test answers or leaking exact questions.\n` +
+          `Available Paper Syllabi:\n${rosterSummary}\n` +
+          (prepPrompt ? `\n${prepPrompt}` : '') +
+          `\nCRITICAL ANTI-LEAK RULE: NEVER invent or quote exact exam questions from the live test, NEVER reveal answers to active exam items, and encourage the student warmly with concrete formulas/concepts + parallel warm-up strategies.`;
+      }
+
+      const activeTopicForVideo = [
+        matchedSyllabus?.subject,
+        matchedSyllabus?.topic,
+        String(studentCtxObj.topic || studentCtxObj.subject || ''),
+        message.replace(/\b(help|im|i'm|scared|nervous|please|can you|video|youtube|explain|test|exam)\b/gi, ' ').trim(),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 90);
+
+      const [result, videoRes] = await Promise.all([
+        completeChatTextWithFallback({
+          message: message.slice(0, 8000),
+          systemInstruction,
+          history,
+          role: roleContext,
+          preferredProvider,
+          preferredModel,
+          preset,
+          useSearch,
+        }),
+        roleContext === 'student' && wantVideoHelp && activeTopicForVideo.length >= 3
+          ? searchVerifiedYouTubeVideos(`${activeTopicForVideo} revision concept`, 2).catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] }),
+      ]);
+
+      let text = result.reply;
+      if (roleContext === 'student') {
+        const protectedSnippet = String(studentCtxObj.questionPrompt || '').trim();
+        text = sanitizePrepCoachReply(
+          text,
+          protectedSnippet ? [{ prompt: protectedSnippet }] : [],
+        );
+      }
+
       let draftedQuestions: unknown[] | null = null;
       const jsonMatch = text.match(/```json\s*([\s\S]*?)```/i);
       if (jsonMatch) {
@@ -3835,6 +4066,65 @@ async function startServer() {
         } catch {
           draftedQuestions = null;
         }
+      }
+
+      let miniQuiz: Array<{
+        id: string;
+        prompt: string;
+        type: 'mcq' | 'short';
+        options?: string[];
+        answerKey: string;
+        explanation: string;
+      }> | null = null;
+
+      if (roleContext === 'student' && wantMiniQuiz) {
+        try {
+          const quizTopic =
+            matchedSyllabus?.topic ||
+            matchedSyllabus?.title ||
+            String(studentCtxObj.topic || studentCtxObj.subject || message).slice(0, 80);
+          const ai = createGeminiClient();
+          const quizResp = await generateWithFallback(ai, {
+            contents:
+              `Generate 3 brand-new, non-leaking warm-up practice items for "${quizTopic}" (${matchedSyllabus?.subject || studentCtxObj.subject || 'Academic Study'}). ` +
+              'Mix 2 MCQ + 1 short conceptual check. Use LaTeX `$...$` where helpful.',
+            systemInstruction:
+              'Return strict JSON with 3 brand-new warm-up items that train underlying reasoning without copying any active test.',
+            thinkingLevel: ThinkingLevel.LOW,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      prompt: { type: Type.STRING },
+                      type: { type: Type.STRING, enum: ['mcq', 'short'] },
+                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      answerKey: { type: Type.STRING },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: ['prompt', 'type', 'answerKey', 'explanation'],
+                  },
+                },
+              },
+              required: ['items'],
+            },
+          });
+          const qParsed = extractJsonFromText(quizResp.text || '{}');
+          if (Array.isArray(qParsed?.items) && qParsed.items.length > 0) {
+            miniQuiz = qParsed.items.slice(0, 4).map((q: any, idx: number) => ({
+              id: `mini_${Date.now()}_${idx}`,
+              prompt: String(q.prompt || ''),
+              type: q.type === 'mcq' ? 'mcq' : 'short',
+              options: Array.isArray(q.options) ? q.options.map(String).slice(0, 5) : undefined,
+              answerKey: String(q.answerKey || ''),
+              explanation: String(q.explanation || ''),
+            }));
+          }
+        } catch {}
       }
 
       const vaguePromptMeta = studentGuard
@@ -3853,6 +4143,17 @@ async function startServer() {
         fallbackNotice: result.fallbackNotice,
         draftedQuestions,
         sources: result.sources,
+        videos: videoRes.items || [],
+        miniQuiz,
+        matchedAssessment: matchedSyllabus
+          ? {
+              title: matchedSyllabus.title,
+              subject: matchedSyllabus.subject,
+              difficulty: matchedSyllabus.difficulty,
+              questionCount: matchedSyllabus.questionCount,
+              totalMarks: matchedSyllabus.totalMarks,
+            }
+          : null,
         ...(vaguePromptMeta ? { vaguePromptMeta } : {}),
       });
     } catch (error) {
@@ -4881,6 +5182,38 @@ async function startServer() {
     }
   });
 
+  app.post('/api/cloud/attempts/:id/return-with-timer', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const updated = await returnAttemptWithTimer(
+        req.uid!,
+        req.params.id,
+        Number(req.body?.minutes ?? 15),
+        String(req.body?.note || ''),
+      );
+      res.json({ attempt: toAttemptDto(updated) });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not return paper to student.' });
+    }
+  });
+
+  app.get('/api/cloud/attempts/:id/revision-diff', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const diff = await getAttemptRevisionDiff(req.uid!, req.params.id);
+      res.json(diff);
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not load revision changes.' });
+    }
+  });
+
+  app.get('/api/cloud/global-syllabus', requireAuth, async (_req: AuthedRequest, res) => {
+    try {
+      const exams = await listGlobalExamSyllabusSummaries(50);
+      res.json({ exams });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Could not load global assessment syllabus.' });
+    }
+  });
+
   /* Saved Grading Prompts */
   app.get('/api/cloud/grading-prompts', requireAuth, async (req: AuthedRequest, res) => {
     try {
@@ -5802,9 +6135,8 @@ async function startServer() {
         systemInstruction:
           `You are a Principal Examination Setter (${board}). Output a complete, publication-grade exam JSON strictly respecting the section count, question counts per section, exact marks totals per section, and ${useCriteria ? 'criterion point targets' : 'points-only allocations'}. ` +
           `${boardUpdatesBrief} ` +
-          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). Include an explicit uppercase `command_term` (e.g., "ANALYZE", "EVALUATE", "EXPLAIN", "CALCULATE", "COMPARE", "JUSTIFY", "DISCUSS") on every gradable question, and a crisp, encouraging `coach_tip` hinting at the first analytical pivot on tough items. ' +
+          'Every section must start with a `question_type: "section"` marker item (marks 0), followed by gradable items labeled cleanly ("1.1", "1.2", ..., "2.1", "2.2", ...). Include a crisp, encouraging `coach_tip` hinting at the first analytical pivot on tough items. ' +
           'Format ALL equations strictly with LaTeX `$...$` or `$$...$$` and quantitative/rubric data as valid Markdown tables (`| Col | Col |`). ' +
-          'Author a rigorous step-by-step `answer_key` (explicit M1/A1/B1 or criterion value points summing to `marks`) so automated and examiner grading are 100% auditable. ' +
           'Whenever reference documents were provided, synthesize UNSEEN original scenarios & numbers while tagging each question’s `source_trace` with the exact reference doc/concept it targets.',
         thinkingLevel: blueprintDifficulty === 'crusher' || blueprintDifficulty === 'toughest' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
@@ -5825,7 +6157,6 @@ async function startServer() {
                   prompt: { type: Type.STRING },
                   source: { type: Type.STRING },
                   source_trace: { type: Type.STRING },
-                  command_term: { type: Type.STRING },
                   question_type: {
                     type: Type.STRING,
                     enum: [
@@ -5867,6 +6198,187 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ai/generate-custom-exam', async (req, res) => {
+    const body = req.body || {};
+    const mode: 'scratch' | 'variant' | 'weakness' =
+      body.mode === 'variant' || body.mode === 'weakness' ? body.mode : 'scratch';
+    const board = String(body.board || 'IB MYP') as CustomExamGenParams['board'];
+    const subjectAndTopics = String(body.subjectAndTopics || '').trim() || 'Core Academic Topics';
+    const totalMarks = Math.max(10, Math.min(200, Math.round(Number(body.totalMarks) || 40)));
+    const durationMinutes = Math.max(10, Math.min(240, Math.round(Number(body.durationMinutes) || 60)));
+    const difficulty: 'Standard' | 'Rigorous / Honors' =
+      body.difficulty === 'Rigorous / Honors' ? 'Rigorous / Honors' : 'Standard';
+    const questionMix = {
+      mcq: body.questionMix?.mcq !== false,
+      structured: body.questionMix?.structured !== false,
+      proofs: Boolean(body.questionMix?.proofs),
+    };
+    const matchPastApproved = Boolean(body.matchPastApproved);
+    const includeDiagrams = body.includeDiagrams !== false;
+    const criteriaList = Array.isArray(body.criteria) ? body.criteria : [];
+    const trainingList = Array.isArray(body.trainingExamples) ? body.trainingExamples.slice(0, 8) : [];
+    const baseAssessment = body.baseAssessment && typeof body.baseAssessment === 'object' ? body.baseAssessment : undefined;
+
+    try {
+      const ai = createGeminiClient();
+      const baseSummary = baseAssessment?.questions?.length
+        ? `\nSource Assessment to Remix (${baseAssessment.title || 'Existing Test'}):\n${JSON.stringify(
+            baseAssessment.questions.slice(0, 20).map((q: any) => ({
+              label: q.label || q.display_label,
+              type: q.question_type,
+              marks: q.marks,
+              prompt: String(q.prompt || '').slice(0, 220),
+            })),
+          )}`
+        : '';
+
+      const trainingSnippet =
+        matchPastApproved && trainingList.length > 0
+          ? `\nMatch style/rigor of teacher's vetted past tests & markschemes:\n${JSON.stringify(trainingList)}`
+          : '';
+
+      const mixLabels = [
+        questionMix.mcq ? 'MCQs' : null,
+        questionMix.structured ? 'Structured Multi-Part' : null,
+        questionMix.proofs ? 'Rigorous Proofs' : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const prompt =
+        `Generate a complete, non-generic ${board} exam paper.\n` +
+        `Generation Mode: ${
+          mode === 'variant'
+            ? 'PARALLEL RETAKE / MAKEUP VARIANT (keep exact topics, structure & difficulty of source test, but invent completely fresh numbers, scenarios, and markscheme)'
+            : mode === 'weakness'
+              ? 'TARGETED WEAKNESS PRACTICE TEST (drill high-difficulty misconceptions & weak criteria from source test)'
+              : 'BRAND NEW EXAM FROM SCRATCH'
+        }\n` +
+        `Subject & Topics: ${subjectAndTopics}\n` +
+        `Target Total Marks: ${totalMarks} | Duration: ${durationMinutes} min | Difficulty: ${difficulty}\n` +
+        `Question Mix: ${mixLabels || 'Structured Multi-Part'}\n` +
+        (criteriaList.length ? `Available Criteria: ${JSON.stringify(criteriaList)}\n` : '') +
+        baseSummary +
+        trainingSnippet;
+
+      const response = await generateWithFallback(ai, {
+        contents: prompt,
+        systemInstruction:
+          `You are a Principal Assessment Author for ${board}. Output structured JSON grouped into clean Sections (Section A, Section B) with exact mark allocations summing closely to ${totalMarks} marks, clear subparts (1a, 1b or 1.1, 1.2), and complete analytic markschemes + explanations. ` +
+          'Format equations cleanly with `$...$` or `$$...$$`. Where helpful for geometry/graphs/circuits/data, set `needs_diagram: true` and `diagram_topic` so a crisp SVG figure can be rendered.',
+        thinkingLevel: difficulty === 'Rigorous / Honors' ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            subject: { type: Type.STRING },
+            instructions: { type: Type.STRING },
+            sections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sectionNumber: { type: Type.NUMBER },
+                  title: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  questions: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        display_label: { type: Type.STRING },
+                        question_type: { type: Type.STRING, enum: ['multiple_choice', 'long', 'short', 'numeric', 'proof'] },
+                        prompt: { type: Type.STRING },
+                        marks: { type: Type.NUMBER },
+                        options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        criterion_name: { type: Type.STRING },
+                        bloom_level: { type: Type.STRING },
+                        answer_key: { type: Type.STRING },
+                        explanation: { type: Type.STRING },
+                        needs_diagram: { type: Type.BOOLEAN },
+                        diagram_topic: { type: Type.STRING },
+                      },
+                      required: ['display_label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
+                    },
+                  },
+                },
+                required: ['sectionNumber', 'title', 'questions'],
+              },
+            },
+          },
+          required: ['title', 'subject', 'sections'],
+        },
+      });
+
+      const parsed = extractJsonFromText(response.text || '{}');
+      const sections = Array.isArray(parsed?.sections) ? parsed.sections : [];
+      if (!sections.length) throw new Error('Empty generated sections.');
+
+      let qIdx = 0;
+      const normalizedSections = sections.map((sec: any, sIdx: number) => ({
+        sectionNumber: Number(sec.sectionNumber || sIdx + 1),
+        title: String(sec.title || `Section ${String.fromCharCode(65 + sIdx)}`),
+        description: String(sec.description || ''),
+        questions: (Array.isArray(sec.questions) ? sec.questions : []).map((q: any) => {
+          const curIdx = qIdx++;
+          const wantsDiag = includeDiagrams && (q.needs_diagram || /graph|diagram|triangle|circuit|curve|figure|geometry/i.test(String(q.prompt || '')));
+          return {
+            id: `gen_${Date.now()}_${curIdx}`,
+            display_label: String(q.display_label || `${sIdx + 1}.${curIdx + 1}`),
+            question_type: q.question_type || 'long',
+            prompt: String(q.prompt || ''),
+            marks: Math.max(1, Math.round(Number(q.marks) || 4)),
+            options: Array.isArray(q.options) ? q.options.map(String) : undefined,
+            criterion_name: String(q.criterion_name || ''),
+            bloom_level: String(q.bloom_level || 'Apply'),
+            answer_key: String(q.answer_key || ''),
+            explanation: String(q.explanation || ''),
+            image_data_url: wantsDiag ? generateSvgDiagramSvg(String(q.diagram_topic || q.prompt || subjectAndTopics), curIdx) : '',
+            media_caption: wantsDiag ? `Figure ${curIdx + 1}: ${String(q.diagram_topic || subjectAndTopics).slice(0, 60)}` : '',
+          };
+        }),
+      }));
+
+      // Normalize total marks to match requested totalMarks accurately
+      const flatQs = normalizedSections.flatMap((s: any) => s.questions);
+      const currentTotal = flatQs.reduce((sum: number, q: any) => sum + Number(q.marks || 0), 0);
+      if (flatQs.length > 0 && currentTotal > 0 && currentTotal !== totalMarks) {
+        const diff = totalMarks - currentTotal;
+        const lastQ = flatQs[flatQs.length - 1];
+        if (lastQ.marks + diff >= 1) {
+          lastQ.marks += diff;
+        }
+      }
+
+      res.json({
+        paper: {
+          title: String(parsed?.title || `${subjectAndTopics} (${board})`),
+          subject: String(parsed?.subject || subjectAndTopics),
+          instructions: String(parsed?.instructions || 'Answer all questions clearly. Show full step-by-step working.'),
+          duration_minutes: durationMinutes,
+          total_marks: flatQs.reduce((s: number, q: any) => s + Number(q.marks || 0), 0),
+          difficulty,
+          sections: normalizedSections,
+        },
+        source: 'ai',
+      });
+    } catch {
+      const fallback = synthesizeCustomExamPaper({
+        mode,
+        baseAssessment,
+        board,
+        subjectAndTopics,
+        totalMarks,
+        durationMinutes,
+        difficulty,
+        questionMix,
+        matchPastApproved,
+      });
+      res.json({ paper: fallback, source: 'offline_synthesis' });
+    }
+  });
+
   app.post('/api/ai/regenerate-question', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const ai = createGeminiClient();
@@ -5880,12 +6392,7 @@ async function startServer() {
           `Subject: ${subject} (${programme})\nCurrent question (${q.label || 'Q'}, ${q.marks || 4} marks, type ${q.question_type || 'long'}):\n` +
           `Prompt: ${q.prompt || ''}\nMarkscheme: ${q.answer_key || ''}\n\nTeacher regeneration direction: ${instruction}`,
         systemInstruction:
-          'You are a Senior Examination Setter generating a strict, anti-leak isomorphic variant of a single question. ' +
-          'MANDATORY CONSTRAINTS:\n' +
-          '1. Preserve the EXACT mark weighting, question_type, and cognitive demand / command term ("Evaluate", "Analyse", "Show that", "Calculate", etc.).\n' +
-          '2. Replace all numbers, datasets, names, or scenario contexts with fresh unseen equivalents so memorized answers cannot transfer.\n' +
-          '3. Ensure mathematical/scientific expressions use clean `$...$` / `$$...$$` LaTeX and tabular data uses valid Markdown tables.\n' +
-          '4. Author a rigorous step-by-step `answer_key` (M1/A1/B1 or criterion value-points summing exactly to `marks`, plus common trap deductions), an explicit uppercase `command_term`, and a crisp `explanation`.',
+          'Regenerate this single assessment question so it tests the same target skill at the exact same mark weighting with completely fresh wording/data, clean `$...$` LaTeX math, and a step-by-step markscheme.',
         thinkingLevel: ThinkingLevel.LOW,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -5896,7 +6403,6 @@ async function startServer() {
               properties: {
                 prompt: { type: Type.STRING },
                 source: { type: Type.STRING },
-                command_term: { type: Type.STRING },
                 options: { type: Type.ARRAY, items: { type: Type.STRING } },
                 marks: { type: Type.NUMBER },
                 bloom_level: { type: Type.STRING },
@@ -5942,14 +6448,11 @@ async function startServer() {
           `Subject Criteria: ${JSON.stringify(criteriaList)}\n` +
           `Questions, Markschemes, & Student Responses:\n${JSON.stringify(items.slice(0, 60))}`,
         systemInstruction:
-          `You are a zero-inflation Chief Examiner (${board}) producing a forensic, auditable marking draft for teacher review (NOT yet visible to the student until teacher approval). ` +
+          `You are a zero-inflation Chief Examiner (${board}) producing a comprehensive marking draft for teacher review (NOT yet visible to the student until teacher approval). ` +
           `${boardRules}\n${boardUpdates}\n` +
-          'NON-NEGOTIABLE MARKING AUDIT RULES:\n' +
-          '1. Audit command-term execution FIRST: narrative/definitions on an "Analyse", "Evaluate", "Compare", or "To what extent" prompt MUST be capped at <=25% of marks.\n' +
-          '2. Audit quantitative & scientific rigor: award ZERO M-marks for unsupported final numbers without explicit working/formula; deduct A1/B1 marks immediately for missing S.I. units, wrong significant figures, or colloquial substitutes.\n' +
-          '3. Zero buzzword credit: listing domain terms without causal mechanism or source/quote evidence earns 0–1 marks. Repeating the question earns 0 marks.\n' +
-          '4. For every gradable question, quote a brief 3–7 word phrase from the student response (or flag `[BLANK]`), name the exact missing markscheme point in `misconception`, give a concrete 1-step fix in `next_step`, and set `nearest_breakthrough` to the fastest point gain available.\n' +
-          '5. Format `overall_report_markdown` with clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`).',
+          'Evaluate genuine conceptual reasoning, step-by-step application, units, command-term execution, and criterion mastery—never award points for vague prose or shallow keyword matching. ' +
+          'For each question award accurate strict marks, pinpoint specific misconceptions, give motivating breakthrough next steps showing the exact 1-step upgrade, and populate `nearest_breakthrough` with the fastest point gain available. ' +
+          'Produce an overall diagnostic summary using clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`) where relevant.',
         thinkingLevel: ThinkingLevel.MEDIUM,
         responseMimeType: 'application/json',
         ...(items.length > 15 ? { maxOutputTokens: 16384 } : {}),
@@ -5993,285 +6496,6 @@ async function startServer() {
     } catch (error: any) {
       const formatted = formatGeminiError(error, 'Comprehensive AI marking failed.');
       res.status(formatted.status).json({ error: formatted.message });
-    }
-  });
-
-  /* ---------- Instant Student Post-Exam Audit (Multi-Provider Failover + Deterministic Fallback) ---------- */
-
-  app.get('/api/ai/engine-status', (_req, res) => {
-    try {
-      const gw = getGatewayStatus();
-      const active =
-        gw.providers.find((p) => p.id === gw.activePrimary && p.available) ||
-        gw.providers.find((p) => p.configured && p.available && p.id !== 'local') ||
-        gw.providers.find((p) => p.id === 'local') || {
-          id: 'local',
-          label: 'Local Deterministic Engine',
-          model: 'papertrail-constraints-v3',
-          configured: true,
-          available: true,
-          healthScore: 100,
-          lastLatencyMs: null,
-          avgLatencyMs: null,
-          cooldownRemainingSec: 0,
-        };
-      res.json({
-        ok: true,
-        activeProvider: active.id,
-        activeLabel: active.label,
-        activeModel: active.model,
-        activeLatencyMs: active.lastLatencyMs ?? active.avgLatencyMs ?? null,
-        configuredCount: gw.configuredCount,
-        providers: gw.providers.map((p) => ({
-          id: p.id,
-          label: p.label,
-          model: p.model,
-          configured: p.configured,
-          available: p.available,
-          healthScore: p.healthScore,
-          lastLatencyMs: p.lastLatencyMs,
-          avgLatencyMs: p.avgLatencyMs,
-          cooldownRemainingSec: p.cooldownRemainingSec,
-        })),
-      });
-    } catch (error: any) {
-      res.status(500).json({ error: error?.message || 'Could not inspect AI engine status.' });
-    }
-  });
-
-  app.post('/api/ai/instant-student-audit', async (req, res) => {
-    const startedAt = Date.now();
-    try {
-      const paperTitle = String(req.body?.assessment_title || 'Assessment');
-      const subject = String(req.body?.subject || 'General');
-      const programme = String(req.body?.programme || 'Institutional');
-      const items = Array.isArray(req.body?.items) ? req.body.items : [];
-      const telemetry = req.body?.telemetry || {};
-
-      if (!items.length) {
-        res.status(400).json({ error: 'Provide at least one response item to audit.' });
-        return;
-      }
-
-      const compactItems = items.slice(0, 45).map((it: any) => ({
-        question_id: String(it.question_id || it.id || ''),
-        label: String(it.label || ''),
-        command_term: String(it.command_term || ''),
-        question_type: String(it.question_type || 'long'),
-        marks: Number(it.marks || 1),
-        prompt: String(it.prompt || '').slice(0, 800),
-        answer_key: String(it.answer_key || '').slice(0, 800),
-        student_answer: String(it.student_answer ?? '').slice(0, 2500),
-      }));
-
-      try {
-        const gwRes = await completeJsonWithFallback<{
-          question_audits: Array<{
-            question_id: string;
-            marks_awarded: number;
-            max_marks: number;
-            command_term_met: boolean;
-            feedback: string;
-            misconception: string;
-            next_step: string;
-          }>;
-          overall_summary: string;
-          integrity_note: string;
-        }>({
-          task: 'grading_evaluation',
-          systemPrompt:
-            'You are a Principal Assessment Examiner providing an instant post-exam audit directly to a candidate after submission. ' +
-            'Grade each response strictly against its `answer_key` and `command_term` (e.g. ANALYZE, EVALUATE, EXPLAIN, CALCULATE). ' +
-            'Return strict JSON with keys: question_audits (array of { question_id, marks_awarded, max_marks, command_term_met, feedback, misconception, next_step }), overall_summary, integrity_note. ' +
-            'Format mathematical expressions with `$...$`.',
-          prompt:
-            `Assessment: ${paperTitle} (${programme} · ${subject})\n` +
-            `Session Integrity Telemetry: ${JSON.stringify({
-              tabSwitches: Number(telemetry.tabSwitches || 0),
-              largePastes: Number(telemetry.largePastes || 0),
-              lockdownActive: Boolean(telemetry.lockdownActive),
-            })}\n` +
-            `Questions, Markschemes, & Student Responses:\n${JSON.stringify(compactItems)}`,
-          temperature: 0.2,
-          geminiSchema: {
-            type: Type.OBJECT,
-            properties: {
-              question_audits: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    question_id: { type: Type.STRING },
-                    marks_awarded: { type: Type.NUMBER },
-                    max_marks: { type: Type.NUMBER },
-                    command_term_met: { type: Type.BOOLEAN },
-                    feedback: { type: Type.STRING },
-                    misconception: { type: Type.STRING },
-                    next_step: { type: Type.STRING },
-                  },
-                  required: ['question_id', 'marks_awarded', 'max_marks', 'command_term_met', 'feedback', 'misconception', 'next_step'],
-                },
-              },
-              overall_summary: { type: Type.STRING },
-              integrity_note: { type: Type.STRING },
-            },
-            required: ['question_audits', 'overall_summary', 'integrity_note'],
-          },
-        });
-
-        const parsed = gwRes.data || ({} as any);
-        const audits = Array.isArray(parsed.question_audits) ? parsed.question_audits : [];
-        const totalAwarded = audits.reduce((s: number, a: any) => s + (Number(a.marks_awarded) || 0), 0);
-        const totalPossible = compactItems.reduce((s: number, it: any) => s + (Number(it.marks) || 0), 0);
-        res.json({
-          provider: gwRes.provider,
-          model: gwRes.model,
-          latency_ms: gwRes.latencyMs || Date.now() - startedAt,
-          fallback_triggered: gwRes.fallbackTriggered,
-          total_awarded: totalAwarded,
-          total_possible: totalPossible,
-          percentage: totalPossible > 0 ? Math.round((totalAwarded / totalPossible) * 100) : 0,
-          question_audits: audits,
-          overall_summary: String(parsed.overall_summary || 'Audit complete.'),
-          integrity_note: String(parsed.integrity_note || 'Session integrity telemetry logged.'),
-        });
-        return;
-      } catch {
-        // Deterministic rubric/keyword fallback when all external AI providers are unavailable
-        const audits = compactItems.map((it: {
-          question_id: string;
-          label: string;
-          command_term: string;
-          question_type: string;
-          marks: number;
-          prompt: string;
-          answer_key: string;
-          student_answer: string;
-        }) => {
-          const maxMarks = Math.max(1, Number(it.marks || 1));
-          const ansStr = String(it.student_answer ?? '').trim();
-          const keyStr = String(it.answer_key ?? '').trim();
-          const qt = String(it.question_type || 'long');
-          let awarded = 0;
-          let commandMet = ansStr.length > 0;
-          if (!ansStr) {
-            awarded = 0;
-            commandMet = false;
-          } else if (['multiple_choice', 'true_false'].includes(qt)) {
-            awarded = keyStr && ansStr.toLowerCase() === keyStr.toLowerCase() ? maxMarks : 0;
-          } else if (qt === 'numeric') {
-            awarded = keyStr && parseFloat(ansStr) === parseFloat(keyStr) ? maxMarks : 0;
-          } else {
-            const keyTokens = keyStr.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
-            const ansLower = ansStr.toLowerCase();
-            const hits = keyTokens.filter((w) => ansLower.includes(w)).length;
-            const ratio = keyTokens.length > 0 ? Math.min(1, hits / Math.max(2, keyTokens.length * 0.6)) : (ansStr.length >= 40 ? 0.6 : 0.3);
-            awarded = Math.round(maxMarks * ratio * 2) / 2;
-          }
-          return {
-            question_id: it.question_id,
-            marks_awarded: Math.min(maxMarks, awarded),
-            max_marks: maxMarks,
-            command_term_met: commandMet,
-            feedback: ansStr
-              ? `Evaluated against official markscheme (${awarded}/${maxMarks} marks).`
-              : 'No response submitted.',
-            misconception: ansStr ? (awarded < maxMarks ? 'Some markscheme value points were not explicitly addressed.' : 'None detected.') : 'Question left unanswered.',
-            next_step: keyStr ? `Compare your phrasing with the markscheme: ${keyStr.slice(0, 140)}` : 'Review core concept and command term requirements.',
-          };
-        });
-        const totalAwarded = audits.reduce((s: number, a: { marks_awarded: number }) => s + a.marks_awarded, 0);
-        const totalPossible = audits.reduce((s: number, a: { max_marks: number }) => s + a.max_marks, 0);
-        res.json({
-          provider: 'local',
-          model: 'deterministic-rubric-v1',
-          latency_ms: Date.now() - startedAt,
-          fallback_triggered: true,
-          total_awarded: totalAwarded,
-          total_possible: totalPossible,
-          percentage: totalPossible > 0 ? Math.round((totalAwarded / totalPossible) * 100) : 0,
-          question_audits: audits,
-          overall_summary: 'Instant rubric audit completed using deterministic local markscheme matching.',
-          integrity_note: `Session recorded ${Number(telemetry.tabSwitches || 0)} tab switch(es) and ${Number(telemetry.largePastes || 0)} large paste event(s).`,
-        });
-      }
-    } catch (error: any) {
-      const formatted = formatGeminiError(error, 'Instant student audit failed.');
-      res.status(formatted.status).json({ error: formatted.message });
-    }
-  });
-
-  /* ---------- Post-Exam Socratic Weak-Spot Practice Generator ---------- */
-
-  app.post('/api/ai/practice-weak-spot', async (req, res) => {
-    const startedAt = Date.now();
-    try {
-      const prompt = String(req.body?.prompt || '').trim();
-      const subject = String(req.body?.subject || 'General').trim();
-      const commandTerm = String(req.body?.command_term || 'ANALYZE').trim();
-      const marks = Math.max(1, Number(req.body?.marks || 4));
-      const misconception = String(req.body?.misconception || '').trim();
-      const answerKey = String(req.body?.answer_key || '').trim();
-
-      if (!prompt) {
-        res.status(400).json({ error: 'Provide the original question prompt to generate a practice variant.' });
-        return;
-      }
-
-      try {
-        const gwRes = await completeJsonWithFallback<{
-          practice_prompt: string;
-          command_term: string;
-          marks: number;
-          guided_hints: string[];
-          model_solution: string;
-        }>({
-          task: 'exam_generation',
-          systemPrompt:
-            'You are a Socratic Examination Tutor. Generate an isomorphic unseen practice question targeting the exact same skill and command term, ' +
-            'plus 3 progressive Socratic hints and a concise markscheme solution. Return strict JSON with keys: practice_prompt, command_term, marks, guided_hints (array of 3 strings), model_solution.',
-          prompt:
-            `Subject: ${subject}\nCommand Term: ${commandTerm}\nMarks: ${marks}\n` +
-            `Original Question: ${prompt.slice(0, 1000)}\n` +
-            `Student Gap: ${misconception || 'Missed key markscheme steps'}\n` +
-            `Original Markscheme: ${answerKey.slice(0, 600)}`,
-          temperature: 0.4,
-          geminiSchema: {
-            type: Type.OBJECT,
-            properties: {
-              practice_prompt: { type: Type.STRING },
-              command_term: { type: Type.STRING },
-              marks: { type: Type.NUMBER },
-              guided_hints: { type: Type.ARRAY, items: { type: Type.STRING } },
-              model_solution: { type: Type.STRING },
-            },
-            required: ['practice_prompt', 'command_term', 'marks', 'guided_hints', 'model_solution'],
-          },
-        });
-        res.json({
-          provider: gwRes.provider,
-          model: gwRes.model,
-          latency_ms: gwRes.latencyMs || Date.now() - startedAt,
-          ...gwRes.data,
-        });
-      } catch {
-        res.json({
-          provider: 'local',
-          model: 'deterministic-tutor-v1',
-          latency_ms: Date.now() - startedAt,
-          practice_prompt: `[Practice Variant · ${commandTerm} · ${marks} marks] Apply the same method from the original question to a fresh scenario: ${prompt.slice(0, 220)}`,
-          command_term: commandTerm,
-          marks,
-          guided_hints: [
-            `Step 1: Identify the exact requirement of the command term "${commandTerm}".`,
-            'Step 2: State the governing formula, principle, or causal mechanism explicitly before substituting values.',
-            'Step 3: Verify units, edge cases, and link your conclusion back to the prompt.',
-          ],
-          model_solution: answerKey || 'Structure your response into clear M1 (method) and A1 (accuracy/evaluation) points.',
-        });
-      }
-    } catch (error: any) {
-      res.status(500).json({ error: error?.message || 'Could not generate practice variant.' });
     }
   });
 
@@ -6662,18 +6886,9 @@ async function startServer() {
     });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    server.listen(PORT, '0.0.0.0', () => {
-      console.log(`Papertrail server listening on http://localhost:${PORT}`);
-    });
-  }
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Papertrail server listening on http://localhost:${PORT}`);
+  });
 }
 
-if (process.env.NODE_ENV !== 'production') {
-  startServer();
-}
-
-export { startServer };
-export default app;
-
-
+startServer();

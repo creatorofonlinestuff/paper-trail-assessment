@@ -22,6 +22,8 @@ import {
   Mic,
   MoreHorizontal,
   Palette,
+  Pause,
+  Play,
   Printer,
   Sparkles,
   Square,
@@ -31,11 +33,7 @@ import {
 } from 'lucide-react';
 import { applyCustomPaletteToDom } from '../lib/customPaletteEngine';
 import { applySemanticPaletteToDom } from '../lib/hybridPaletteEngine';
-import {
-  clearPersistedActiveTheme,
-  persistActiveThemeLocally,
-  readPersistedActiveTheme,
-} from '../lib/themePersistenceEngine';
+import { clearPersistedActiveTheme, persistActiveThemeLocally } from '../lib/themePersistenceEngine';
 import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
 import {
@@ -296,6 +294,29 @@ export function Toggle({
   );
 }
 
+function sanitizeSpeechText(raw: string): string {
+  return String(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\$\$([\s\S]*?)\$\$/g, ' $1 ')
+    .replace(/\$([^$]+)\$/g, ' $1 ')
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '$1 over $2')
+    .replace(/\\sqrt\{([^}]+)\}/g, 'square root of $1')
+    .replace(/\\sum\b/g, 'sum')
+    .replace(/\\int\b/g, 'integral')
+    .replace(/\\infty\b/g, 'infinity')
+    .replace(/\\leq\b/g, 'less than or equal to')
+    .replace(/\\geq\b/g, 'greater than or equal to')
+    .replace(/\\neq\b/g, 'not equal to')
+    .replace(/\\times\b/g, 'times')
+    .replace(/\\cdot\b/g, 'times')
+    .replace(/\\pm\b/g, 'plus or minus')
+    .replace(/\\([A-Za-z]+)/g, ' $1 ')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/[`*_#{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function SpeechButton({
   text,
   label = 'Read aloud',
@@ -306,11 +327,13 @@ export function SpeechButton({
   rate?: number;
 }) {
   const [speaking, setSpeaking] = useState(false);
+  const [paused, setPaused] = useState(false);
   const available = typeof window !== 'undefined' && 'speechSynthesis' in window;
   useEffect(() => {
     const stop = () => {
       window.speechSynthesis?.cancel();
       setSpeaking(false);
+      setPaused(false);
     };
     const onVisibility = () => {
       if (document.hidden) stop();
@@ -324,26 +347,60 @@ export function SpeechButton({
     };
   }, [text]);
 
-  if (!available || !text?.trim()) return null;
-  const toggle = () => {
-    if (speaking) {
-      window.speechSynthesis.cancel();
-      setSpeaking(false);
-      return;
-    }
+  const speakable = sanitizeSpeechText(text || '');
+  if (!available || !speakable) return null;
+
+  const startSpeaking = () => {
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text.trim().slice(0, 5000));
+    const utterance = new SpeechSynthesisUtterance(speakable.slice(0, 5000));
     const resolvedRate = Number(rate ?? 0.95);
     utterance.rate = Number.isFinite(resolvedRate) ? Math.max(0.65, Math.min(1.5, resolvedRate)) : 0.95;
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
+    utterance.onend = () => {
+      setSpeaking(false);
+      setPaused(false);
+    };
+    utterance.onerror = () => {
+      setSpeaking(false);
+      setPaused(false);
+    };
     window.speechSynthesis.speak(utterance);
     setSpeaking(true);
+    setPaused(false);
   };
+
+  const togglePause = () => {
+    if (!speaking) return;
+    if (paused) {
+      window.speechSynthesis.resume?.();
+      setPaused(false);
+    } else {
+      window.speechSynthesis.pause?.();
+      setPaused(true);
+    }
+  };
+
+  const stopSpeaking = () => {
+    window.speechSynthesis.cancel();
+    setSpeaking(false);
+    setPaused(false);
+  };
+
+  if (!speaking) {
+    return (
+      <Button type="button" variant="secondary" className="speech-button" aria-pressed={false} onClick={startSpeaking}>
+        <Volume2 size={15} /> {label}
+      </Button>
+    );
+  }
   return (
-    <Button type="button" variant="secondary" className="speech-button" aria-pressed={speaking} onClick={toggle}>
-      {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />} {speaking ? 'Stop reading' : label}
-    </Button>
+    <span className="speech-controls-group" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <Button type="button" variant="secondary" className="speech-button" onClick={togglePause}>
+        {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? 'Resume' : 'Pause'}
+      </Button>
+      <Button type="button" variant="secondary" className="speech-button" onClick={stopSpeaking}>
+        <VolumeX size={14} /> Stop
+      </Button>
+    </span>
   );
 }
 
@@ -848,11 +905,7 @@ export function Shell({
   const teacherAvatar = useTeacherAvatar(undefined, profile.display_name);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [paletteStudioOpen, setPaletteStudioOpen] = useState(false);
-  const [activeCustomTheme, setActiveCustomTheme] = useState<{ id: string; name: string } | null>(() => {
-    const t = readPersistedActiveTheme(profile.id);
-    return t ? { id: t.id, name: t.name } : null;
-  });
-  const activeCustomPaletteId = activeCustomTheme?.id || null;
+  const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(null);
   const sidebarOwnerKey = profile.id || profile.display_name || 'user';
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     const saved = loadSidebarCollapsed(sidebarOwnerKey, role);
@@ -889,10 +942,6 @@ export function Shell({
   useEffect(() => {
     const openStudio = () => setPaletteStudioOpen(true);
     const onToggleSidebarEvt = () => toggleSidebar();
-    const onCustomThemeSync = (e: Event) => {
-      const theme = (e as CustomEvent<{ theme?: { id: string; name: string } | null }>)?.detail?.theme ?? null;
-      setActiveCustomTheme(theme ? { id: theme.id, name: theme.name } : null);
-    };
     const onEscapeDrawer = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && mobileDrawerOpen) {
         setMobileDrawerOpen(false);
@@ -901,12 +950,10 @@ export function Shell({
     };
     window.addEventListener('papertrail:open-palette-studio', openStudio);
     window.addEventListener('papertrail:toggle-sidebar', onToggleSidebarEvt);
-    window.addEventListener('papertrail:custom-theme-change', onCustomThemeSync);
     window.addEventListener('keydown', onEscapeDrawer);
     return () => {
       window.removeEventListener('papertrail:open-palette-studio', openStudio);
       window.removeEventListener('papertrail:toggle-sidebar', onToggleSidebarEvt);
-      window.removeEventListener('papertrail:custom-theme-change', onCustomThemeSync);
       window.removeEventListener('keydown', onEscapeDrawer);
     };
   }, [toggleSidebar, mobileDrawerOpen]);
@@ -1073,22 +1120,14 @@ export function Shell({
                   <span className="sr-only">Theme palette</span>
                   <select
                     aria-label="Theme palette"
-                    value={activeCustomTheme ? `__custom__:${activeCustomTheme.id}` : palette || 'espresso-gold'}
+                    value={palette || 'espresso-gold'}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      if (val.startsWith('__custom__:')) return;
-                      clearPersistedActiveTheme(profile.id);
                       applyCustomPaletteToDom(null);
                       applySemanticPaletteToDom(null);
-                      setActiveCustomTheme(null);
-                      onChangePalette(val);
+                      setActiveCustomPaletteId(null);
+                      onChangePalette(e.target.value);
                     }}
                   >
-                    {activeCustomTheme && (
-                      <option value={`__custom__:${activeCustomTheme.id}`}>
-                        AI / Custom: {activeCustomTheme.name}
-                      </option>
-                    )}
                     {USER_PALETTES.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -1278,19 +1317,23 @@ export function Shell({
                   userId={profile.id || profile.display_name || 'workspace'}
                   activeCustomId={activeCustomPaletteId}
                   onSelectCustomPalette={(pal) => {
-                    const saved = persistActiveThemeLocally(pal, profile.id);
-                    if (document.documentElement.getAttribute('data-custom-palette') !== pal.id) {
-                      applyCustomPaletteToDom(pal);
+                    const uid = profile.id || profile.display_name || 'workspace';
+                    applyCustomPaletteToDom(pal);
+                    const persisted = persistActiveThemeLocally(pal, uid);
+                    setActiveCustomPaletteId(pal.id);
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }));
                     }
-                    setActiveCustomTheme({ id: pal.id, name: pal.name });
-                    window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: saved } }));
                   }}
                   onClearCustomPalette={() => {
-                    clearPersistedActiveTheme(profile.id);
+                    const uid = profile.id || profile.display_name || 'workspace';
                     applyCustomPaletteToDom(null);
                     applySemanticPaletteToDom(null);
-                    setActiveCustomTheme(null);
-                    window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
+                    clearPersistedActiveTheme(uid);
+                    setActiveCustomPaletteId(null);
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
+                    }
                   }}
                 />
               </React.Suspense>

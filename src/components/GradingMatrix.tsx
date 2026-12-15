@@ -1156,14 +1156,22 @@ export function GradingMatrix({
                           const att = attempts.find((a) => a.id === row.attemptId);
                           const fCount = Number(att?.focus_loss_count || 0);
                           const isLocked = Boolean(att?.proctor_locked);
-                          if (fCount > 0 || isLocked) {
-                            return (
-                              <div className="matrix-focus-alert" title={`${fCount} focus losses / tab switches${isLocked ? ' (Proctor locked)' : ''}`}>
-                                <AlertTriangle size={12} /> {fCount} focus warning{fCount === 1 ? '' : 's'}{isLocked ? ' (Locked)' : ''}
-                              </div>
-                            );
-                          }
-                          return null;
+                          const isRevised = Boolean(att?.revised_after_return);
+                          const retCount = Number(att?.returned_count || 0);
+                          return (
+                            <>
+                              {(fCount > 0 || isLocked) && (
+                                <div className="matrix-focus-alert" title={`${fCount} focus losses / tab switches${isLocked ? ' (Proctor locked)' : ''}`}>
+                                  <AlertTriangle size={12} /> {fCount} focus warning{fCount === 1 ? '' : 's'}{isLocked ? ' (Locked)' : ''}
+                                </div>
+                              )}
+                              {isRevised ? (
+                                <span className="revised-return-pill">REVISED AFTER RETURN</span>
+                              ) : retCount > 0 ? (
+                                <span className="returned-count-pill">Returned ×{retCount}</span>
+                              ) : null}
+                            </>
+                          );
                         })()}
                       </div>
                     </div>

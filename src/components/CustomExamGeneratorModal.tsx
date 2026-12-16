@@ -5,6 +5,7 @@ import { generateCustomExamPaper } from '../lib/geminiClient';
 import { type GeneratedCustomExam } from '../lib/customExamGeneratorEngine';
 import { loadTrainingBank } from '../lib/trainingBankEngine';
 import { Button, Field, Notice } from './UI';
+import { MediaStimulusUploader } from './MediaStimulusUploader';
 import { type CopyPaperDraftPayload } from './CopyPaperModal';
 
 export interface CustomPaperGeneratorDraft extends CopyPaperDraftPayload {
@@ -57,6 +58,13 @@ export function CustomExamGeneratorModal({
   const [mixProofs, setMixProofs] = useState(false);
   const [matchPastApproved, setMatchPastApproved] = useState(true);
   const [includeDiagrams, setIncludeDiagrams] = useState(true);
+  const [includeStimuli, setIncludeStimuli] = useState(true);
+  const [includeYouTube, setIncludeYouTube] = useState(true);
+  const [stimulusImage, setStimulusImage] = useState('');
+  const [stimulusVideo, setStimulusVideo] = useState('');
+  const [stimulusCaption, setStimulusCaption] = useState('');
+  const [stimulusSize, setStimulusSize] = useState<'compact' | 'standard' | 'full'>('standard');
+  const [pinStimulus, setPinStimulus] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -152,6 +160,12 @@ export function CustomExamGeneratorModal({
         },
         matchPastApproved,
         includeDiagrams,
+        includeStimuli,
+        includeYouTube,
+        imageDataUrl: stimulusImage || undefined,
+        imageCaption: stimulusCaption || undefined,
+        videoUrl: /^https?:\/\//i.test(stimulusVideo.trim()) ? stimulusVideo.trim() : undefined,
+        videoCaption: stimulusCaption || undefined,
         criteria: criteria.slice(0, 12).map((c) => ({ id: c.id, name: c.name, max_level: c.max_level })),
         trainingExamples: combinedTraining,
       });
@@ -162,6 +176,10 @@ export function CustomExamGeneratorModal({
         subjects,
         criteria,
         subjectFallback: selectedBaseSummary?.subject_id || '',
+        stimulusImage,
+        stimulusVideo,
+        stimulusCaption,
+        pinStimulus,
       });
       onGenerated(builderDraft);
       onClose();
@@ -355,6 +373,43 @@ export function CustomExamGeneratorModal({
               />
               <span>Auto-generate SVG diagrams &amp; graphs</span>
             </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={includeStimuli}
+                onChange={(e) => setIncludeStimuli(e.target.checked)}
+              />
+              <span>Write self-contained stimulus passages &amp; datasets</span>
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={includeYouTube}
+                onChange={(e) => setIncludeYouTube(e.target.checked)}
+              />
+              <span>Attach verified YouTube references</span>
+            </label>
+          </div>
+
+          <div className="custom-gen-media-box">
+            <div className="custom-gen-media-head">
+              <div>
+                <strong>Source stimulus (optional)</strong>
+                <span>Paste a screenshot, drop an image, or add a video/YouTube link. The same prompt builds the paper around it.</span>
+              </div>
+            </div>
+            <MediaStimulusUploader
+              imageUrl={stimulusImage}
+              videoUrl={stimulusVideo}
+              caption={stimulusCaption}
+              imageSize={stimulusSize}
+              isSectionStimulus={pinStimulus}
+              onChangeImageUrl={setStimulusImage}
+              onChangeVideoUrl={setStimulusVideo}
+              onChangeCaption={setStimulusCaption}
+              onChangeImageSize={setStimulusSize}
+              onChangeIsSectionStimulus={setPinStimulus}
+            />
           </div>
 
           <div className="modal-actions">
@@ -386,6 +441,10 @@ function convertGeneratedExamToBuilderDraft(
     subjects: any[];
     criteria: any[];
     subjectFallback?: string;
+    stimulusImage?: string;
+    stimulusVideo?: string;
+    stimulusCaption?: string;
+    pinStimulus?: boolean;
   },
 ): CustomPaperGeneratorDraft {
   const flatQuestions: any[] = [];
@@ -430,10 +489,10 @@ function convertGeneratedExamToBuilderDraft(
           q.criterion_name && String(c.name || '').toLowerCase().includes(String(q.criterion_name).toLowerCase()),
         ) || subjectCriteria[qIdx % Math.max(1, subjectCriteria.length)];
 
+      const qSource = String(q.source || q.stimulus_text || '');
       flatQuestions.push({
         label: String(q.display_label || `${sIdx + 1}.${qIdx + 1}`),
         prompt: String(q.prompt || ''),
-        source: '',
         question_type: normalizedType,
         marks: qMarks,
         options: Array.isArray(q.options) ? q.options : [],
@@ -442,17 +501,44 @@ function convertGeneratedExamToBuilderDraft(
         bloom_level: String(q.bloom_level || 'Apply'),
         answer_key: String(q.answer_key || ''),
         explanation: String(q.explanation || ''),
+        source: qSource,
         image_data_url: String(q.image_data_url || ''),
         media_caption: String(q.media_caption || ''),
         video_data_url: '',
-        youtube_url: '',
+        youtube_url: String(q.youtube_url || ''),
+        youtube_start: Number(q.youtube_start || 0) || 0,
+        youtube_end: Number(q.youtube_end || 0) || 0,
         geogebra_config: '',
         reference_files: [],
-        split_stimulus: Boolean(q.image_data_url),
+        split_stimulus: Boolean(q.split_stimulus || q.image_data_url || qSource),
         criteria: matchedCrit ? [{ criterion_id: matchedCrit.id, max_marks: qMarks }] : [],
       });
     });
   });
+
+  const firstTarget = flatQuestions.find(
+    (q) => q.question_type !== 'section' && q.question_type !== 'content',
+  );
+  if (firstTarget) {
+    const teacherImage = String(ctx.stimulusImage || '').trim();
+    const teacherVideo = String(ctx.stimulusVideo || '').trim();
+    if (teacherImage && !firstTarget.image_data_url) {
+      firstTarget.image_data_url = teacherImage;
+    }
+    if (teacherVideo) {
+      if (/^https?:\/\//i.test(teacherVideo)) {
+        if (!firstTarget.youtube_url) firstTarget.youtube_url = teacherVideo;
+      } else if (!firstTarget.video_data_url) {
+        firstTarget.video_data_url = teacherVideo;
+      }
+    }
+    if (ctx.stimulusCaption && !firstTarget.media_caption) {
+      firstTarget.media_caption = ctx.stimulusCaption;
+    }
+    if ((teacherImage || teacherVideo || ctx.pinStimulus) && firstTarget.question_type !== 'section') {
+      firstTarget.split_stimulus = true;
+    }
+  }
 
   const normalizedDifficulty = ctx.difficulty === 'Rigorous / Honors' ? 'Rigorous' : 'Standard';
   return {

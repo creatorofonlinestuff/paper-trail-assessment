@@ -268,6 +268,35 @@ export const ULTRA_STRICT_EXAMINER_PROMPT = `Grade at MAXIMUM CHIEF-EXAMINER STR
 4. Criterion-by-Criterion Justification & Board Alignment: Every mark awarded or withheld MUST include: (a) the exact criterion / value-point code (e.g. M1/A1, Criterion A Strand ii, TEKS/STAAR band, CBSE step), (b) a verbatim quote or omission from the student's response, and (c) an explicit reference to the current 2025–2026 board examiner requirement (e.g. Nature of Science uncertainty, TEA Zero Rule, analytical proof vs GDC output, competency application).
 5. Research-Backed Improvement & Zero Generic Praise: Never write flattering filler ("Good effort", "Great start", "You tried"). Close each item with one concrete, evidence-based revision step naming the exact missing concept, formula, unit, or textual quotation needed to unlock the next mark band.`;
 
+export const MARKING_LEDGER_PROTOCOL = `EVIDENCE-FIRST MARK LEDGER PROTOCOL (mandatory before emitting scores):
+1. State the question maximum and exact command term first, then build a private mark ledger mapping every available mark to the official mark-scheme point, method step, unit, or criterion descriptor.
+2. Credit only what is explicitly present in the student response. Quote a short exact phrase as evidence for every awarded mark; if no quote exists, award 0 for that point. Never infer unstated working, units, or intent.
+3. Alternative valid methods earn equivalent credit when they satisfy the same mark-scheme requirement. Do not penalize a correct non-standard route merely because it differs from the model answer.
+4. Arithmetic self-check: the awarded column in the feedback table MUST add up exactly to the final suggested mark, and no point or total may exceed its maximum. If the table and total disagree, correct both before output.
+5. Blank, off-topic, or restated-question responses earn 0 immediately. Do not award participation, effort, spelling, or handwriting credit unless a board criterion explicitly assesses communication.
+6. Use only the supplied answer_key and verified board rules. If the mark scheme is incomplete, mark against the closest official command-term demand and state the assumption explicitly.`;
+
+export const STIMULUS_MEDIA_AUTHORING_DIRECTIVE = `STIMULUS, FIGURE, VIDEO & SOURCE AUTHORING STANDARD (examiner-grade, one-pass):
+1. Stimulus-first design: Every stimulus (reading extract, dataset/table, case study, transcript, map, infographic, source quotation) must be self-contained and load-bearing — at least one question must be unanswerable without reading or viewing it. Never add decorative or unused media.
+2. Placement semantics:
+   - Sustained reading, data, or case stimuli: place the full text in \`source\` (or emit a \`content\` block with marks 0 when one stimulus spans several questions) and set \`split_stimulus: true\` so students see the stimulus pinned beside its questions.
+   - Short quotations or definitions: concise \`source\` plus a one-line \`stimulus_text\` synopsis.
+   - Figures/diagrams: set \`needs_diagram: true\`, write an exact \`diagram_topic\` (labels, axes, values, scale) and an accessible \`media_caption\` (alt text). Describe only what the figure must show; never depend on an unstated diagram.
+   - Video/audio stimulus: emit \`youtube_search_query\` with precise educational keywords (topic + level + concept), a \`media_caption\` telling students what to watch or listen for, and \`media_placement\` ("question" or "section"). Fill \`youtube_url\` ONLY with a verified real link — never invent an ID or guess a URL; leave it blank otherwise. If timestamps are known, set \`youtube_start\` and \`youtube_end\` in seconds.
+   - Teacher-supplied image/video: treat it as authoritative source material and build at least one question that genuinely requires interpreting its visible content; never contradict or ignore it.
+3. Academic rigour: match board command terms (IB command terms, Cambridge M/A/B/E marks, CBSE value points, TEKS/STAAR stimulus formats). Data must be internally consistent and realistic; numbers in tables, graphs and the markscheme must agree.
+4. Markscheme & explanation: every stimulus-based question gets a point-by-point analytic markscheme quoting the exact evidence from the stimulus (or figure/video) required for each mark, plus misconception traps and a concise model answer. Include units, significant figures and tolerance where numeric.
+5. Accessibility & clarity: write captions that make the figure or clip meaningful in text form (alt-text), keep tables in clean Markdown (\`| ... |\`), and use \`$...$\` / \`$$...$$\` for mathematics.
+6. Media budget: request figures/videos only where they genuinely raise assessment validity; prefer fewer high-value, fully-used stimuli over many superficial ones.`;
+
+export const MEDIA_AWARE_GRADING_PROTOCOL = `STIMULUS & MEDIA-AWARE GRADING PROTOCOL:
+1. Before grading each item, read its \`source\` / \`stimulus_text\`, \`media_caption\`, and any listed figure/video reference. Judge the command term against the stimulus actually provided.
+2. Credit only evidence that references or correctly interprets the supplied stimulus, figure, or video where the mark scheme requires it. Answers that ignore the stimulus and write generic textbook prose earn zero for stimulus-dependent points.
+3. Never penalise a student for missing media that was not delivered to them; if a question depends on media and no media or caption is present in the item, grade only the parts answerable from the text and flag the missing media in the feedback.
+4. For data, graph, or table items, verify the student's values against the given data (not against an assumed dataset). Allow rounding or tolerance only where the mark scheme specifies it.
+5. For language, listening, and viewing items, evaluate comprehension of the clip's content (themes, register, accent, attitude, vocabulary in context), not the student's prior knowledge of the topic.
+6. Keep the mark ledger arithmetic exact and cite the exact stimulus phrase, table cell, or figure label used as evidence.`;
+
 export const BRUTAL_IB_EXAMINER_PROMPT = `Grade as a senior IB Chief Examiner applying official IB markscheme & command-term discipline with zero fluff or unearned sympathy:
 1. Command-term audit first: verify whether the student actually executed the command term ("Outline", "Explain", "Analyse", "Evaluate", "To what extent"). Giving only definitions or summary on an "Analyse" or "Evaluate" prompt caps the score in Band 1–2 or 3–4.
 2. Evidence & precision: penalize vague generalizations, missing quantitative/source citations, and unsubstantiated assertions. Only award top-band marks (7–8 or full criterion marks) when explicit reasoning, counter-perspectives, and accurate terminology are demonstrated.

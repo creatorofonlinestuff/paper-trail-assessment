@@ -26,6 +26,12 @@ import {
 } from './aiGateway.ts';
 import type { ManagedTaskId } from '../lib/modelCatalog.ts';
 import { buildOfflineAutonomousPaper } from '../lib/offlineAiEngine.ts';
+import {
+  discoverEducationalYouTubeVideos,
+  verifyYouTubeVideo,
+  type VerifiedYouTubeVideo,
+} from './youtubeService.ts';
+import { MARKING_LEDGER_PROTOCOL, STIMULUS_MEDIA_AUTHORING_DIRECTIVE } from '../lib/paperUtils.ts';
 
 function parseEnvAdminEmails(): string[] {
   const raw = String(process.env.ADMIN_EMAILS || '').trim();
@@ -743,18 +749,28 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
       const languageLabel = String(req.body?.languageLabel || 'English · British').trim().slice(0, 80);
       const examStyle = String(req.body?.examStyle || 'listening_comprehension').trim().slice(0, 60);
       const count = Math.max(2, Math.min(12, Math.round(Number(req.body?.count) || 5)));
+      const difficulty = String(req.body?.difficulty || 'Standard').trim().slice(0, 40);
+      const board = String(req.body?.board || '').trim().slice(0, 60);
+      const focusNotes = String(req.body?.focusNotes || '').trim().slice(0, 1200);
+      const startSeconds = Math.max(0, Math.round(Number(req.body?.startSeconds) || 0));
+      const endSeconds = Math.max(0, Math.round(Number(req.body?.endSeconds) || 0));
       const tuningDirectives = Array.isArray(req.body?.tuningDirectives)
         ? req.body.tuningDirectives.slice(0, 5).map((s: any) => String(s).slice(0, 200))
         : [];
 
       let validatedUrl = '';
+      let videoMeta: VerifiedYouTubeVideo | null = null;
       if (mode === 'url') {
-        const check = validateSafeYouTubeUrl(rawUrl);
-        if (!check.valid) {
-          res.status(400).json({ error: check.error || 'Invalid YouTube URL.' });
+        const verification = await verifyYouTubeVideo(rawUrl);
+        if (!verification.ok) {
+          res.status(verification.invalidUrl ? 400 : 422).json({
+            error: verification.error || 'Could not verify this YouTube video.',
+            verified: false,
+          });
           return;
         }
-        validatedUrl = check.normalizedUrl!;
+        validatedUrl = verification.video.watchUrl;
+        videoMeta = verification.video;
       } else if (topicQuery.length < 3) {
         res.status(400).json({ error: 'Enter a topic or theme to discover authentic YouTube clips.' });
         return;
@@ -762,13 +778,60 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
 
       const ai = createServerGeminiClient();
 
+      // Step 1a: Discover real, embeddable clips with verified metadata.
+      let verifiedClips: VerifiedYouTubeVideo[] = videoMeta ? [videoMeta] : [];
+      if (mode === 'search') {
+        try {
+          const discovery = await discoverEducationalYouTubeVideos({
+            query: topicQuery,
+            limit: 5,
+            geminiSearch: async () => {
+              const resp = await callAdaptiveGeminiWithFallback({
+                ai,
+                contents:
+                  `Use Google Search to find real, active, school-appropriate educational YouTube videos for a ${programme} ${subject} exam on "${topicQuery}" (${languageLabel}). ` +
+                  'Return exact https://www.youtube.com/watch?v=... links only. Never invent video IDs.',
+                tools: [{ googleSearch: {} }],
+                models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+                timeoutMsByModel: { 'gemini-3.5-flash-lite': 12_000, 'gemini-4-hydrogen': 9_500 },
+              });
+              return { text: String((resp as any)?.text || ''), sources: extractGroundingSources(resp) };
+            },
+          });
+          verifiedClips = discovery.items;
+        } catch {
+          verifiedClips = [];
+        }
+      }
+
+      const clipListForPrompt = verifiedClips.length
+        ? verifiedClips
+            .map(
+              (v, i) =>
+                `${i + 1}. "${v.title}" — ${v.channelTitle} — ${v.watchUrl}`,
+            )
+            .join('\n')
+        : mode === 'url'
+          ? `${validatedUrl}${videoMeta ? ` — "${videoMeta.title}" (${videoMeta.channelTitle})` : ''}`
+          : 'No pre-verified clips found; use Google Search to identify real clips.';
+
+      // Step 1b: Grounded media analysis briefing (URL context when a clip is supplied).
       const briefingContents =
         mode === 'url'
-          ? `Analyze this YouTube video for an educational ${programme} ${subject} assessment: ${validatedUrl}\n` +
-            `Target language & accent inclusivity: ${languageLabel}.\n` +
-            `Summarize the video title, speaker/creator, main themes, cultural context, accent/register features, notable key moments/timestamps (only if verified), and key vocabulary.`
-          : `Find 3 authentic, real, school-appropriate YouTube videos (include exact youtube.com/watch URLs) for a ${programme} ${subject} lesson or exam on "${topicQuery}" in ${languageLabel}.\n` +
-            `Highlight authentic regional accent exposure, cultural nuance, and why each clip makes a strong exam stimulus.`;
+          ? `You are a senior ${programme} examiner and media analyst. Analyse this YouTube clip for an educational ${subject} assessment.\n` +
+            `Clip: ${validatedUrl}${videoMeta ? ` — verified title: "${videoMeta.title}" by ${videoMeta.channelTitle}` : ''}\n` +
+            `Target language, accent & cultural register: ${languageLabel}.\n` +
+            (startSeconds || endSeconds
+              ? `Focus segment: ${startSeconds}s to ${endSeconds || 'end'}s.\n`
+              : '') +
+            `Exam style: ${examStyle}. Difficulty: ${difficulty}.\n` +
+            'Extract ONLY what is verifiable from the clip: speaker/creator, setting, main themes, cultural context, accent and register features, rhetorical or visual techniques, key vocabulary with usage notes, and strong exam-generating moments. ' +
+            'If the clip cannot be accessed, say so explicitly instead of inventing details. Do not fabricate timestamps.'
+          : `You are a senior ${programme} examiner and media analyst. Below are verified YouTube clips discovered for a ${programme} ${subject} assessment on "${topicQuery}".\n` +
+            `${clipListForPrompt}\n` +
+            `Target language, accent & cultural register: ${languageLabel}. Exam style: ${examStyle}. Difficulty: ${difficulty}.\n` +
+            'Analyse each clip using Google Search snippets only: theme, register/accent exposure, cultural nuance, and why it makes a strong exam stimulus. ' +
+            'Do not invent quotes, transcripts, or timestamps that you cannot verify.';
 
       let briefingResp: any = null;
       try {
@@ -777,7 +840,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
           contents: briefingContents,
           tools: mode === 'url' ? [{ urlContext: {} }, { googleSearch: {} }] : [{ googleSearch: {} }],
           models: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
-          timeoutMsByModel: { 'gemini-3.5-flash-lite': 12_000, 'gemini-4-hydrogen': 9_500 },
+          timeoutMsByModel: { 'gemini-3.5-flash-lite': 14_000, 'gemini-4-hydrogen': 11_000 },
         });
       } catch {
         briefingResp = await callAdaptiveGeminiWithFallback({
@@ -788,17 +851,46 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
       }
 
       const groundingSources = extractGroundingSources(briefingResp);
-      const briefingText = String(briefingResp?.text || '').slice(0, 7000);
+      const briefingText = String(briefingResp?.text || '').slice(0, 8000);
 
-      // Step 2: Structured 1-click exam questions grounded in the briefing
+      const examStyleDirective: Record<string, string> = {
+        listening_comprehension:
+          'Listening & Viewing Comprehension: provide a ready-to-use viewing-notes stimulus / transcript excerpt in each question `source` (clearly labelled as teacher-read script or clip-subtitle excerpt so the paper still works if embedding is blocked). Test gist, specific detail, inference, speaker attitude, register and vocabulary in context.',
+        lang_lit_paper1:
+          'Rhetorical & Media Analysis (Paper 1): treat the clip as a visual/moving-image text. Questions must analyse authorial/creator choices, camera/framing, sound, lexical and structural choices, audience positioning, and global issue — never plot summary.',
+        oral_individual:
+          'Individual Oral (IO) preparation: require a global issue, a 10-line extract/viewing moment, and explicit analysis of presentation of the issue through authorial/creator choices.',
+        concept_transfer:
+          'STEM/Humanities Concept Transfer: use the clip as a real-world phenomenon or data source; questions must require explaining the mechanism, interpreting evidence, and transferring the concept to a fresh unseen scenario.',
+      };
+
+      // Step 2: Structured 1-click exam questions grounded in the briefing.
       const structuredGw = await completeJsonWithFallback<any>({
-        task: 'general_reasoning',
+        task: 'exam_generation',
+        systemPrompt:
+          `You are a Chief Examiner for ${programme} writing a ready-to-run assessment from verified media. ` +
+          'Every question must be directly answerable from the supplied stimulus notes or clip briefing; never reward prior knowledge of the clip. ' +
+          'Write markschemes that quote exact evidence (phrase, timestamp, rhetorical device, data point) required for each mark. ' +
+          'Respect natural regional accents and cultural variation — never treat non-standard accents as errors. ' +
+          `Use ${board || programme} command terms and mark conventions. ` +
+          STIMULUS_MEDIA_AUTHORING_DIRECTIVE +
+          '\n' +
+          MARKING_LEDGER_PROTOCOL,
         prompt:
-          `Using ONLY the verified briefing below, generate a ready-to-run ${count}-question ${programme} ${subject} assessment stimulus.\n` +
-          `Exam style: ${examStyle} (e.g. listening_comprehension, lang_lit_paper1, oral_individual, science_explanation).\n` +
-          `Target language & regional accent: ${languageLabel}. Respect and celebrate natural regional accents; never treat non-standard accents as errors.\n` +
+          `Using ONLY the verified briefing below, generate a ready-to-run ${count}-question ${programme} ${subject} assessment.\n` +
+          `Exam format: ${examStyle}. ${examStyleDirective[examStyle] || 'Build rigorous, source-grounded media comprehension questions.'}\n` +
+          `Target language & regional accent: ${languageLabel}. Difficulty: ${difficulty}.\n` +
+          (verifiedClips.length
+            ? `Verified clips:\n${verifiedClips.map((v) => `- ${v.title} (${v.channelTitle}) ${v.watchUrl}`).join('\n')}\n`
+            : '') +
           (validatedUrl ? `Primary YouTube URL: ${validatedUrl}\n` : '') +
-          (tuningDirectives.length ? `Adaptive Python Tuning Directives:\n- ${tuningDirectives.join('\n- ')}\n` : '') +
+          (startSeconds || endSeconds
+            ? `Focus segment: ${startSeconds}s to ${endSeconds || 'end'}s. Use these numbers for youtube_start/youtube_end where relevant; otherwise set 0.\n`
+            : '') +
+          (focusNotes ? `Teacher focus notes / constraints: ${focusNotes}\n` : '') +
+          (tuningDirectives.length ? `Adaptive learned tuning directives:\n- ${tuningDirectives.join('\n- ')}\n` : '') +
+          '\nFor each question fill `source` with the exact viewing notes, transcript excerpt, or data needed to answer it, `media_caption` with what to watch/listen for, and `answer_key` with a point-by-point mark scheme. ' +
+          'Total marks should be sensible for the count and format.\n' +
           `\nBRIEFING:\n${briefingText}`,
         geminiSchema: {
           type: Type.OBJECT,
@@ -806,6 +898,17 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
             title: { type: Type.STRING },
             videoSummary: { type: Type.STRING },
             accentAndRegisterNotes: { type: Type.STRING },
+            themes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  theme: { type: Type.STRING },
+                  evidence: { type: Type.STRING },
+                },
+                required: ['theme', 'evidence'],
+              },
+            },
             keyVocabulary: {
               type: Type.ARRAY,
               items: {
@@ -813,6 +916,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
                 properties: {
                   term: { type: Type.STRING },
                   meaning: { type: Type.STRING },
+                  context: { type: Type.STRING },
                 },
                 required: ['term', 'meaning'],
               },
@@ -824,6 +928,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
                 properties: {
                   title: { type: Type.STRING },
                   url: { type: Type.STRING },
+                  channelTitle: { type: Type.STRING },
                   whyUseful: { type: Type.STRING },
                 },
                 required: ['title', 'url', 'whyUseful'],
@@ -835,14 +940,25 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
                 type: Type.OBJECT,
                 properties: {
                   label: { type: Type.STRING },
-                  question_type: { type: Type.STRING, enum: ['short', 'long', 'multiple_choice', 'fill_blank'] },
+                  question_type: {
+                    type: Type.STRING,
+                    enum: ['short', 'long', 'multiple_choice', 'fill_blank', 'true_false'],
+                  },
                   prompt: { type: Type.STRING },
+                  source: { type: Type.STRING },
+                  stimulus_text: { type: Type.STRING },
+                  media_caption: { type: Type.STRING },
                   options: { type: Type.ARRAY, items: { type: Type.STRING } },
                   marks: { type: Type.NUMBER },
                   bloom_level: { type: Type.STRING },
+                  command_term: { type: Type.STRING },
+                  criterion: { type: Type.STRING },
                   answer_key: { type: Type.STRING },
                   explanation: { type: Type.STRING },
                   coach_tip: { type: Type.STRING },
+                  youtube_start: { type: Type.NUMBER },
+                  youtube_end: { type: Type.NUMBER },
+                  media_placement: { type: Type.STRING },
                 },
                 required: ['label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
               },
@@ -850,26 +966,90 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
           },
           required: ['title', 'videoSummary', 'accentAndRegisterNotes', 'keyVocabulary', 'questions'],
         },
-        maxTokens: 4096,
+        maxTokens: 8192,
       });
 
       const structured = structuredGw.data || {};
       // Keep only verified YouTube links in recommendedClips
-      const safeClips = (Array.isArray(structured?.recommendedClips) ? structured.recommendedClips : [])
-        .map((c: any) => {
-          const check = validateSafeYouTubeUrl(String(c?.url || ''));
-          return check.valid ? { ...c, url: check.normalizedUrl } : null;
-        })
-        .filter(Boolean);
+      const aiClips = Array.isArray(structured?.recommendedClips) ? structured.recommendedClips : [];
+      const candidateClips = [
+        ...verifiedClips.map((v) => ({
+          title: v.title,
+          url: v.watchUrl,
+          videoId: v.videoId,
+          channelTitle: v.channelTitle,
+          thumbnailUrl: v.thumbnailUrl,
+          verified: true,
+          whyUseful: 'Verified embeddable clip discovered for this exam.',
+        })),
+        ...aiClips.map((c: any) => ({
+          title: String(c?.title || 'Educational clip'),
+          url: String(c?.url || ''),
+          channelTitle: String(c?.channelTitle || ''),
+          whyUseful: String(c?.whyUseful || ''),
+        })),
+      ];
+      const seenClipUrls = new Set<string>();
+      const safeClips: Array<Record<string, any>> = [];
+      for (const clip of candidateClips) {
+        const check = validateSafeYouTubeUrl(clip.url);
+        if (!check.valid || !check.normalizedUrl || !check.videoId) continue;
+        if (seenClipUrls.has(check.normalizedUrl)) continue;
+        seenClipUrls.add(check.normalizedUrl);
+        // AI-suggested clips must pass oEmbed verification before being shown.
+        if (clip.verified) {
+          safeClips.push({ ...clip, url: check.normalizedUrl });
+        } else {
+          const verification = await verifyYouTubeVideo(check.normalizedUrl);
+          if (verification.ok) {
+            safeClips.push({
+              ...clip,
+              url: verification.video.watchUrl,
+              videoId: verification.video.videoId,
+              channelTitle: clip.channelTitle || verification.video.channelTitle,
+              thumbnailUrl: verification.video.thumbnailUrl,
+              verified: true,
+            });
+          }
+        }
+        if (safeClips.length >= Math.max(3, verifiedClips.length + 2)) break;
+      }
+
+      const primaryYoutubeUrl = validatedUrl || safeClips[0]?.url || '';
+      const questions = (Array.isArray(structured?.questions) ? structured.questions : []).map((q: any) => {
+        const ytStart = Math.max(0, Math.round(Number(q?.youtube_start || startSeconds || 0) || 0));
+        const rawEnd = Math.max(0, Math.round(Number(q?.youtube_end || endSeconds || 0) || 0));
+        const ytEnd = rawEnd > ytStart ? rawEnd : 0;
+        return {
+          ...q,
+          source: String(q?.source || q?.stimulus_text || structured?.videoSummary || '').slice(0, 6000),
+          stimulus_text: String(q?.stimulus_text || q?.source || '').slice(0, 600),
+          media_caption: String(
+            q?.media_caption ||
+              (primaryYoutubeUrl ? `Watch/listen to the clip: ${structured?.title || topicQuery || 'media stimulus'}` : ''),
+          ).slice(0, 240),
+          youtube_url: primaryYoutubeUrl,
+          youtube_start: ytStart,
+          youtube_end: ytEnd,
+          media_placement: String(q?.media_placement || 'question'),
+          split_stimulus: true,
+          options: Array.isArray(q?.options) ? q.options.map(String) : undefined,
+        };
+      });
 
       res.json({
         ok: true,
-        youtubeUrl: validatedUrl || safeClips[0]?.url || '',
+        youtubeUrl: primaryYoutubeUrl,
+        videoMeta,
+        verifiedClips: safeClips,
         result: {
           ...structured,
+          questions,
           recommendedClips: safeClips,
         },
         sources: groundingSources,
+        provider: structuredGw.provider,
+        model: structuredGw.model,
       });
     } catch (error: any) {
       const f = formatErr(error, 'YouTube plugin could not process this request right now.');

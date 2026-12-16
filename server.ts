@@ -18,6 +18,9 @@ import { DEFAULT_SEB_QUIT_PASSWORD, generateSebConfigXml } from './src/lib/sebUt
 import {
   BRUTAL_IB_EXAMINER_PROMPT,
   IB_LANG_LIT_STRICT_RUBRIC,
+  MARKING_LEDGER_PROTOCOL,
+  MEDIA_AWARE_GRADING_PROTOCOL,
+  STIMULUS_MEDIA_AUTHORING_DIRECTIVE,
   ULTRA_STRICT_EXAMINER_PROMPT,
   formatBoardSyllabusUpdatesContext,
   isIbLangLitContext,
@@ -29,6 +32,7 @@ import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
 } from './src/server/adaptiveRoutes.ts';
+import { registerAdvancedAiRoutes } from './src/server/advancedAiRoutes.ts';
 import {
   completeChatTextWithFallback,
   completeJsonWithFallback,
@@ -57,6 +61,10 @@ import {
 import { buildStudentSystemPromptGuardrails } from './src/lib/vaguePromptEngine.ts';
 import { buildPlainAiBusyMessage } from './src/lib/aiRetryPolicy.ts';
 import { validateSafeYouTubeUrl } from './src/lib/aiQuotaGate.ts';
+import {
+  discoverEducationalYouTubeVideos,
+  verifyYouTubeVideo,
+} from './src/server/youtubeService.ts';
 import { buildPrepCoachSystemPrompt, sanitizePrepCoachReply } from './src/lib/prepCoachEngine.ts';
 import {
   generateSvgDiagramSvg,
@@ -159,6 +167,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
+const app = express();
 
 function createGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -561,6 +570,34 @@ function buildLearningTask(
     const authorMode = String(body.author_mode || 'standard');
     const levelCalib = programmeCalibrationRules(ibProgramme, board);
     const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, ibProgramme);
+    const paperMedia =
+      body.paper_media && typeof body.paper_media === 'object'
+        ? (body.paper_media as Record<string, unknown>)
+        : {};
+    const mediaImageCaption = String(paperMedia.image_caption || paperMedia.caption || '').trim();
+    const mediaVideoUrl = String(paperMedia.video_url || '').trim();
+    const mediaVideoCaption = String(paperMedia.video_caption || paperMedia.caption || '').trim();
+    const hasTeacherMedia = Boolean(paperMedia.image_data_url || paperMedia.has_video || mediaVideoUrl);
+
+    const mediaGenerationEnabled = body.include_generated_media !== false;
+    const stimulusDirective =
+      `${STIMULUS_MEDIA_AUTHORING_DIRECTIVE}\n` +
+      `Media generation: ${
+        mediaGenerationEnabled
+          ? 'ENABLED (generate stimuli, diagram specs, and verified-video search queries where they add assessment value).'
+          : 'DISABLED (do not request diagrams or videos; still write concise self-contained text stimuli where required).'
+      }`;
+
+    const teacherMediaPrompt = hasTeacherMedia
+      ? '\nTEACHER-SUPPLIED STIMULUS (AUTHORITATIVE SOURCE MATERIAL, NOT A QUESTION):\n' +
+        (paperMedia.image_data_url
+          ? `- An image is attached to this request. Analyse it carefully and build at least one question that genuinely requires interpreting its labels, data, or structure.${mediaImageCaption ? ` Teacher caption: ${mediaImageCaption}` : ''}\n`
+          : '') +
+        (paperMedia.has_video || mediaVideoUrl
+          ? `- A teacher video stimulus is supplied.${mediaVideoUrl ? ` Link: ${mediaVideoUrl.slice(0, 500)}` : ''}${mediaVideoCaption ? ` Caption: ${mediaVideoCaption}` : ''}. Build a question or section that references this clip, set \`media_placement\`, and emit a verification-friendly \`youtube_search_query\` if the exact link is not safe. Include \`youtube_start\`/\`youtube_end\` only when the clip segment is known.\n`
+          : '') +
+        '- Attach the teacher stimulus to the most relevant content/section/item using `media_placement`; do not ignore or contradict it.\n'
+      : '';
 
     const authorModeDirective =
       authorMode === 'apostol_proof'
@@ -631,7 +668,7 @@ function buildLearningTask(
       systemInstruction:
         `You are an elite Chief Examination Paper Setter across Kindergarten/Early Years, IB (PYP/MYP/DP), Cambridge (CAIE), and CBSE boards. ` +
         `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${criteriaDirective} ${sectionNumberingSpec}` +
-        `\n\nCURRENT BOARD SYLLABUS & EXAMINER REPORT ALIGNMENT:\n${boardUpdatesBrief}\n\n` +
+        `\n\n${stimulusDirective}\n\nCURRENT BOARD SYLLABUS & EXAMINER REPORT ALIGNMENT:\n${boardUpdatesBrief}\n\n` +
         'Include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
         'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed, and use clean Markdown tables (`| ... |`) whenever tables appear. For `geogebra_graph` or function questions, optionally fill `graph_config` (e.g. `f(x)=x^2 - 4; g(x)=2x`). Set `proof_mode: true` when a step-by-step mathematical proof scratchpad fits best. Never invent fake references.',
       prompt:
@@ -656,6 +693,7 @@ function buildLearningTask(
         (onlineResearchContext
           ? `\nLIVE ONLINE SYLLABUS, EXAMINER REPORT & EMPIRICAL DATA BRIEFING (use real syllabus objectives, challenging traps, and verified facts below to craft original unseen questions):\n${onlineResearchContext.slice(0, 7000)}\n`
           : '') +
+        teacherMediaPrompt +
         `\nTeacher Notes / Source material / Syllabus extract:\n${String(body.material || '').slice(0, 16000)}`,
       responseSchema: {
         type: Type.OBJECT,
@@ -674,6 +712,17 @@ function buildLearningTask(
                     label: { type: Type.STRING },
                     prompt: { type: Type.STRING },
                     source: { type: Type.STRING },
+                    stimulus_text: { type: Type.STRING },
+                    media_caption: { type: Type.STRING },
+                    needs_diagram: { type: Type.BOOLEAN },
+                    diagram_topic: { type: Type.STRING },
+                    image_prompt: { type: Type.STRING },
+                    youtube_search_query: { type: Type.STRING },
+                    youtube_url: { type: Type.STRING },
+                    youtube_start: { type: Type.NUMBER },
+                    youtube_end: { type: Type.NUMBER },
+                    media_placement: { type: Type.STRING },
+                    split_stimulus: { type: Type.BOOLEAN },
                     question_type: {
                       type: Type.STRING,
                       enum: [
@@ -831,11 +880,12 @@ function buildLearningTask(
     const levelCalib = programmeCalibrationRules(ibProgramme, board);
     const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, ibProgramme);
     const strictDirectives =
-      strictness === 'ultra_strict'
+      (strictness === 'ultra_strict'
         ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
         : strictness === 'brutal_ib'
           ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
-          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}`;
+          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}`) +
+      `\n\n${MARKING_LEDGER_PROTOCOL}\n\n${MEDIA_AWARE_GRADING_PROTOCOL}`;
 
     return {
       systemInstruction:
@@ -919,11 +969,20 @@ function buildLearningTask(
     const levelCalib = programmeCalibrationRules(ibProgramme, board);
     const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, ibProgramme);
     const strictDirectives =
-      strictness === 'ultra_strict'
+      (strictness === 'ultra_strict'
         ? `\n\n${levelCalib}\n\n${ULTRA_STRICT_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
         : strictness === 'brutal_ib'
           ? `\n\n${levelCalib}\n\n${BRUTAL_IB_EXAMINER_PROMPT}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}${isLangLit ? `\n\n${IB_LANG_LIT_STRICT_RUBRIC}` : ''}`
-          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}`;
+          : `\n\n${levelCalib}\n\n${boardExaminerRules(board)}\n\n${boardUpdatesBrief}`) +
+      `\n\n${MARKING_LEDGER_PROTOCOL}\n\n${MEDIA_AWARE_GRADING_PROTOCOL}`;
+
+    const gradingItems = items.map((it: any) => ({
+      ...it,
+      ...(it?.source ? { source: String(it.source).slice(0, 5000) } : {}),
+      ...(it?.stimulus_text ? { stimulus_text: String(it.stimulus_text).slice(0, 3000) } : {}),
+      ...(it?.media_caption ? { media_caption: String(it.media_caption).slice(0, 500) } : {}),
+      ...(it?.youtube_url ? { youtube_url: String(it.youtube_url).slice(0, 300) } : {}),
+    }));
 
     return {
       systemInstruction:
@@ -947,7 +1006,7 @@ function buildLearningTask(
         (customPrompt ? `\n\nTEACHER SAVED GRADING PROMPT / STRICTNESS RULES:\n${customPrompt}` : ''),
       prompt:
         `Curriculum Board: ${board} · Programme / Level: ${ibProgramme || 'General'}\nPaper: ${paperTitle}\nStudent: ${studentName}\n` +
-        `Questions & student responses to evaluate:\n${JSON.stringify(items).slice(0, 42000)}`,
+        `Questions & student responses to evaluate:\n${JSON.stringify(gradingItems).slice(0, 42000)}`,
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -1359,6 +1418,142 @@ function extractTextAndImagesFromContents(contents: any): {
   return { text: texts.join('\n\n'), images, hasNonImageBinary };
 }
 
+type GeneratedMediaYouTubeSearch = (
+  query: string,
+  maxResults?: number,
+) => Promise<{
+  items?: Array<{ title?: string; watchUrl?: string; videoId?: string }>;
+}>;
+
+function normalizeRasterImageDataUrl(value: unknown): string | undefined {
+  const raw = String(value || '').trim();
+  if (!raw) return undefined;
+  const match = raw.match(/^data:image\/(?:png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return undefined;
+  const base64 = match[1].replace(/\s+/g, '');
+  return base64.length > 11_000_000 ? undefined : raw;
+}
+
+function buildMultimodalContents(prompt: string, imageDataUrl?: string): any {
+  const raw = normalizeRasterImageDataUrl(imageDataUrl);
+  if (!raw) return prompt;
+  const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (!match) return prompt;
+  return [
+    {
+      role: 'user',
+      parts: [
+        {
+          inlineData: {
+            mimeType: match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
+            data: match[2].replace(/\s+/g, ''),
+          },
+        },
+        { text: prompt },
+      ],
+    },
+  ];
+}
+
+async function enrichGeneratedQuestionsWithMedia(
+  questions: any[],
+  opts: {
+    includeDiagrams?: boolean;
+    includeYouTube?: boolean;
+    seedTopic?: string;
+    maxDiagrams?: number;
+    maxVideos?: number;
+    searchYouTube?: GeneratedMediaYouTubeSearch;
+  },
+): Promise<{ diagramCount: number; videoCount: number }> {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return { diagramCount: 0, videoCount: 0 };
+  }
+
+  const maxDiagrams = Math.max(0, Math.min(12, Number(opts.maxDiagrams ?? 6) || 0));
+  const maxVideos = Math.max(0, Math.min(8, Number(opts.maxVideos ?? 3) || 0));
+  const videoTargets: Array<{ question: any; query: string }> = [];
+  let diagramCount = 0;
+  let chosenVideos = 0;
+
+  for (const question of questions) {
+    if (!question || typeof question !== 'object') continue;
+
+    const stimulusText = String(question.stimulus_text || '').trim();
+    if (stimulusText && !String(question.source || '').trim()) {
+      question.source = stimulusText.slice(0, 6000);
+    }
+
+    if (
+      opts.includeDiagrams !== false &&
+      diagramCount < maxDiagrams &&
+      !String(question.image_data_url || '').trim()
+    ) {
+      const diagramTopic = String(question.diagram_topic || question.image_prompt || '').trim();
+      if (question.needs_diagram === true || diagramTopic) {
+        const topic = (diagramTopic || String(question.prompt || '') || opts.seedTopic || 'Concept').slice(0, 180);
+        question.image_data_url = generateSvgDiagramSvg(topic, diagramCount);
+        question.media_caption = String(question.media_caption || `Figure: ${topic}`).slice(0, 240);
+        question.split_stimulus = true;
+        question.media_placement = String(question.media_placement || 'question');
+        diagramCount += 1;
+      }
+    }
+
+    if (opts.includeYouTube !== false) {
+      const existingUrl = String(question.youtube_url || '').trim();
+      if (existingUrl) {
+        const check = validateSafeYouTubeUrl(existingUrl);
+        if (check.valid && check.normalizedUrl) {
+          question.youtube_url = check.normalizedUrl;
+          question.youtube_start = Number(question.youtube_start || 0) || 0;
+          question.youtube_end = Number(question.youtube_end || 0) || 0;
+        } else {
+          question.youtube_url = '';
+        }
+      } else {
+        const query = String(question.youtube_search_query || '').trim();
+        if (query) videoTargets.push({ question, query: query.slice(0, 160) });
+      }
+    }
+  }
+
+  if (opts.includeYouTube !== false && opts.searchYouTube && maxVideos > 0 && videoTargets.length > 0) {
+    const seen = new Set<string>();
+    const chosen: Array<{ question: any; query: string }> = [];
+    for (const target of videoTargets) {
+      const key = target.query.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      chosen.push(target);
+      if (chosen.length >= maxVideos) break;
+    }
+    chosenVideos = chosen.length;
+    await Promise.all(
+      chosen.map(async ({ question, query }) => {
+        try {
+          const result = await opts.searchYouTube?.(query, 1);
+          const item = result?.items?.[0];
+          if (!item) return;
+          const watchUrl = String(
+            item.watchUrl || (item.videoId ? `https://www.youtube.com/watch?v=${item.videoId}` : ''),
+          ).trim();
+          const check = validateSafeYouTubeUrl(watchUrl);
+          if (!check.valid || !check.normalizedUrl) return;
+          question.youtube_url = check.normalizedUrl;
+          question.youtube_start = 0;
+          question.youtube_end = 0;
+          question.media_caption = String(
+            question.media_caption || `Video: ${String(item.title || 'Verified educational clip')}`,
+          ).slice(0, 240);
+        } catch {}
+      }),
+    );
+  }
+
+  return { diagramCount, videoCount: chosenVideos };
+}
+
 const serverModelCooldowns = new Map<string, number>();
 
 function isServerModelCooling(model: string): boolean {
@@ -1502,6 +1697,8 @@ async function generateWithFallback(
   throw lastErr || new Error('AI service is temporarily busy. Please retry in a moment.');
 }
 
+let routesRegistered = false;
+
 async function startServer() {
   try {
     await ensureDatabaseSchema();
@@ -1509,7 +1706,10 @@ async function startServer() {
     console.error('Database schema initialization failed:', err);
     throw err;
   }
-  const app = express();
+  if (routesRegistered) {
+    return app;
+  }
+  routesRegistered = true;
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '30mb' }));
   app.use(aiQuotaEnforcementMiddleware());
@@ -3166,6 +3366,11 @@ async function startServer() {
       }
 
       const spec = buildLearningTask(body, [...dbExamples, ...bodyExamples], onlineResearchContext, hierarchyResourceContext);
+      const paperMedia =
+        body.paper_media && typeof body.paper_media === 'object'
+          ? (body.paper_media as Record<string, unknown>)
+          : {};
+      const mediaImageDataUrl = normalizeRasterImageDataUrl(paperMedia.image_data_url);
       const gwTask: AiTaskKind =
         taskName === 'grading_assist' || taskName === 'grade_whole_paper'
           ? 'grading_evaluation'
@@ -3186,10 +3391,21 @@ async function startServer() {
         prompt: spec.prompt,
         preferredProvider,
         preferredModel,
+        ...(mediaImageDataUrl ? { imageDataUrl: mediaImageDataUrl } : {}),
         geminiSchema: spec.responseSchema as any,
         maxTokens: taskName === 'paper' ? 8192 : 4096,
       });
       const parsed = gw.data || {};
+      if (taskName === 'paper' && parsed?.paper?.questions?.length) {
+        await enrichGeneratedQuestionsWithMedia(parsed.paper.questions, {
+          includeDiagrams: body.include_generated_media !== false && body.generate_diagrams !== false,
+          includeYouTube: body.include_generated_media !== false && body.generate_youtube !== false,
+          seedTopic: String(body.topic_name || body.topic || body.subject || ''),
+          searchYouTube: searchVerifiedYouTubeVideos,
+          maxDiagrams: 6,
+          maxVideos: 3,
+        });
+      }
       const modelMeta = findCatalogModel(gw.model);
       res.json({
         ...parsed,
@@ -3777,122 +3993,51 @@ async function startServer() {
     }>;
     source: 'youtube_data_api' | 'gemini_search_oembed';
   }> {
-    const cleanQuery = String(query || '').trim().slice(0, 160);
-    if (!cleanQuery) return { items: [], source: 'gemini_search_oembed' };
-    const limit = Math.max(1, Math.min(8, maxResults));
-
-    const ytKey = String(process.env.YOUTUBE_API_KEY || '').trim();
-    if (ytKey) {
-      try {
-        const url = new URL('https://www.googleapis.com/youtube/v3/search');
-        url.searchParams.set('part', 'snippet');
-        url.searchParams.set('type', 'video');
-        url.searchParams.set('safeSearch', 'strict');
-        url.searchParams.set('maxResults', String(limit));
-        url.searchParams.set('q', cleanQuery);
-        url.searchParams.set('key', ytKey);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
-        try {
-          const resp = await fetch(url.toString(), { signal: controller.signal });
-          if (resp.ok) {
-            const payload: any = await resp.json();
-            const items = (Array.isArray(payload?.items) ? payload.items : [])
-              .map((it: any) => {
-                const vid = String(it?.id?.videoId || '').trim();
-                if (!/^[A-Za-z0-9_-]{11}$/.test(vid)) return null;
-                return {
-                  videoId: vid,
-                  title: String(it?.snippet?.title || 'Educational Video'),
-                  channelTitle: String(it?.snippet?.channelTitle || 'YouTube'),
-                  thumbnailUrl: String(
-                    it?.snippet?.thumbnails?.medium?.url ||
-                      it?.snippet?.thumbnails?.default?.url ||
-                      `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-                  ),
-                  watchUrl: `https://www.youtube.com/watch?v=${vid}`,
-                  embedUrl: `https://www.youtube-nocookie.com/embed/${vid}?rel=0&modestbranding=1`,
-                };
-              })
-              .filter(Boolean);
-            if (items.length > 0) {
-              return { items, source: 'youtube_data_api' };
-            }
-          }
-        } finally {
-          clearTimeout(timer);
-        }
-      } catch {}
-    }
-
-    const candidateUrls: string[] = [];
-    const seenIds = new Set<string>();
-    const addCandidate = (raw: string) => {
-      const check = validateSafeYouTubeUrl(raw);
-      if (check.valid && check.videoId && !seenIds.has(check.videoId)) {
-        seenIds.add(check.videoId);
-        candidateUrls.push(check.normalizedUrl!);
-      }
-    };
-
-    try {
-      const ai = createGeminiClient();
-      const searchResp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
-          `Find ${limit + 2} real, active educational YouTube videos explaining "${cleanQuery}". ` +
-          'List exact https://www.youtube.com/watch?v=... links found via Google Search. Do not invent IDs.',
-        config: {
-          tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-      const text = String(searchResp?.text || '');
-      const urlMatches = text.match(/https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\/[^\s)>\]"']+/gi) || [];
-      urlMatches.forEach(addCandidate);
-      extractWebSources(searchResp).forEach((s) => addCandidate(s.uri));
-    } catch {}
-
-    const verified: Array<{
-      videoId: string;
-      title: string;
-      channelTitle: string;
-      thumbnailUrl: string;
-      watchUrl: string;
-      embedUrl: string;
-    }> = [];
-
-    await Promise.all(
-      candidateUrls.slice(0, limit + 2).map(async (watchUrl) => {
-        const check = validateSafeYouTubeUrl(watchUrl);
-        if (!check.valid || !check.videoId) return;
-        const vid = check.videoId;
-        const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
-        try {
-          const resp = await fetch(oembedUrl, { signal: controller.signal });
-          if (!resp.ok) return;
-          const meta: any = await resp.json().catch(() => null);
-          if (!meta?.title) return;
-          verified.push({
-            videoId: vid,
-            title: String(meta.title),
-            channelTitle: String(meta.author_name || 'YouTube Educator'),
-            thumbnailUrl: String(meta.thumbnail_url || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`),
-            watchUrl: `https://www.youtube.com/watch?v=${vid}`,
-            embedUrl: `https://www.youtube-nocookie.com/embed/${vid}?rel=0&modestbranding=1`,
-          });
-        } catch {
-          // Skip unverified or private/removed video IDs
-        } finally {
-          clearTimeout(timer);
-        }
-      }),
-    );
-
-    return { items: verified.slice(0, limit), source: 'gemini_search_oembed' };
+    return discoverEducationalYouTubeVideos({
+      query,
+      limit: maxResults,
+      geminiSearch: async () => {
+        const ai = createGeminiClient();
+        const searchResp = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents:
+            `Find ${Math.max(1, Math.min(8, maxResults)) + 2} real, active educational YouTube videos explaining "${String(query || '').trim().slice(0, 160)}". ` +
+            'List exact https://www.youtube.com/watch?v=... links found via Google Search. Do not invent IDs.',
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        return {
+          text: String(searchResp?.text || ''),
+          sources: extractWebSources(searchResp),
+        };
+      },
+    });
   }
+
+  app.get('/api/youtube/metadata', async (req, res) => {
+    try {
+      const rawUrl = String(req.query?.url || req.query?.urls || '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ error: 'Provide a YouTube URL to verify.' });
+        return;
+      }
+      const check = validateSafeYouTubeUrl(rawUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error || 'Invalid YouTube URL.', verified: false });
+        return;
+      }
+      const verification = await verifyYouTubeVideo(rawUrl);
+      if (!verification.ok) {
+        res.status(422).json({ verified: false, error: verification.error });
+        return;
+      }
+      res.json({ verified: true, video: verification.video });
+    } catch (error: any) {
+      res.status(500).json({ verified: false, error: error?.message || 'YouTube verification failed.' });
+    }
+  });
 
   app.get('/api/youtube/search', async (req, res) => {
     try {
@@ -6215,12 +6360,20 @@ async function startServer() {
     };
     const matchPastApproved = Boolean(body.matchPastApproved);
     const includeDiagrams = body.includeDiagrams !== false;
+    const includeStimuli = body.includeStimuli !== false;
+    const includeYouTube = body.includeYouTube !== false;
+    const imageDataUrl = normalizeRasterImageDataUrl(body.imageDataUrl || body.paper_media?.image_data_url);
+    const imageCaption = String(body.imageCaption || body.paper_media?.image_caption || '').trim().slice(0, 300);
+    const videoUrl = String(body.videoUrl || body.paper_media?.video_url || '').trim().slice(0, 1000);
+    const videoCaption = String(body.videoCaption || body.paper_media?.video_caption || '').trim().slice(0, 300);
     const criteriaList = Array.isArray(body.criteria) ? body.criteria : [];
     const trainingList = Array.isArray(body.trainingExamples) ? body.trainingExamples.slice(0, 8) : [];
     const baseAssessment = body.baseAssessment && typeof body.baseAssessment === 'object' ? body.baseAssessment : undefined;
+    const teacherVideoCheck = videoUrl ? validateSafeYouTubeUrl(videoUrl) : null;
+    const safeTeacherVideoUrl =
+      teacherVideoCheck?.valid && teacherVideoCheck.normalizedUrl ? teacherVideoCheck.normalizedUrl : '';
 
     try {
-      const ai = createGeminiClient();
       const baseSummary = baseAssessment?.questions?.length
         ? `\nSource Assessment to Remix (${baseAssessment.title || 'Existing Test'}):\n${JSON.stringify(
             baseAssessment.questions.slice(0, 20).map((q: any) => ({
@@ -6228,6 +6381,7 @@ async function startServer() {
               type: q.question_type,
               marks: q.marks,
               prompt: String(q.prompt || '').slice(0, 220),
+              source: String(q.source || q.stimulus_text || '').slice(0, 160),
             })),
           )}`
         : '';
@@ -6257,18 +6411,37 @@ async function startServer() {
         `Subject & Topics: ${subjectAndTopics}\n` +
         `Target Total Marks: ${totalMarks} | Duration: ${durationMinutes} min | Difficulty: ${difficulty}\n` +
         `Question Mix: ${mixLabels || 'Structured Multi-Part'}\n` +
+        (includeStimuli
+          ? 'Stimulus Generation: ENABLED — include self-contained source passages, datasets, or scenarios in `source` and set `split_stimulus: true` when a stimulus carries across questions.\n'
+          : 'Stimulus Generation: DISABLED — keep source fields empty unless the teacher supplied one.\n') +
+        `Figure / Video References: ${
+          includeDiagrams || includeYouTube
+            ? 'ENABLED — generate precise diagram specs (needs_diagram + diagram_topic + media_caption) and verification-friendly youtube_search_query values where they add assessment value.'
+            : 'DISABLED — do not request figures or video references.'
+        }\n` +
+        (imageDataUrl
+          ? `Teacher Image Stimulus: ATTACHED${imageCaption ? ` — ${imageCaption}` : ''}. Analyse the attached image carefully and build at least one question that genuinely requires interpreting its labels, data, or structure. Set media_placement and split_stimulus for that item.\n`
+          : '') +
+        (safeTeacherVideoUrl
+          ? `Teacher Video Stimulus: ${safeTeacherVideoUrl}${videoCaption ? ` — ${videoCaption}` : ''}. Build a question or section around this clip, attach it with media_placement ("question" or "section") and youtube_url set to this verified URL.\n`
+          : videoUrl || videoCaption
+            ? `Teacher Video Stimulus: ${videoCaption || videoUrl}. The supplied link could not be verified as a safe YouTube URL; emit a precise youtube_search_query instead of guessing a link.\n`
+            : '') +
         (criteriaList.length ? `Available Criteria: ${JSON.stringify(criteriaList)}\n` : '') +
         baseSummary +
-        trainingSnippet;
+        trainingSnippet +
+        `\n\n${STIMULUS_MEDIA_AUTHORING_DIRECTIVE}`;
 
-      const response = await generateWithFallback(ai, {
-        contents: prompt,
-        systemInstruction:
+      const gw = await completeJsonWithFallback<any>({
+        task: 'exam_generation',
+        systemPrompt:
           `You are a Principal Assessment Author for ${board}. Output structured JSON grouped into clean Sections (Section A, Section B) with exact mark allocations summing closely to ${totalMarks} marks, clear subparts (1a, 1b or 1.1, 1.2), and complete analytic markschemes + explanations. ` +
-          'Format equations cleanly with `$...$` or `$$...$$`. Where helpful for geometry/graphs/circuits/data, set `needs_diagram: true` and `diagram_topic` so a crisp SVG figure can be rendered.',
-        thinkingLevel: difficulty === 'Rigorous / Honors' ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
-        responseMimeType: 'application/json',
-        responseSchema: {
+          'Format equations cleanly with `$...$` or `$$...$$`. ' +
+          'Never write generic filler questions: every stem must demand the exact command term, use the stimulus/figure when supplied, and have a point-by-point markscheme that cites evidence. ' +
+          'Never invent YouTube IDs or unverified links. Keep source text concise and self-contained.',
+        prompt,
+        imageDataUrl: imageDataUrl || undefined,
+        geminiSchema: {
           type: Type.OBJECT,
           properties: {
             title: { type: Type.STRING },
@@ -6290,6 +6463,8 @@ async function startServer() {
                         display_label: { type: Type.STRING },
                         question_type: { type: Type.STRING, enum: ['multiple_choice', 'long', 'short', 'numeric', 'proof'] },
                         prompt: { type: Type.STRING },
+                        source: { type: Type.STRING },
+                        stimulus_text: { type: Type.STRING },
                         marks: { type: Type.NUMBER },
                         options: { type: Type.ARRAY, items: { type: Type.STRING } },
                         criterion_name: { type: Type.STRING },
@@ -6298,6 +6473,14 @@ async function startServer() {
                         explanation: { type: Type.STRING },
                         needs_diagram: { type: Type.BOOLEAN },
                         diagram_topic: { type: Type.STRING },
+                        image_prompt: { type: Type.STRING },
+                        media_caption: { type: Type.STRING },
+                        youtube_search_query: { type: Type.STRING },
+                        youtube_url: { type: Type.STRING },
+                        youtube_start: { type: Type.NUMBER },
+                        youtube_end: { type: Type.NUMBER },
+                        media_placement: { type: Type.STRING },
+                        split_stimulus: { type: Type.BOOLEAN },
                       },
                       required: ['display_label', 'question_type', 'prompt', 'marks', 'answer_key', 'explanation'],
                     },
@@ -6309,9 +6492,10 @@ async function startServer() {
           },
           required: ['title', 'subject', 'sections'],
         },
+        maxTokens: 8192,
       });
 
-      const parsed = extractJsonFromText(response.text || '{}');
+      const parsed = gw.data && typeof gw.data === 'object' ? gw.data : {};
       const sections = Array.isArray(parsed?.sections) ? parsed.sections : [];
       if (!sections.length) throw new Error('Empty generated sections.');
 
@@ -6322,26 +6506,73 @@ async function startServer() {
         description: String(sec.description || ''),
         questions: (Array.isArray(sec.questions) ? sec.questions : []).map((q: any) => {
           const curIdx = qIdx++;
-          const wantsDiag = includeDiagrams && (q.needs_diagram || /graph|diagram|triangle|circuit|curve|figure|geometry/i.test(String(q.prompt || '')));
+          const wantsDiag =
+            includeDiagrams &&
+            (q.needs_diagram ||
+              /graph|diagram|triangle|circuit|curve|figure|geometry/i.test(String(q.prompt || '')));
           return {
             id: `gen_${Date.now()}_${curIdx}`,
             display_label: String(q.display_label || `${sIdx + 1}.${curIdx + 1}`),
             question_type: q.question_type || 'long',
             prompt: String(q.prompt || ''),
+            source: String(q.source || q.stimulus_text || ''),
+            stimulus_text: String(q.stimulus_text || ''),
             marks: Math.max(1, Math.round(Number(q.marks) || 4)),
             options: Array.isArray(q.options) ? q.options.map(String) : undefined,
             criterion_name: String(q.criterion_name || ''),
             bloom_level: String(q.bloom_level || 'Apply'),
             answer_key: String(q.answer_key || ''),
             explanation: String(q.explanation || ''),
-            image_data_url: wantsDiag ? generateSvgDiagramSvg(String(q.diagram_topic || q.prompt || subjectAndTopics), curIdx) : '',
-            media_caption: wantsDiag ? `Figure ${curIdx + 1}: ${String(q.diagram_topic || subjectAndTopics).slice(0, 60)}` : '',
+            image_data_url: String(q.image_data_url || ''),
+            media_caption: String(q.media_caption || ''),
+            needs_diagram: Boolean(q.needs_diagram) || wantsDiag,
+            diagram_topic: String(q.diagram_topic || ''),
+            image_prompt: String(q.image_prompt || ''),
+            youtube_search_query: String(q.youtube_search_query || ''),
+            youtube_url: String(q.youtube_url || ''),
+            youtube_start: Math.max(0, Number(q.youtube_start || 0) || 0),
+            youtube_end: Math.max(0, Number(q.youtube_end || 0) || 0),
+            media_placement: String(q.media_placement || ''),
+            split_stimulus: Boolean(q.split_stimulus || q.media_placement === 'section' || q.source),
           };
         }),
       }));
 
-      // Normalize total marks to match requested totalMarks accurately
       const flatQs = normalizedSections.flatMap((s: any) => s.questions);
+      await enrichGeneratedQuestionsWithMedia(flatQs, {
+        includeDiagrams,
+        includeYouTube,
+        seedTopic: subjectAndTopics,
+        searchYouTube: searchVerifiedYouTubeVideos,
+        maxDiagrams: 6,
+        maxVideos: 3,
+      });
+
+      const teacherTarget = flatQs.find((q: any) => q.question_type !== 'section' && q.question_type !== 'content');
+      if (teacherTarget) {
+        if (imageDataUrl && !teacherTarget.image_data_url) {
+          teacherTarget.image_data_url = imageDataUrl;
+          teacherTarget.media_caption = teacherTarget.media_caption || imageCaption || 'Teacher-supplied stimulus image';
+          teacherTarget.split_stimulus = true;
+        }
+        if (safeTeacherVideoUrl && !teacherTarget.youtube_url) {
+          teacherTarget.youtube_url = safeTeacherVideoUrl;
+          teacherTarget.media_caption =
+            teacherTarget.media_caption || videoCaption || 'Teacher-supplied video stimulus';
+          teacherTarget.media_placement = teacherTarget.media_placement || 'question';
+          teacherTarget.split_stimulus = true;
+        }
+      }
+      if (safeTeacherVideoUrl && !flatQs.some((q: any) => q.youtube_url === safeTeacherVideoUrl)) {
+        const sectionCarrier = flatQs.find((q: any) => q.question_type === 'section') || teacherTarget;
+        if (sectionCarrier) {
+          sectionCarrier.youtube_url = safeTeacherVideoUrl;
+          sectionCarrier.media_caption =
+            sectionCarrier.media_caption || videoCaption || 'Teacher-supplied video stimulus';
+        }
+      }
+
+      // Normalize total marks to match requested totalMarks accurately
       const currentTotal = flatQs.reduce((sum: number, q: any) => sum + Number(q.marks || 0), 0);
       if (flatQs.length > 0 && currentTotal > 0 && currentTotal !== totalMarks) {
         const diff = totalMarks - currentTotal;
@@ -6374,8 +6605,15 @@ async function startServer() {
         difficulty,
         questionMix,
         matchPastApproved,
+        includeDiagrams,
+        includeStimuli,
+        includeYouTube,
+        imageDataUrl,
+        imageCaption,
+        videoUrl: safeTeacherVideoUrl || videoUrl,
+        videoCaption,
       });
-      res.json({ paper: fallback, source: 'offline_synthesis' });
+      res.json({ paper: fallback, source: 'offline_synthesis', offlineFallback: true });
     }
   });
 
@@ -6390,9 +6628,14 @@ async function startServer() {
       const response = await generateWithFallback(ai, {
         contents:
           `Subject: ${subject} (${programme})\nCurrent question (${q.label || 'Q'}, ${q.marks || 4} marks, type ${q.question_type || 'long'}):\n` +
-          `Prompt: ${q.prompt || ''}\nMarkscheme: ${q.answer_key || ''}\n\nTeacher regeneration direction: ${instruction}`,
+          `Prompt: ${q.prompt || ''}\n` +
+          (q.source || q.stimulus_text ? `Stimulus/Source: ${String(q.source || q.stimulus_text).slice(0, 1500)}\n` : '') +
+          (q.media_caption ? `Media caption: ${String(q.media_caption).slice(0, 300)}\n` : '') +
+          (q.youtube_url ? `Video reference: ${String(q.youtube_url).slice(0, 300)}\n` : '') +
+          `Markscheme: ${q.answer_key || ''}\n\nTeacher regeneration direction: ${instruction}`,
         systemInstruction:
-          'Regenerate this single assessment question so it tests the same target skill at the exact same mark weighting with completely fresh wording/data, clean `$...$` LaTeX math, and a step-by-step markscheme.',
+          'Regenerate this single assessment question so it tests the same target skill at the exact same mark weighting with completely fresh wording/data, clean `$...$` LaTeX math, and a step-by-step markscheme. ' +
+          'If the original question depends on a stimulus, figure, or video, preserve or explicitly replace that dependency with a self-contained stimulus (`source`), a precise `needs_diagram`/`diagram_topic`/`media_caption` spec, or a `youtube_search_query` — never drop it silently and never invent a YouTube URL.',
         thinkingLevel: ThinkingLevel.LOW,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -6403,11 +6646,17 @@ async function startServer() {
               properties: {
                 prompt: { type: Type.STRING },
                 source: { type: Type.STRING },
+                stimulus_text: { type: Type.STRING },
                 options: { type: Type.ARRAY, items: { type: Type.STRING } },
                 marks: { type: Type.NUMBER },
                 bloom_level: { type: Type.STRING },
                 answer_key: { type: Type.STRING },
                 explanation: { type: Type.STRING },
+                needs_diagram: { type: Type.BOOLEAN },
+                diagram_topic: { type: Type.STRING },
+                media_caption: { type: Type.STRING },
+                youtube_search_query: { type: Type.STRING },
+                media_placement: { type: Type.STRING },
               },
               required: ['prompt', 'marks', 'answer_key', 'explanation'],
             },
@@ -6449,7 +6698,7 @@ async function startServer() {
           `Questions, Markschemes, & Student Responses:\n${JSON.stringify(items.slice(0, 60))}`,
         systemInstruction:
           `You are a zero-inflation Chief Examiner (${board}) producing a comprehensive marking draft for teacher review (NOT yet visible to the student until teacher approval). ` +
-          `${boardRules}\n${boardUpdates}\n` +
+          `${boardRules}\n${boardUpdates}\n${MARKING_LEDGER_PROTOCOL}\n${MEDIA_AWARE_GRADING_PROTOCOL}\n` +
           'Evaluate genuine conceptual reasoning, step-by-step application, units, command-term execution, and criterion mastery—never award points for vague prose or shallow keyword matching. ' +
           'For each question award accurate strict marks, pinpoint specific misconceptions, give motivating breakthrough next steps showing the exact 1-step upgrade, and populate `nearest_breakthrough` with the fastest point gain available. ' +
           'Produce an overall diagnostic summary using clean Markdown tables (`| Criterion / Topic | Performance | Key Misconception | Next Step |`) and LaTeX math (`$...$`) where relevant.',
@@ -6651,6 +6900,9 @@ async function startServer() {
 
   /* ---------- Adaptive Engine, Custom Palette AI, YouTube Plugin & Enterprise Quota Console ---------- */
   registerAdaptiveAndQuotaRoutes(app);
+
+  /* ---------- Advanced Assessment Intelligence APIs (item QA, differentiation, collusion, translation, rubrics, study plans) ---------- */
+  registerAdvancedAiRoutes(app);
 
   /* ---------- Unmatched API JSON Fallback & Static SPA / Vite Middleware ---------- */
 
@@ -6886,9 +7138,21 @@ async function startServer() {
     });
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Papertrail server listening on http://localhost:${PORT}`);
+  if (process.env.NODE_ENV !== 'production') {
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`Papertrail server listening on http://localhost:${PORT}`);
+    });
+  }
+
+  return app;
+}
+
+if (process.env.NODE_ENV !== 'production') {
+  startServer().catch((err) => {
+    console.error('Failed to start Papertrail server:', err);
+    process.exit(1);
   });
 }
 
-startServer();
+export { app, startServer };
+export default app;

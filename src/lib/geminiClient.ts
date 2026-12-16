@@ -1071,12 +1071,113 @@ export async function searchYouTubeVideos(
   };
 }
 
+export interface YouTubePluginQuestion {
+  label: string;
+  question_type: string;
+  prompt: string;
+  source?: string;
+  stimulus_text?: string;
+  media_caption?: string;
+  options?: string[];
+  marks: number;
+  bloom_level?: string;
+  command_term?: string;
+  criterion?: string;
+  answer_key?: string;
+  explanation?: string;
+  coach_tip?: string;
+  youtube_url?: string;
+  youtube_start?: number;
+  youtube_end?: number;
+  media_placement?: string;
+  split_stimulus?: boolean;
+}
+
+export interface YouTubePluginClip {
+  title: string;
+  url: string;
+  videoId?: string;
+  channelTitle?: string;
+  thumbnailUrl?: string;
+  verified?: boolean;
+  whyUseful?: string;
+}
+
+export interface YouTubePluginResult {
+  title: string;
+  videoSummary: string;
+  accentAndRegisterNotes?: string;
+  themes?: Array<{ theme: string; evidence: string }>;
+  keyVocabulary?: Array<{ term: string; meaning: string; context?: string }>;
+  recommendedClips?: YouTubePluginClip[];
+  questions?: YouTubePluginQuestion[];
+}
+
+export interface YouTubeVideoMetadata {
+  videoId: string;
+  watchUrl: string;
+  title: string;
+  channelTitle: string;
+  thumbnailUrl: string;
+}
+
+export async function runYouTubePlugin(params: {
+  mode: 'search' | 'url';
+  youtubeUrl?: string;
+  query?: string;
+  subject?: string;
+  programme?: string;
+  languageLabel?: string;
+  examStyle?: string;
+  count?: number;
+  board?: string;
+  difficulty?: string;
+  focusNotes?: string;
+  startSeconds?: number;
+  endSeconds?: number;
+  tuningDirectives?: string[];
+}): Promise<{
+  youtubeUrl: string;
+  videoMeta: YouTubeVideoMetadata | null;
+  verifiedClips: YouTubePluginClip[];
+  result: YouTubePluginResult;
+  sources: Array<{ title: string; uri: string }>;
+}> {
+  const authHeader = await getOptionalAuthHeader();
+  const response = await fetch('/api/ai/youtube-plugin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader },
+    body: JSON.stringify(params),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.result) {
+    throw new Error(payload?.error || 'YouTube plugin could not build this exam.');
+  }
+  return {
+    youtubeUrl: String(payload.youtubeUrl || ''),
+    videoMeta: payload.videoMeta || null,
+    verifiedClips: Array.isArray(payload.verifiedClips) ? payload.verifiedClips : [],
+    result: payload.result as YouTubePluginResult,
+    sources: Array.isArray(payload.sources) ? payload.sources : [],
+  };
+}
+
+export async function fetchYouTubeMetadata(url: string): Promise<YouTubeVideoMetadata> {
+  const clean = String(url || '').trim();
+  if (!clean) throw new Error('Paste a YouTube link first.');
+  const response = await fetch(`/api/youtube/metadata?url=${encodeURIComponent(clean)}`);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.video) {
+    throw new Error(payload?.error || 'Could not verify this YouTube video.');
+  }
+  return payload.video as YouTubeVideoMetadata;
+}
+
 export async function generateCustomExamPaper(
-  params: CustomExamGenParams & {
-    criteria?: any[];
-    trainingExamples?: any[];
-    includeDiagrams?: boolean;
-  },
+    params: CustomExamGenParams & {
+      criteria?: any[];
+      trainingExamples?: any[];
+    },
 ): Promise<{ paper: GeneratedCustomExam; offlineFallback?: boolean }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { paper: synthesizeCustomExamPaper(params), offlineFallback: true };

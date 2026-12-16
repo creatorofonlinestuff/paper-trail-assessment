@@ -18,6 +18,13 @@ export interface CustomExamGenParams {
     proofs: boolean;
   };
   matchPastApproved?: boolean;
+  includeDiagrams?: boolean;
+  includeStimuli?: boolean;
+  includeYouTube?: boolean;
+  imageDataUrl?: string;
+  imageCaption?: string;
+  videoUrl?: string;
+  videoCaption?: string;
 }
 
 export interface GeneratedExamQuestion {
@@ -29,8 +36,19 @@ export interface GeneratedExamQuestion {
   options?: string[];
   answer_key: string;
   explanation: string;
+  source?: string;
+  stimulus_text?: string;
   image_data_url?: string;
   media_caption?: string;
+  needs_diagram?: boolean;
+  diagram_topic?: string;
+  image_prompt?: string;
+  youtube_search_query?: string;
+  youtube_url?: string;
+  youtube_start?: number;
+  youtube_end?: number;
+  media_placement?: string;
+  split_stimulus?: boolean;
   bloom_level: string;
 }
 
@@ -73,6 +91,16 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
   const trainingContext = params.matchPastApproved ? buildTrainingContextPrompt() : '';
   const isVariant = params.mode === 'variant' || params.mode === 'weakness';
   const prefix = isVariant ? 'Parallel Variant / Retake: ' : '';
+  const includeDiagrams = params.includeDiagrams !== false;
+  const includeStimuli = params.includeStimuli !== false;
+  const includeYouTube = params.includeYouTube !== false;
+  const teacherImage = String(params.imageDataUrl || '').trim();
+  const rawTeacherVideo = String(params.videoUrl || '').trim();
+  const isSafeYoutube = /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s]+|embed\/[^\s]+|shorts\/[^\s]+)|youtu\.be\/[^\s]+)/i.test(
+    rawTeacherVideo,
+  );
+  const teacherYoutube = isSafeYoutube ? rawTeacherVideo : '';
+  const teacherCaption = String(params.imageCaption || params.videoCaption || '').trim();
 
   const baseQs = Array.isArray(params.baseAssessment?.questions) ? params.baseAssessment.questions : [];
   const qCount = isVariant && baseQs.length > 0 ? baseQs.length : Math.min(8, Math.max(3, Math.round(totalMarks / 8)));
@@ -102,26 +130,67 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
         `Primary correct derivation for ${subj}`,
         'Incorrect distractor hypothesis A',
         'Incomplete boundary case B',
-        'None of the above options'
+        'None of the above options',
       ];
     } else if (isProof) {
       qType = 'proof';
       prompt = `Using rigorous induction or algebraic proof, establish the identity for variant scenario ${label}.`;
     }
 
-    const svgImg = generateSvgDiagramSvg(subj, i);
+    const stimulusText =
+      includeStimuli && qType !== 'multiple_choice'
+        ? `Study the following ${subj} scenario before answering ${label}:\n` +
+          `A student investigates ${subj.toLowerCase()} in a controlled setting and records observations under two conditions (A and B). ` +
+          `Condition B doubles the independent variable while all controlled variables stay fixed. ` +
+          `Use the data and principles of ${subj} to justify every step of your answer.`
+        : '';
+
+    const shouldDiagram = includeDiagrams && (i % 2 === 0 || /graph|diagram|triangle|circuit|geometry/i.test(prompt));
+    const attachTeacherImage = Boolean(teacherImage) && i === 0;
+    const attachTeacherYoutube = Boolean(teacherYoutube) && i === 0;
+    const attachTeacherCaption =
+      (attachTeacherImage || attachTeacherYoutube) && teacherCaption ? teacherCaption : '';
+    const diagramTopic = `${subj} ${label} reference figure`;
 
     questions.push({
       id: `gen_q_${i}_${Date.now()}`,
       display_label: label,
       question_type: qType,
       prompt,
+      source: stimulusText || (attachTeacherCaption ? `${attachTeacherCaption}` : ''),
+      ...(stimulusText ? { stimulus_text: stimulusText.slice(0, 280) } : {}),
       marks,
       options,
       answer_key: origQ?.answer_key ? `Variant key: ${origQ.answer_key}` : `Step-by-step verified solution for ${label}.`,
-      explanation: origQ?.explanation ? `Variant explanation: ${origQ.explanation}` : `Rigorous examiner guidance aligned with ${board} ${params.difficulty} criteria.`,
-      image_data_url: svgImg,
-      media_caption: `Figure ${i + 1}: Retake scenario diagram`,
+      explanation: origQ?.explanation
+        ? `Variant explanation: ${origQ.explanation}`
+        : `Rigorous examiner guidance aligned with ${board} ${params.difficulty} criteria.`,
+      image_data_url: attachTeacherImage
+        ? teacherImage
+        : shouldDiagram
+          ? generateSvgDiagramSvg(subj, i)
+          : '',
+      media_caption: attachTeacherCaption
+        ? attachTeacherCaption
+        : shouldDiagram
+          ? `Figure ${i + 1}: ${diagramTopic}`
+          : '',
+      needs_diagram: shouldDiagram && !attachTeacherImage,
+      diagram_topic: shouldDiagram && !attachTeacherImage ? diagramTopic : '',
+      ...(attachTeacherYoutube
+        ? {
+            youtube_url: teacherYoutube,
+            media_caption: attachTeacherCaption || `Video: ${subj} concept demonstration`,
+            media_placement: 'question',
+          }
+        : includeYouTube
+          ? {
+              youtube_search_query: `${subj} ${label} concept explanation`,
+              media_caption: `Watch: ${subj} worked example for ${label}`,
+              media_placement: 'question',
+            }
+          : {}),
+      split_stimulus: Boolean(stimulusText || attachTeacherImage || attachTeacherYoutube),
       bloom_level: i < 2 ? 'Understand' : i < 5 ? 'Apply' : 'Evaluate',
     });
   }

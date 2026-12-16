@@ -1,25 +1,160 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
 }
 
-export const createPool = () => {
-  if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env.SQL_HOST,
+type DbCandidate = { label: string; config: PoolConfig };
+
+function cleanEnv(value: string | undefined): string {
+  const trimmed = String(value || '').trim();
+  if (!trimmed || trimmed.includes('[SENSITIVE]') || trimmed.includes('your-project') || trimmed === 'MY_APP_URL') {
+    return '';
+  }
+  return trimmed;
+}
+
+function databaseCandidates(): DbCandidate[] {
+  const candidates: DbCandidate[] = [];
+  const seen = new Set<string>();
+  const push = (label: string, config: PoolConfig) => {
+    const key = JSON.stringify(config);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ label, config });
+  };
+
+  const addUrl = (label: string, key: string) => {
+    const value = cleanEnv(process.env[key]);
+    if (!/^postgres(ql)?:\/\//i.test(value)) return;
+    push(label, {
+      connectionString: value,
+      ssl: { rejectUnauthorized: false },
+      max: 10,
+      connectionTimeoutMillis: 15000,
+    });
+  };
+
+  addUrl('POSTGRES_URL', 'POSTGRES_URL');
+  addUrl('POSTGRES_PRISMA_URL', 'POSTGRES_PRISMA_URL');
+  addUrl('POSTGRES_URL_NON_POOLING', 'POSTGRES_URL_NON_POOLING');
+  addUrl('DATABASE_URL', 'DATABASE_URL');
+
+  const host = cleanEnv(process.env.POSTGRES_HOST);
+  const user = cleanEnv(process.env.POSTGRES_USER);
+  const password = cleanEnv(process.env.POSTGRES_PASSWORD);
+  const database = cleanEnv(process.env.POSTGRES_DATABASE);
+  const projectRef = cleanEnv(process.env.SUPABASE_PROJECT_REF);
+
+  if (host && user && password) {
+    push('POSTGRES_*', {
+      host,
+      user,
+      password,
+      database: database || undefined,
+      ssl: { rejectUnauthorized: false },
+      max: 10,
+      connectionTimeoutMillis: 15000,
+    });
+  }
+
+  const poolerHost = cleanEnv(process.env.POSTGRES_POOLER_HOST);
+  if (poolerHost && user && password) {
+    const poolerUser = projectRef && user === 'postgres' ? `postgres.${projectRef}` : user;
+    push('POSTGRES_POOLER', {
+      host: poolerHost,
+      user: poolerUser,
+      password,
+      database: database || undefined,
+      ssl: { rejectUnauthorized: false },
+      max: 10,
+      connectionTimeoutMillis: 15000,
+    });
+  }
+
+  const sqlHost = cleanEnv(process.env.SQL_HOST);
+  if (sqlHost) {
+    push('SQL_*', {
+      host: sqlHost,
       user: process.env.SQL_USER,
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
       max: 10,
       connectionTimeoutMillis: 15000,
     });
+  }
 
-    global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+  return candidates;
+}
+
+class ResilientPool {
+  private readonly candidates: DbCandidate[];
+  private active: Pool | null = null;
+  private selecting: Promise<Pool> | null = null;
+
+  constructor(candidates: DbCandidate[]) {
+    this.candidates = candidates;
+  }
+
+  private async selectPool(): Promise<Pool> {
+    if (this.active) return this.active;
+    if (this.selecting) return this.selecting;
+
+    this.selecting = (async () => {
+      if (!this.candidates.length) {
+        throw new Error(
+          'No Postgres configuration found. Set POSTGRES_URL (preferred) or DATABASE_URL, or the POSTGRES_* variables.',
+        );
+      }
+
+      const failures: string[] = [];
+      for (const candidate of this.candidates) {
+        const pool = new Pool(candidate.config);
+        pool.on('error', (err) => {
+          console.error(`Unexpected error on idle SQL pool client (${candidate.label}):`, err);
+        });
+        try {
+          await pool.query('SELECT 1');
+          this.active = pool;
+          console.info(`[db] Connected using ${candidate.label}.`);
+          return pool;
+        } catch (error: any) {
+          failures.push(`${candidate.label}: ${error?.code || error?.message || 'connection failed'}`);
+          await pool.end().catch(() => {});
+        }
+      }
+
+      throw new Error(
+        `Unable to connect to Postgres. Tried ${this.candidates.map((candidate) => candidate.label).join(', ')}. ` +
+          failures.join(' | '),
+      );
+    })().finally(() => {
+      this.selecting = null;
     });
+
+    return this.selecting;
+  }
+
+  query(...args: any[]): any {
+    return this.selectPool().then((pool) => (pool.query as any)(...args));
+  }
+
+  connect(...args: any[]): any {
+    return this.selectPool().then((pool) => (pool.connect as any)(...args));
+  }
+
+  async end(): Promise<void> {
+    if (!this.active) return;
+    await this.active.end().catch(() => {});
+    this.active = null;
+  }
+}
+
+export const createPool = () => {
+  if (!global._postgresPool) {
+    global._postgresPool = new ResilientPool(databaseCandidates()) as unknown as Pool;
   }
   return global._postgresPool;
 };

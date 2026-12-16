@@ -170,6 +170,11 @@ function getSavedSebPublicOrigin(): string {
   return '';
 }
 import { MathText, MathToolbar } from './MathText';
+import {
+  MediaStimulusUploader,
+  mediaLooksLikeImageLink,
+  mediaLooksLikeVideoLink,
+} from './MediaStimulusUploader';
 import { RichContentEditor } from './RichContentEditor';
 import { RubricTemplatesModal } from './RubricTemplatesModal';
 import { TeaRubricPresetSelector } from './TeaRubricPresetSelector';
@@ -372,6 +377,12 @@ export function Builder({
     Record<number, { busy?: boolean; answer?: string; explanation?: string; error?: string }>
   >({});
   const [useOnlineData, setUseOnlineData] = useState(true);
+  const [includeGeneratedMedia, setIncludeGeneratedMedia] = useState(true);
+  const [aiStimulusImage, setAiStimulusImage] = useState('');
+  const [aiStimulusVideo, setAiStimulusVideo] = useState('');
+  const [aiStimulusCaption, setAiStimulusCaption] = useState('');
+  const [aiStimulusSize, setAiStimulusSize] = useState<'compact' | 'standard' | 'full'>('standard');
+  const [aiStimulusPinned, setAiStimulusPinned] = useState(false);
   const [aiWebSources, setAiWebSources] = useState<Array<{ title: string; uri: string }>>([]);
   const [aiBusy, setAiBusy] = useState(false);
   const [diagramBusyIdx, setDiagramBusyIdx] = useState<number | null>(null);
@@ -954,6 +965,67 @@ export function Builder({
     await uploadImageFileToQuestion(index, file);
   };
 
+  const handleQuestionPaste = async (index: number, event: React.ClipboardEvent<HTMLDivElement>) => {
+    if (lockQuestions) return;
+    const items = Array.from(event.clipboardData?.items || []);
+    const mediaItem = items.find(
+      (item) => item.kind === 'file' && (item.type.startsWith('image/') || item.type.startsWith('video/')),
+    );
+    if (mediaItem) {
+      const file = mediaItem.getAsFile();
+      if (!file) return;
+      event.preventDefault();
+      if (file.type.startsWith('image/')) {
+        await uploadImageFileToQuestion(index, file);
+        return;
+      }
+      if (file.size > 6 * 1024 * 1024) {
+        showToast('Video clip must be under 6 MB so exams load reliably for students.', 'error');
+        return;
+      }
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        updateQuestion(index, { video_data_url: dataUrl });
+        showToast('Pasted video attached as stimulus.', 'success');
+      } catch (error) {
+        showToast(messageOf(error) || 'Could not attach pasted video.', 'error');
+      }
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+    const text = String(event.clipboardData?.getData('text/plain') || '').trim();
+    if (!text) return;
+
+    if (mediaLooksLikeVideoLink(text)) {
+      event.preventDefault();
+      if (/^data:video\//i.test(text)) {
+        updateQuestion(index, { video_data_url: text });
+      } else {
+        updateQuestion(index, { youtube_url: text });
+      }
+      showToast('Pasted video reference attached to this question.', 'success');
+      return;
+    }
+    if (mediaLooksLikeImageLink(text)) {
+      event.preventDefault();
+      updateQuestion(index, { image_data_url: text });
+      showToast('Pasted image stimulus attached to this question.', 'success');
+      return;
+    }
+    if (text.length >= 80) {
+      event.preventDefault();
+      const currentSource = String(questions[index]?.source || '').trim();
+      updateQuestion(index, {
+        source: currentSource ? `${currentSource}\n\n${text}` : text,
+        split_stimulus: true,
+      });
+      showToast('Pasted text added as a pinned question stimulus.', 'success');
+    }
+  };
+
   const runTrapAuditForQuestion = async (index: number) => {
     const item = questions[index];
     if (!item?.prompt?.trim()) {
@@ -1463,7 +1535,9 @@ export function Builder({
         form.subject_id ||
         form.sub_subject_id ||
         form.topic_id ||
-        filteredResources.length > 0,
+        filteredResources.length > 0 ||
+        Boolean(aiStimulusImage) ||
+        Boolean(aiStimulusVideo),
     );
     if (sourceText.length < 15 && !hasContext) {
       showToast('Select a subject/topic or enter syllabus notes first so AI can build from scratch.', 'error');
@@ -1511,6 +1585,17 @@ export function Builder({
         preferred_model: sessionModel.kind === 'specific' ? sessionModel.modelId : undefined,
         model_preset: sessionModel.kind === 'preset' ? sessionModel.preset : undefined,
         use_online_data: useOnlineData,
+        include_generated_media: includeGeneratedMedia,
+        generate_diagrams: includeGeneratedMedia,
+        generate_youtube: includeGeneratedMedia,
+        paper_media: {
+          image_data_url: aiStimulusImage || undefined,
+          image_caption: aiStimulusCaption || undefined,
+          video_url: /^https?:\/\//i.test(aiStimulusVideo) ? aiStimulusVideo : undefined,
+          video_caption: aiStimulusCaption || undefined,
+          has_video: Boolean(aiStimulusVideo),
+          caption: aiStimulusCaption || undefined,
+        },
         material: `${nuanceDirective}\n\n${synthesizedNotes}`,
         subject: subjectName,
         subject_id: form.subject_id || undefined,
@@ -1570,6 +1655,15 @@ export function Builder({
         instructions: paper.instructions || current.instructions,
         duration_minutes: Number(current.duration_minutes || Math.max(20, generated.length * 5)),
       }));
+      const teacherYoutube = /^https?:\/\//i.test(aiStimulusVideo)
+        ? parseYouTubeEmbed(aiStimulusVideo, 0, 0)
+        : null;
+      const teacherStimulusIndex =
+        aiStimulusImage || aiStimulusVideo
+          ? generated.findIndex((question: any) => question.question_type === 'content') >= 0
+            ? generated.findIndex((question: any) => question.question_type === 'content')
+            : generated.findIndex((question: any) => question.question_type !== 'section')
+          : -1;
       setQuestions(
         computeHierarchicalQuestionLabels(
           generated.map((question: any, index: number) => {
@@ -1588,14 +1682,33 @@ export function Builder({
             const fullExplanation = scaffoldTip
               ? `${String(question.explanation || '').trim()}${question.explanation ? '\n\n' : ''}Breakthrough Coach Tip: ${scaffoldTip}`
               : String(question.explanation || '');
+            const attachTeacherStimulus = index === teacherStimulusIndex;
+            const aiImage = String(question.image_data_url || '');
+            const aiYoutube = String(question.youtube_url || '');
+            const attachedImage = aiImage || (attachTeacherStimulus ? aiStimulusImage : '');
+            const attachedYoutube =
+              aiYoutube || (attachTeacherStimulus && teacherYoutube ? aiStimulusVideo : '');
+            const attachedVideo =
+              attachTeacherStimulus && !teacherYoutube ? aiStimulusVideo : '';
             return {
               label: String(question.label || index + 1),
               prompt: String(question.prompt),
-              source: String(question.source || ''),
-              image_data_url: '',
-              video_data_url: '',
+              source: String(question.stimulus_text || question.source || ''),
+              image_data_url: attachedImage,
+              media_caption: String(question.media_caption || (attachTeacherStimulus ? aiStimulusCaption : '')),
+              video_data_url: attachedVideo,
+              youtube_url: attachedYoutube,
+              youtube_start: Number(question.youtube_start || question.youtube_start_seconds || 0) || 0,
+              youtube_end: Number(question.youtube_end || question.youtube_end_seconds || 0) || 0,
               geogebra_config: '',
               reference_files: [],
+              split_stimulus: Boolean(
+                question.split_stimulus ||
+                  (attachTeacherStimulus && aiStimulusPinned) ||
+                  attachedImage ||
+                  attachedYoutube ||
+                  attachedVideo,
+              ),
               question_type: [
                 'section',
                 'content',
@@ -3978,7 +4091,14 @@ export function Builder({
                                 onChangeStart={(sec) => updateQuestion(index, { youtube_start: sec })}
                                 onChangeEnd={(sec) => updateQuestion(index, { youtube_end: sec })}
                               />
-                              <div className="question-media-field">
+                              <div
+                                className="question-media-field"
+                                tabIndex={0}
+                                onPaste={(e) => void handleQuestionPaste(index, e)}
+                              >
+                                <div className="question-media-drop-hint">
+                                  Drop or press Ctrl+V to paste an image/video stimulus here.
+                                </div>
                                 <div className="question-media-bar">
                                   <label className="button secondary media-upload-btn">
                                     <ImagePlus size={14} />
@@ -4217,9 +4337,11 @@ export function Builder({
                                 }}
                                 onDragLeave={() => setDragOverIdx((cur) => (cur === index ? null : cur))}
                                 onDrop={(e) => handleQuestionDrop(index, e)}
+                                tabIndex={0}
+                                onPaste={(e) => void handleQuestionPaste(index, e)}
                               >
                                 <div className="question-media-drop-hint">
-                                  Drag &amp; drop a diagram image anywhere here, generate with AI, or attach YouTube / PDF stimulus
+                                  Drag &amp; drop or Ctrl+V paste an image/video stimulus, generate with AI, or attach YouTube / PDF stimulus
                                 </div>
                                 <div className="question-media-bar">
                                   <label className="button secondary media-upload-btn">
@@ -5177,6 +5299,35 @@ export function Builder({
                       'Paste raw exam text, stimulus notes, or unit outcomes (optional when generating from scratch)…'
                     }
                   />
+                  <div className="ai-media-stimulus-box">
+                    <div className="ai-media-stimulus-head">
+                      <div>
+                        <strong>One-pass stimuli &amp; media</strong>
+                        <span>
+                          Paste a screenshot, drop an image/video, or add a YouTube link. AI builds the questions,
+                          stimuli, figures, and verified video references together.
+                        </span>
+                      </div>
+                      <span className="ai-media-badge">Ctrl+V supported</span>
+                    </div>
+                    <MediaStimulusUploader
+                      imageUrl={aiStimulusImage}
+                      videoUrl={aiStimulusVideo}
+                      caption={aiStimulusCaption}
+                      imageSize={aiStimulusSize}
+                      isSectionStimulus={aiStimulusPinned}
+                      onChangeImageUrl={setAiStimulusImage}
+                      onChangeVideoUrl={setAiStimulusVideo}
+                      onChangeCaption={setAiStimulusCaption}
+                      onChangeImageSize={setAiStimulusSize}
+                      onChangeIsSectionStimulus={setAiStimulusPinned}
+                    />
+                    <Toggle
+                      label="Generate stimuli, SVG figures & verified YouTube references"
+                      checked={includeGeneratedMedia}
+                      onChange={setIncludeGeneratedMedia}
+                    />
+                  </div>
                   <div className="ai-maker-actions">
                     <Button
                       type="button"
@@ -5209,6 +5360,8 @@ export function Builder({
                           !form.sub_subject_id &&
                           !form.topic_id &&
                           filteredResources.length === 0 &&
+                          !aiStimulusImage &&
+                          !aiStimulusVideo &&
                           !statementOfInquiry.trim())
                       }
                       style={{ gridColumn: '1 / -1' }}

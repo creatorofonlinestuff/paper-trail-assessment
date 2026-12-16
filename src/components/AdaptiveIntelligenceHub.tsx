@@ -22,6 +22,7 @@ import {
 import { auth } from '../lib/firebase';
 import { getInMemoryAuthSession, WorkspaceClient } from '../lib/cloudClient';
 import { BlueprintPaperStudio } from './BlueprintPaperStudio';
+import { AdvancedAiToolkit } from './AdvancedAiToolkit';
 import {
   INCLUSIVE_LANGUAGES_AND_ACCENTS,
   LearnerEnergyState,
@@ -32,6 +33,7 @@ import {
 } from '../lib/trustProctoring';
 import { computePaletteTasteProfile, paletteTasteStorageKey, TasteSignalEvent } from '../lib/customPaletteEngine';
 import { extractStudyFileText, readLocalJson, writeLocalJson } from '../lib/storageUtils';
+import { runYouTubePlugin } from '../lib/geminiClient';
 import { Button, Field, Notice, Toggle } from './UI';
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -200,9 +202,9 @@ export function AdaptiveIntelligenceHub({
   realAttempts?: any[];
   onInsertDraftQuestions?: (questions: any[], meta?: { title?: string; subject?: string; youtubeUrl?: string; proctoringTier?: ProctoringTier }) => void;
   onSelectProctoringTier?: (tier: ProctoringTier) => void;
-  initialSubTab?: 'launch' | 'youtube' | 'media' | 'python';
+  initialSubTab?: 'launch' | 'youtube' | 'media' | 'python' | 'toolkit';
 }) {
-  const [subTab, setSubTab] = useState<'launch' | 'youtube' | 'media' | 'python'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'launch' | 'youtube' | 'media' | 'python' | 'toolkit'>(initialSubTab);
   const [notice, setNotice] = useState('');
   const [noticeTone, setNoticeTone] = useState<'info' | 'success' | 'error'>('info');
 
@@ -353,28 +355,27 @@ export function AdaptiveIntelligenceHub({
     setYtBusy(true);
     setNotice('');
     try {
-      const headers = await getAuthHeaders();
       const mode = overrides?.mode ?? ytMode;
-      const resp = await fetch('/api/ai/youtube-plugin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({
-          mode,
-          youtubeUrl: ytUrl.trim(),
-          query: (overrides?.query ?? ytQuery).trim(),
-          subject: overrides?.subject ?? ytSubject,
-          programme: ytProgramme,
-          languageLabel: overrides?.languageLabel ?? selectedLang.label,
-          examStyle: overrides?.examStyle ?? ytStyle,
-          count: ytCount,
-          tuningDirectives: pyReport?.promptTuningDirectives || [],
-        }),
+      const data = await runYouTubePlugin({
+        mode,
+        youtubeUrl: ytUrl.trim(),
+        query: (overrides?.query ?? ytQuery).trim(),
+        subject: overrides?.subject ?? ytSubject,
+        programme: ytProgramme,
+        languageLabel: overrides?.languageLabel ?? selectedLang.label,
+        examStyle: overrides?.examStyle ?? ytStyle,
+        count: ytCount,
+        tuningDirectives: pyReport?.promptTuningDirectives || [],
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data?.error || 'YouTube plugin failed.');
-      setYtResult({ ...data.result, youtubeUrl: data.youtubeUrl });
+      setYtResult({
+        ...data.result,
+        youtubeUrl: data.youtubeUrl,
+        videoMeta: data.videoMeta,
+        verifiedClips: data.verifiedClips,
+      });
       setYtSources(data.sources || []);
-      setNotice(`Generated ${(data.result?.questions || []).length} grounded questions in 1 click.`);
+      const clipNote = data.verifiedClips?.length ? ` · ${data.verifiedClips.length} verified clip${data.verifiedClips.length === 1 ? '' : 's'}` : '';
+      setNotice(`Generated ${(data.result?.questions || []).length} grounded questions${clipNote} in 1 click.`);
       setNoticeTone('success');
     } catch (err: any) {
       setNotice(err?.message || 'YouTube plugin failed.');
@@ -639,6 +640,15 @@ export function AdaptiveIntelligenceHub({
         >
           <Brain size={15} /> Python Trainer &amp; Trust Mode
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'toolkit'}
+          className={subTab === 'toolkit' ? 'selected' : ''}
+          onClick={() => setSubTab('toolkit')}
+        >
+          <Sparkles size={15} /> AI Power Toolkit
+        </button>
       </div>
 
       {/* TAB 1: 1-Click Synced Blueprint Generator & SDT Motivation */}
@@ -781,6 +791,14 @@ export function AdaptiveIntelligenceHub({
         </div>
       )}
 
+      {/* TAB 5: Advanced AI Power Toolkit */}
+      {subTab === 'toolkit' && (
+        <AdvancedAiToolkit
+          onInsertDraftQuestions={onInsertDraftQuestions}
+          canUseTeacherTools={role !== 'student'}
+        />
+      )}
+
       {/* TAB 2: YouTube Plugin (Language Acquisition / Lang & Lit / All Subjects) */}
       {subTab === 'youtube' && (
         <section className="section-card">
@@ -895,8 +913,8 @@ export function AdaptiveIntelligenceHub({
                       onInsertDraftQuestions(
                         (ytResult.questions || []).map((q: any) => ({
                           ...q,
-                          youtube_url: ytResult.youtubeUrl || '',
-                          source: ytResult.videoSummary || '',
+                          youtube_url: q.youtube_url || ytResult.youtubeUrl || '',
+                          source: q.source || ytResult.videoSummary || '',
                         })),
                         {
                           title: ytResult.title,
@@ -911,6 +929,23 @@ export function AdaptiveIntelligenceHub({
                   </Button>
                 )}
               </div>
+
+              {ytResult.videoMeta && (
+                <div className="tip-strip">
+                  <div className="tip-icon">
+                    <CheckCircle2 size={16} />
+                  </div>
+                  <div>
+                    <strong>Verified clip · {ytResult.videoMeta.title}</strong>
+                    <span>
+                      {ytResult.videoMeta.channelTitle} ·{' '}
+                      <a href={ytResult.videoMeta.watchUrl} target="_blank" rel="noreferrer noopener">
+                        Open on YouTube <ExternalLink size={11} />
+                      </a>
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {ytResult.accentAndRegisterNotes && (
                 <div className="tip-strip">
@@ -930,8 +965,14 @@ export function AdaptiveIntelligenceHub({
                   {ytResult.recommendedClips.map((c: any) => (
                     <div key={c.url} className="quota-list-row">
                       <div>
-                        <strong>{c.title}</strong>
-                        <small>{c.whyUseful}</small>
+                        <strong>
+                          {c.title}
+                          {c.verified && <span className="yt-verified-pill">VERIFIED</span>}
+                        </strong>
+                        <small>
+                          {c.channelTitle ? `${c.channelTitle} · ` : ''}
+                          {c.whyUseful}
+                        </small>
                       </div>
                       <a className="text-button" href={c.url} target="_blank" rel="noreferrer noopener">
                         Watch <ExternalLink size={12} />
@@ -972,6 +1013,17 @@ export function AdaptiveIntelligenceHub({
                       </span>
                     </div>
                     <p>{q.prompt}</p>
+                    {q.source && (
+                      <small className="muted" style={{ display: 'block', whiteSpace: 'pre-wrap' }}>
+                        Stimulus: {String(q.source).slice(0, 240)}
+                        {String(q.source).length > 240 ? '…' : ''}
+                      </small>
+                    )}
+                    {Array.isArray(q.options) && q.options.length > 0 && (
+                      <small className="muted" style={{ display: 'block' }}>
+                        {q.options.map((opt: string, oi: number) => `${String.fromCharCode(65 + oi)}. ${opt}`).join('  ·  ')}
+                      </small>
+                    )}
                     {q.coach_tip && <small className="muted">Breakthrough tip: {q.coach_tip}</small>}
                   </div>
                 ))}

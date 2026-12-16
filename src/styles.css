@@ -23932,3 +23932,491 @@ html[data-calm-mode='true'] .focus-connection-bar {
     max-width: none;
   }
 }
+
+/* ============================================================================
+   SEB EXAM EXPERIENCE REFINEMENTS
+   Scoped to the Safe Exam Browser shell so standard browser exam mode keeps
+   its existing layout. Aligns the locked exam surface with the Papertrail
+   design system (paper / ink / action palette).
+   ============================================================================ */
+
+/* --- Kiosk bar: fixed-height header so the exam surface can sit below it --- */
+.seb-kiosk-bar {
+  box-sizing: border-box;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 18px;
+  gap: 12px;
+  overflow: hidden;
+  flex-wrap: nowrap;
+  background: linear-gradient(
+    180deg,
+    var(--aside-bg, var(--surface)),
+    color-mix(in srgb, var(--aside-bg, var(--surface)) 86%, #000)
+  );
+  border-bottom: 1px solid color-mix(in srgb, var(--action) 32%, var(--line));
+  color: var(--aside-ink, var(--ink));
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+
+.seb-kiosk-bar-left,
+.seb-kiosk-bar-right {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.seb-kiosk-bar-left {
+  overflow: hidden;
+}
+
+.seb-kiosk-lock-mark {
+  gap: 7px;
+  color: var(--action);
+}
+
+.seb-kiosk-lock-mark strong {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.seb-kiosk-meta {
+  opacity: 0.72;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.seb-kiosk-sep {
+  opacity: 0.4;
+}
+
+.seb-kiosk-code {
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--action) 34%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--action) 14%, transparent);
+  color: var(--aside-ink, var(--ink));
+  font-family: var(--mono-font);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.seb-kiosk-student {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--aside-muted, var(--muted));
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seb-kiosk-exit-btn {
+  min-height: 30px;
+  padding: 5px 13px;
+  border: 1px solid color-mix(in srgb, var(--danger) 52%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.seb-kiosk-exit-btn:hover {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+/* The exam surface is position: fixed; inset: 0, so it used to slide under
+   the kiosk bar and hide the topbar timer. Offset it below the bar. */
+.seb-kiosk-shell-wrap .exam-screen {
+  top: 48px;
+}
+
+/* --- Timer: always visible, large, palette-aware --------------------------- */
+.seb-kiosk-shell-wrap .pt-timer-wrap {
+  flex: 0 0 auto;
+}
+
+.seb-kiosk-shell-wrap .timer-chip {
+  padding: 7px 14px 9px;
+  border-radius: 10px;
+  font-size: 12px;
+  box-shadow: var(--shadow-xs);
+}
+
+.seb-kiosk-shell-wrap .timer-chip strong {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.seb-kiosk-shell-wrap .timer-chip .timer-chip-icon {
+  flex: 0 0 auto;
+}
+
+.seb-kiosk-shell-wrap .timer-chip.timer-state-normal {
+  background: color-mix(in srgb, var(--action) 16%, var(--surface));
+  border-color: color-mix(in srgb, var(--action) 46%, var(--line));
+  color: var(--action-strong);
+}
+
+.seb-kiosk-shell-wrap .timer-chip.timer-state-paused {
+  background: var(--soft);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.seb-kiosk-shell-wrap .timer-chip.timer-state-warning {
+  background: color-mix(in srgb, var(--warning) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--line));
+  color: var(--warning);
+}
+
+.seb-kiosk-shell-wrap .timer-chip.timer-state-urgent {
+  background: color-mix(in srgb, var(--danger) 20%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--line));
+  color: var(--danger);
+}
+
+.seb-kiosk-shell-wrap .timer-chip.timer-state-ended {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--paper);
+}
+
+.seb-kiosk-shell-wrap .timer-chip-track {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.seb-kiosk-shell-wrap .timer-chip-fill {
+  opacity: 0.7;
+}
+
+/* --- Question readability ------------------------------------------------ */
+.seb-kiosk-shell-wrap .exam-question-area {
+  min-height: 0;
+  padding: clamp(18px, 3vw, 34px);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.seb-kiosk-shell-wrap .exam-prompt-heading h1 {
+  max-width: 72ch;
+  font-family: var(--display-font);
+  font-size: clamp(18px, 2.2vw, 24px);
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: -0.005em;
+}
+
+.seb-kiosk-shell-wrap .exam-source {
+  border-radius: 10px;
+  line-height: 1.7;
+}
+
+.seb-kiosk-shell-wrap .choice-list {
+  gap: 10px;
+}
+
+.seb-kiosk-shell-wrap .choice-option {
+  min-height: 48px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  line-height: 1.5;
+}
+
+.seb-kiosk-shell-wrap .choice-option:hover {
+  border-color: var(--action);
+  background: var(--soft);
+}
+
+.seb-kiosk-shell-wrap .choice-option.chosen {
+  box-shadow: inset 0 0 0 1px var(--action);
+}
+
+.seb-kiosk-shell-wrap .answer-area textarea {
+  min-height: 220px;
+  border-radius: 10px;
+}
+
+.seb-kiosk-shell-wrap .exam-footer {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* --- Exam layout: sidebar timer + responsive organisation ----------------- */
+.seb-kiosk-shell-wrap .exam-layout-sidebar {
+  min-height: calc(100dvh - 48px);
+  align-items: stretch;
+}
+
+.seb-kiosk-shell-wrap .exam-left-sidebar {
+  width: 272px;
+  min-width: 272px;
+  height: calc(100dvh - 48px);
+  padding: 18px 16px;
+  gap: 12px;
+  background: linear-gradient(
+    180deg,
+    var(--aside-bg, var(--surface)),
+    color-mix(in srgb, var(--aside-bg, var(--surface)) 90%, #000)
+  );
+  border-right: 1px solid var(--line);
+}
+
+.seb-kiosk-shell-wrap .exam-right-main {
+  max-width: none;
+  padding: clamp(16px, 3vw, 34px);
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-timer {
+  padding: 14px 16px;
+  border-left: 3px solid var(--action);
+  border-radius: 12px;
+  background: var(--soft);
+  text-align: left;
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-timer > div:first-child {
+  color: var(--muted);
+  font-size: 10px !important;
+  letter-spacing: 0.12em !important;
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-timer > div:nth-child(2) {
+  color: var(--ink);
+  font-size: 26px !important;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-timer.timer-pulse-warning {
+  color: var(--danger) !important;
+  background: color-mix(in srgb, var(--danger) 15%, var(--soft)) !important;
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line)) !important;
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-nav-list {
+  gap: 7px;
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-q-pill {
+  min-height: 42px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-q-pill.current {
+  border-color: var(--action);
+  background: color-mix(in srgb, var(--action) 16%, var(--surface));
+  color: var(--action-strong);
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-q-pill.answered:not(.current) {
+  border-color: color-mix(in srgb, var(--green) 55%, var(--line));
+  background: color-mix(in srgb, var(--green) 10%, var(--surface));
+}
+
+.seb-kiosk-shell-wrap .exam-sidebar-q-pill.flagged:not(.current) {
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--line));
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+}
+
+@media (max-width: 900px) {
+  .seb-kiosk-shell-wrap .exam-layout-sidebar {
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .seb-kiosk-shell-wrap .exam-left-sidebar {
+    position: static;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    gap: 10px;
+    padding: 10px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .seb-kiosk-shell-wrap .exam-sidebar-timer {
+    order: 1;
+    flex: 0 0 auto;
+    padding: 8px 12px;
+  }
+
+  .seb-kiosk-shell-wrap .exam-sidebar-timer > div:nth-child(2) {
+    font-size: 20px !important;
+  }
+
+  .seb-kiosk-shell-wrap .exam-sidebar-submit-pin {
+    order: 2;
+    margin: 0 0 0 auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .seb-kiosk-shell-wrap .exam-sidebar-submit-pin .button {
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+
+  .seb-kiosk-shell-wrap .exam-sidebar-nav-list {
+    order: 3;
+    flex: 1 1 100%;
+    flex-direction: row;
+    gap: 8px;
+    padding: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .seb-kiosk-shell-wrap .exam-sidebar-q-pill {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 96px;
+    min-height: 38px;
+    padding: 8px 10px;
+    font-size: 12.5px;
+  }
+
+  .seb-kiosk-shell-wrap .exam-right-main {
+    padding: 14px;
+  }
+}
+
+@media (max-width: 720px) {
+  .seb-kiosk-bar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .seb-kiosk-meta,
+  .seb-kiosk-sep {
+    display: none;
+  }
+
+  .seb-kiosk-student {
+    max-width: 110px;
+  }
+
+  .seb-kiosk-shell-wrap .exam-topbar.slim-unified-topbar {
+    height: auto;
+    min-height: 54px;
+    padding: 7px 10px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .seb-kiosk-shell-wrap .exam-topbar-left {
+    flex: 1 1 100%;
+  }
+
+  .seb-kiosk-shell-wrap .exam-topbar-center {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+  }
+
+  .seb-kiosk-shell-wrap .exam-topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .seb-kiosk-shell-wrap .exam-topbar-sync-status {
+    display: none;
+  }
+
+  .seb-kiosk-shell-wrap .timer-chip strong {
+    font-size: 16px;
+  }
+
+  .seb-kiosk-shell-wrap .exam-question-area {
+    padding: 16px 14px;
+    border-radius: 12px;
+  }
+}
+
+/* --- SEB-only shell, gate, and submission receipt ------------------------- */
+.seb-exam-only-shell {
+  padding: clamp(10px, 2vw, 20px);
+  background:
+    radial-gradient(120% 70% at 50% -10%, color-mix(in srgb, var(--action) 8%, transparent), transparent 60%),
+    var(--bg);
+}
+
+.seb-only-runner {
+  width: min(1280px, 100%);
+}
+
+.seb-only-terminal {
+  border-color: var(--line-strong);
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 90%, var(--paper)));
+  box-shadow: var(--shadow-md);
+}
+
+.seb-only-terminal-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.seb-receipt-card {
+  border-color: var(--line);
+  border-top: 4px solid var(--green);
+  background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 90%, var(--paper)));
+  box-shadow: var(--shadow-md);
+}
+
+.seb-receipt-card h1 {
+  font-family: var(--display-font);
+}
+
+.seb-receipt-icon {
+  border: 1px solid color-mix(in srgb, var(--green) 40%, transparent);
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}
+
+.seb-receipt-meta {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.seb-gate-card {
+  border-color: var(--line);
+  border-top: 4px solid var(--action);
+  background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 92%, var(--paper)));
+}
+
+.seb-gate-emblem {
+  border: 1px solid color-mix(in srgb, var(--action) 36%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--action) 12%, transparent);
+}
+
+.seb-gate-kicker {
+  color: var(--action);
+  letter-spacing: 0.12em;
+}
+
+.seb-gate-head h1 {
+  letter-spacing: -0.01em;
+}
+
+.seb-gate-mode-tabs button.active {
+  background: color-mix(in srgb, var(--action) 18%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action) 40%, transparent);
+  color: var(--action-strong);
+}

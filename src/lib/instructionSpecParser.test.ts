@@ -43,6 +43,61 @@ test('detectConstraintConflicts rejects impossible distribution (72 marks, 10 Qs
   assert.ok(cap.alternatives.some((a) => a.action.type === 'set_marks' && a.action.value === 50));
 });
 
+test('parseWrittenInstructions extracts explicit section counts, points, and question types', () => {
+  const spec = parseWrittenInstructions(
+    'Create a 72-mark IGCSE Biology Paper 2 mock exam in 90 minutes. Section A: 10 multiple choice questions (10 marks). Section B: 5 structured questions (40 marks). Section C: 2 extended response questions (22 marks).',
+  );
+  assert.equal(spec.detectedMarks, 72);
+  assert.equal(spec.hasExplicitStructure, true);
+  assert.equal(spec.detectedQuestionCount, 17);
+  assert.deepEqual(
+    spec.detectedSections.map((s) => [s.code, s.marks, s.questionCount, s.marksPerQuestion]),
+    [
+      ['A', 10, 10, 1],
+      ['B', 40, 5, 8],
+      ['C', 22, 2, 11],
+    ],
+  );
+  assert.deepEqual(
+    spec.detectedSections.map((s) => s.questionType),
+    ['multiple_choice', 'structured', 'extended'],
+  );
+  assert.deepEqual(
+    detectConstraintConflicts({ spec, uiTargetMarks: 72 }).map((c) => c.id),
+    [],
+  );
+});
+
+test('parseWrittenInstructions never mistakes section totals in parentheses for per-question marks', () => {
+  const spec = parseWrittenInstructions(
+    'Section A: 10 multiple choice questions (10 marks)\nSection B: 5 structured questions (40 marks)',
+  );
+  assert.equal(spec.detectedSections[1].marks, 40);
+  assert.equal(spec.detectedSections[1].marksPerQuestion, 8);
+  assert.equal(spec.detectedMarks, 50);
+});
+
+test('parseWrittenInstructions reads "each worth N marks" plus an explicit total correctly', () => {
+  const spec = parseWrittenInstructions('12 questions each worth 5 marks, total 60 marks.');
+  assert.equal(spec.detectedMarks, 60);
+  assert.equal(spec.detectedQuestionCount, 12);
+  assert.equal(spec.detectedMarksPerQuestion, 5);
+  assert.equal(spec.detectedSections.length, 0);
+  assert.equal(
+    detectConstraintConflicts({ spec, uiTargetMarks: 60 }).find((c) => c.id === 'count-perq-mismatch'),
+    undefined,
+  );
+});
+
+test('parseWrittenInstructions keeps a leading total when later text caps per-question marks', () => {
+  const spec = parseWrittenInstructions('72 marks, 10 questions, max 5 marks each.');
+  assert.equal(spec.detectedMarks, 72);
+  assert.equal(spec.detectedQuestionCount, 10);
+  assert.equal(spec.maxMarksPerQuestion, 5);
+  const conflicts = detectConstraintConflicts({ spec, uiTargetMarks: 72 });
+  assert.ok(conflicts.some((c) => c.id === 'infeasible-capacity' && c.severity === 'error'));
+});
+
 test('validateBlueprintCompliance verifies exact 72-mark sum and resource grounding', () => {
   const bp = buildAssessmentBlueprint({
     subjectName: 'Biology',

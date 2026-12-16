@@ -27,6 +27,20 @@ import {
   parseMixedAccessCode,
 } from './src/lib/paperUtils.ts';
 import { filterResourcesByHierarchy } from './src/lib/subjectHierarchy.ts';
+import {
+  EXAM_NUANCE_INTEGRATION_DIRECTIVE,
+  MEDIA_INTEGRATION_NUANCE_DIRECTIVE,
+  buildYouTubeStimulusContext,
+} from './src/lib/promptNuance.ts';
+import {
+  buildAdaptiveSynthesisDirective,
+  buildAdaptiveSynthesisProfile,
+  buildNewsCaseStudyBriefing,
+  buildUniversalBoardDirective,
+  resolveBoardProfile,
+} from './src/lib/boardSynthesisEngine.ts';
+import { generateAssessmentImage } from './src/server/imageGenerationService.ts';
+import { fetchRecentNews } from './src/server/newsResearchService.ts';
 import { ensureDatabaseSchema } from './src/db/index.ts';
 import {
   aiQuotaEnforcementMiddleware,
@@ -543,6 +557,8 @@ function buildLearningTask(
   trainingExamples: any[] = [],
   onlineResearchContext = '',
   hierarchyResourceContext = '',
+  youtubePromptContext = '',
+  newsPromptContext = '',
 ): LearningTaskSpec {
   const rawTask = String(body.task || '');
   const task = rawTask === 'paper_generate' ? 'paper' : rawTask;
@@ -559,6 +575,10 @@ function buildLearningTask(
     const examStakes = String(body.exam_stakes || 'FA');
     const ibProgramme = String(body.ib_programme || 'MYP 4–5');
     const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
+    const boardProfile = resolveBoardProfile(ibProgramme, String(body.board || ''));
+    const adaptiveDirective = buildAdaptiveSynthesisDirective(
+      buildAdaptiveSynthesisProfile(body as Record<string, any>),
+    );
     const difficulty = String(body.difficulty || 'balanced');
     const globalContext = String(body.global_context || '').trim();
     const schoolProfile = String(body.school_profile || '').trim();
@@ -582,6 +602,7 @@ function buildLearningTask(
     const mediaGenerationEnabled = body.include_generated_media !== false;
     const stimulusDirective =
       `${STIMULUS_MEDIA_AUTHORING_DIRECTIVE}\n` +
+      `${MEDIA_INTEGRATION_NUANCE_DIRECTIVE}\n` +
       `Media generation: ${
         mediaGenerationEnabled
           ? 'ENABLED (generate stimuli, diagram specs, and verified-video search queries where they add assessment value).'
@@ -668,6 +689,9 @@ function buildLearningTask(
       systemInstruction:
         `You are an elite Chief Examination Paper Setter across Kindergarten/Early Years, IB (PYP/MYP/DP), Cambridge (CAIE), and CBSE boards. ` +
         `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${criteriaDirective} ${sectionNumberingSpec}` +
+        `\n\n${EXAM_NUANCE_INTEGRATION_DIRECTIVE}` +
+        `\n\n${buildUniversalBoardDirective(boardProfile)}` +
+        `\n\n${adaptiveDirective}` +
         `\n\n${stimulusDirective}\n\nCURRENT BOARD SYLLABUS & EXAMINER REPORT ALIGNMENT:\n${boardUpdatesBrief}\n\n` +
         'Include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
         'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed, and use clean Markdown tables (`| ... |`) whenever tables appear. For `geogebra_graph` or function questions, optionally fill `graph_config` (e.g. `f(x)=x^2 - 4; g(x)=2x`). Set `proof_mode: true` when a step-by-step mathematical proof scratchpad fits best. Never invent fake references.',
@@ -693,6 +717,8 @@ function buildLearningTask(
         (onlineResearchContext
           ? `\nLIVE ONLINE SYLLABUS, EXAMINER REPORT & EMPIRICAL DATA BRIEFING (use real syllabus objectives, challenging traps, and verified facts below to craft original unseen questions):\n${onlineResearchContext.slice(0, 7000)}\n`
           : '') +
+        (youtubePromptContext ? `\n${youtubePromptContext}\n` : '') +
+        (newsPromptContext ? `\n${newsPromptContext}\n` : '') +
         teacherMediaPrompt +
         `\nTeacher Notes / Source material / Syllabus extract:\n${String(body.material || '').slice(0, 16000)}`,
       responseSchema: {
@@ -1464,6 +1490,13 @@ async function enrichGeneratedQuestionsWithMedia(
     maxDiagrams?: number;
     maxVideos?: number;
     searchYouTube?: GeneratedMediaYouTubeSearch;
+    maxAiImages?: number;
+    imageGenerator?: (input: {
+      prompt: string;
+      topic: string;
+      seed: number;
+      subject?: string;
+    }) => Promise<string>;
   },
 ): Promise<{ diagramCount: number; videoCount: number }> {
   if (!Array.isArray(questions) || questions.length === 0) {
@@ -1472,7 +1505,9 @@ async function enrichGeneratedQuestionsWithMedia(
 
   const maxDiagrams = Math.max(0, Math.min(12, Number(opts.maxDiagrams ?? 6) || 0));
   const maxVideos = Math.max(0, Math.min(8, Number(opts.maxVideos ?? 3) || 0));
+  const maxAiImages = Math.max(0, Math.min(4, Number(opts.maxAiImages ?? 2) || 0));
   const videoTargets: Array<{ question: any; query: string }> = [];
+  const aiImageTargets: Array<{ question: any; prompt: string; topic: string; seed: number }> = [];
   let diagramCount = 0;
   let chosenVideos = 0;
 
@@ -1492,10 +1527,15 @@ async function enrichGeneratedQuestionsWithMedia(
       const diagramTopic = String(question.diagram_topic || question.image_prompt || '').trim();
       if (question.needs_diagram === true || diagramTopic) {
         const topic = (diagramTopic || String(question.prompt || '') || opts.seedTopic || 'Concept').slice(0, 180);
-        question.image_data_url = generateSvgDiagramSvg(topic, diagramCount);
+        const seed = diagramCount;
+        question.image_data_url = generateSvgDiagramSvg(topic, seed);
         question.media_caption = String(question.media_caption || `Figure: ${topic}`).slice(0, 240);
         question.split_stimulus = true;
         question.media_placement = String(question.media_placement || 'question');
+        const imagePrompt = String(question.image_prompt || '').trim();
+        if (opts.imageGenerator && aiImageTargets.length < maxAiImages && imagePrompt.length >= 12) {
+          aiImageTargets.push({ question, prompt: imagePrompt, topic, seed });
+        }
         diagramCount += 1;
       }
     }
@@ -1516,6 +1556,27 @@ async function enrichGeneratedQuestionsWithMedia(
         if (query) videoTargets.push({ question, query: query.slice(0, 160) });
       }
     }
+  }
+
+  if (opts.imageGenerator && aiImageTargets.length > 0) {
+    await Promise.all(
+      aiImageTargets.map(async (target) => {
+        try {
+          const generated = await opts.imageGenerator?.({
+            prompt: target.prompt,
+            topic: target.topic,
+            seed: target.seed,
+            subject: opts.seedTopic,
+          });
+          const normalized = String(generated || '').trim();
+          if (/^data:image\/|^https?:\/\//i.test(normalized)) {
+            target.question.image_data_url = normalized;
+          }
+        } catch {
+          // Keep the deterministic SVG already attached.
+        }
+      }),
+    );
   }
 
   if (opts.includeYouTube !== false && opts.searchYouTube && maxVideos > 0 && videoTargets.length > 0) {
@@ -3258,7 +3319,7 @@ async function startServer() {
                 `Curriculum Board: ${board}${programmeLabel ? ` | Programme/Level: ${programmeLabel}` : ''} | Exact Subject: ${subjectLabel}\n` +
                 `Cite official syllabus guide names (e.g., IBO Subject Guide, Cambridge Assessment International Education syllabus PDF, CBSE academic curriculum, College Board AP CED). List every official criterion/objective letter/code, its exact official title, max level/score, and key strand requirements.`
               : `Research authentic recent syllabus objectives, official examiner report common student traps, past-paper question structures, ` +
-                `and real empirical quantitative data or case-study facts for:\n` +
+                `recent news/current-affairs case studies (last 12 months, with dates and sources), and real empirical quantitative data or case-study facts for:\n` +
                 `Board: ${board} | Level: ${programmeLabel} | Subject: ${subjectLabel} | Topic/Focus: ${topicQuery || subjectLabel}\n` +
                 `Difficulty target: ${body.difficulty === 'toughest' ? 'Hardest unseen Paper-2/Paper-3/Olympiad/High-order challenge problems' : 'Standard exam questions'}.\n` +
                 `Summarize concrete syllabus demands, verified real-world data points/constants, tricky edge cases, and exact marking scheme criteria (M1/A1/B1, NCERT value points, or IB command-term demands) concisely.`;
@@ -3365,7 +3426,61 @@ async function startServer() {
         hierarchyResourceContext = excerptChunks.join('\n\n---\n\n');
       }
 
-      const spec = buildLearningTask(body, [...dbExamples, ...bodyExamples], onlineResearchContext, hierarchyResourceContext);
+      let youtubePromptContext = '';
+      if (taskName === 'paper' && body.include_generated_media !== false && body.generate_youtube !== false) {
+        try {
+          const ytQuery =
+            [
+              String(body.subject_name || body.subject || '').trim(),
+              String(body.topic_name || body.topic || body.statement_of_inquiry || '').trim(),
+              String(body.ib_programme || body.programme || '').trim(),
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .slice(0, 160) || String(body.material || '').slice(0, 160);
+          if (ytQuery) {
+            const yt = await searchVerifiedYouTubeVideos(`${ytQuery} explained tutorial`, 4);
+            youtubePromptContext = buildYouTubeStimulusContext(
+              (yt.items || []).map((v) => ({
+                title: v.title,
+                channelTitle: v.channelTitle,
+                watchUrl: v.watchUrl,
+              })),
+            );
+          }
+        } catch {
+          // YouTube context is an enhancement; never block paper generation.
+        }
+      }
+
+      let newsPromptContext = '';
+      if (taskName === 'paper' && body.include_news !== false) {
+        try {
+          const newsQuery =
+            [
+              String(body.subject_name || body.subject || '').trim(),
+              String(body.topic_name || body.topic || body.statement_of_inquiry || '').trim(),
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .slice(0, 160) || String(body.material || '').slice(0, 160);
+          if (newsQuery) {
+            const news = await fetchRecentNews(newsQuery, 5);
+            newsPromptContext = buildNewsCaseStudyBriefing(news.items);
+          }
+        } catch {
+          // Current affairs are an enhancement; never block paper generation.
+        }
+      }
+
+      const spec = buildLearningTask(
+        body,
+        [...dbExamples, ...bodyExamples],
+        onlineResearchContext,
+        hierarchyResourceContext,
+        youtubePromptContext,
+        newsPromptContext,
+      );
       const paperMedia =
         body.paper_media && typeof body.paper_media === 'object'
           ? (body.paper_media as Record<string, unknown>)
@@ -3404,6 +3519,15 @@ async function startServer() {
           searchYouTube: searchVerifiedYouTubeVideos,
           maxDiagrams: 6,
           maxVideos: 3,
+          maxAiImages: body.generate_ai_images === false ? 0 : 2,
+          imageGenerator: (input) =>
+            generateAssessmentImage({
+              prompt: input.prompt,
+              subject: input.subject,
+              seed: input.seed,
+              preferredProvider: 'auto',
+              timeoutMs: 18_000,
+            }).then((result) => result.imageDataUrl),
         });
       }
       const modelMeta = findCatalogModel(gw.model);
@@ -6438,7 +6562,9 @@ async function startServer() {
           `You are a Principal Assessment Author for ${board}. Output structured JSON grouped into clean Sections (Section A, Section B) with exact mark allocations summing closely to ${totalMarks} marks, clear subparts (1a, 1b or 1.1, 1.2), and complete analytic markschemes + explanations. ` +
           'Format equations cleanly with `$...$` or `$$...$$`. ' +
           'Never write generic filler questions: every stem must demand the exact command term, use the stimulus/figure when supplied, and have a point-by-point markscheme that cites evidence. ' +
-          'Never invent YouTube IDs or unverified links. Keep source text concise and self-contained.',
+          'Never invent YouTube IDs or unverified links. Keep source text concise and self-contained.' +
+          `\n\n${buildUniversalBoardDirective(resolveBoardProfile(subjectAndTopics, board))}` +
+          `\n\n${buildAdaptiveSynthesisDirective(buildAdaptiveSynthesisProfile(body))}`,
         prompt,
         imageDataUrl: imageDataUrl || undefined,
         geminiSchema: {
@@ -6546,6 +6672,15 @@ async function startServer() {
         searchYouTube: searchVerifiedYouTubeVideos,
         maxDiagrams: 6,
         maxVideos: 3,
+        maxAiImages: 2,
+        imageGenerator: (input) =>
+          generateAssessmentImage({
+            prompt: input.prompt,
+            subject: input.subject,
+            seed: input.seed,
+            preferredProvider: 'auto',
+            timeoutMs: 18_000,
+          }).then((result) => result.imageDataUrl),
       });
 
       const teacherTarget = flatQs.find((q: any) => q.question_type !== 'section' && q.question_type !== 'content');

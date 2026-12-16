@@ -1,6 +1,7 @@
 import express from 'express';
 import { Type } from '@google/genai';
 import { completeJsonWithFallback, type AiProviderId } from './aiGateway.ts';
+import { generateAssessmentImage } from './imageGenerationService.ts';
 import { MARKING_LEDGER_PROTOCOL } from '../lib/paperUtils.ts';
 
 type ProviderPref = AiProviderId | 'auto';
@@ -1021,6 +1022,38 @@ export function registerAdvancedAiRoutes(app: express.Express) {
     } catch (error: any) {
       const f = resolveError(error, 'Transcript analysis failed.');
       res.status(f.status).json({ error: f.message });
+    }
+  });
+
+  /* 11. Exam figure generation (OpenRouter image models → Gemini image → local SVG) */
+  app.post('/api/ai/generate-image', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const prompt = cleanText(body.prompt || body.image_prompt || body.description, 1600);
+      if (prompt.length < 4) {
+        res.status(400).json({ error: 'Describe the figure to generate (at least 4 characters).' });
+        return;
+      }
+      const preferred = ['auto', 'openrouter', 'gemini'].includes(cleanText(body.preferredProvider, 20))
+        ? (cleanText(body.preferredProvider, 20) as 'auto' | 'openrouter' | 'gemini')
+        : 'auto';
+      const aspect = ['landscape', 'square', 'portrait'].includes(cleanText(body.aspect, 12))
+        ? (cleanText(body.aspect, 12) as 'landscape' | 'square' | 'portrait')
+        : 'landscape';
+      const result = await generateAssessmentImage({
+        prompt,
+        subject: cleanText(body.subject, 120),
+        gradeLevel: cleanText(body.gradeLevel || body.programme, 80),
+        caption: cleanText(body.caption || body.media_caption, 240),
+        aspect,
+        seed: Math.max(0, Math.round(Number(body.seed) || 0)),
+        preferredProvider: preferred,
+        timeoutMs: Math.max(6_000, Math.min(45_000, Number(body.timeoutMs) || 20_000)),
+      });
+      res.json({ ok: true, ...result });
+    } catch (error: any) {
+      const f = resolveError(error, 'Image generation failed.');
+      res.status(f.status).json({ ok: false, error: f.message });
     }
   });
 }

@@ -156,6 +156,22 @@ export function BlueprintPaperStudio({
     return matching.length > 0 ? matching : allResources.slice(0, 6);
   }, [activeSubject, allResources]);
 
+  const parsedSpec = useMemo(
+    () => parseWrittenInstructions(writtenInstructions),
+    [writtenInstructions],
+  );
+
+  const parsedStructureOptions = useMemo(
+    () => ({
+      sectionRequests: parsedSpec.detectedSections,
+      requestedQuestionCount: parsedSpec.detectedQuestionCount,
+      marksPerQuestion: parsedSpec.detectedMarksPerQuestion,
+      minMarksPerQuestion: parsedSpec.minMarksPerQuestion,
+      maxMarksPerQuestion: maxMarksCapOverride ?? parsedSpec.maxMarksPerQuestion,
+    }),
+    [parsedSpec, maxMarksCapOverride],
+  );
+
   const [blueprint, setBlueprint] = useState<AssessmentBlueprint>(() =>
     buildAssessmentBlueprint({
       subjectName: activeSubjectName,
@@ -187,6 +203,7 @@ export function BlueprintPaperStudio({
           academic_year: r.academic_year || '',
           extracted_text: r.extracted_text || '',
         })),
+        ...parsedStructureOptions,
       }),
     );
   }, [
@@ -199,12 +216,8 @@ export function BlueprintPaperStudio({
     style,
     syncedCriteria,
     syncedResources,
+    parsedStructureOptions,
   ]);
-
-  const parsedSpec = useMemo(
-    () => parseWrittenInstructions(writtenInstructions),
-    [writtenInstructions],
-  );
 
   const activeConflicts = useMemo(() => {
     const raw = detectConstraintConflicts({
@@ -328,6 +341,11 @@ export function BlueprintPaperStudio({
           stakesLabel: parsedSpec.stakesLabel,
           targetTotalMarks: effectiveMarks,
           durationMinutes: parsedSpec.detectedDurationMin || blueprint.durationMinutes,
+          sections: parsedSpec.detectedSections,
+          questionCount: parsedSpec.detectedQuestionCount,
+          marksPerQuestion: parsedSpec.detectedMarksPerQuestion,
+          minMarksPerQuestion: parsedSpec.minMarksPerQuestion,
+          maxMarksPerQuestion: maxMarksCapOverride ?? parsedSpec.maxMarksPerQuestion,
           criteria: syncedCriteria.map((c) => ({ name: c.name, max_level: c.max_level })),
           resourceExcerpts,
           resourceTitles,
@@ -397,21 +415,36 @@ export function BlueprintPaperStudio({
     const buildLocalScaffold = () => {
       let pos = 1;
       return blueprint.sections.flatMap((sec) =>
-        sec.slots.map((slot) => ({
-          position: pos++,
-          slot_id: slot.slotId,
-          section_label: sec.title,
-          question_type: slot.marks >= 8 ? 'extended' : 'short_answer',
-          prompt: `[${slot.slotId} · ${sec.title}]\n${slot.commandWord} key principles in ${slot.focusTopic} with reference to "${blueprint.globalContext}".\n${slot.linkedResources.length ? `Reference material: ${slot.linkedResources.join(', ')}.` : ''}`,
-          marks: slot.marks,
-          max_marks: slot.marks,
-          command_term: slot.commandWord,
-          criterion_label: slot.criterionName,
-          answer_key: `Allocate ${slot.marks} raw points aligned to ${slot.criterionName} (${slot.aoTag}).`,
-          rubric: `${slot.criterionName} · ${slot.aoTag} · ${slot.marks} pts total.`,
-          marking_notes: slot.traceabilityNote,
-          topic: slot.focusTopic,
-        })),
+        sec.slots.map((slot) => {
+          const isMcq = slot.questionType === 'multiple_choice';
+          const builderType = isMcq
+            ? 'multiple_choice'
+            : slot.questionType === 'extended' || slot.marks >= 8
+              ? 'long'
+              : 'short';
+          return {
+            position: pos++,
+            slot_id: slot.slotId,
+            section_label: sec.title,
+            question_type: builderType,
+            prompt: `[${slot.slotId} · ${sec.title}]\n${slot.commandWord} key principles in ${slot.focusTopic} with reference to "${blueprint.globalContext}".\n${slot.linkedResources.length ? `Reference material: ${slot.linkedResources.join(', ')}.` : ''}`,
+            marks: slot.marks,
+            max_marks: slot.marks,
+            command_term: slot.commandWord,
+            criterion_label: slot.criterionName,
+            ...(isMcq
+              ? {
+                  options: ['A) Option 1', 'B) Option 2', 'C) Option 3', 'D) Option 4'],
+                  answer_key: 'A',
+                }
+              : {
+                  answer_key: `Allocate ${slot.marks} raw points aligned to ${slot.criterionName} (${slot.aoTag}).`,
+                }),
+            rubric: `${slot.criterionName} · ${slot.aoTag} · ${slot.marks} pts total.`,
+            marking_notes: slot.traceabilityNote,
+            topic: slot.focusTopic,
+          };
+        }),
       );
     };
 
@@ -538,6 +571,12 @@ export function BlueprintPaperStudio({
             {parsedSpec.detectedQuestionCount !== null && (
               <span>Questions: <strong>{parsedSpec.detectedQuestionCount}</strong></span>
             )}
+            {parsedSpec.detectedSections.map((section) => (
+              <span key={section.code}>
+                {section.title}: <strong>{section.questionCount ?? '?'} Q</strong>
+                {section.marks != null ? ` · ${section.marks} pts` : ''}
+              </span>
+            ))}
             {parsedSpec.requireGraphQuestion && <span>+ Graph item</span>}
             {parsedSpec.requirePracticalQuestion && <span>+ Practical item</span>}
             {parsedSpec.forbiddenTopics.length > 0 && (
@@ -788,6 +827,7 @@ export function BlueprintPaperStudio({
                     style,
                     criteria: syncedCriteria,
                     resources: syncedResources,
+                    ...parsedStructureOptions,
                   }),
                 )
               }

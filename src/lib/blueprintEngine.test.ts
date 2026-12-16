@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAssessmentBlueprint, updateBlueprintSlotMarks } from './blueprintEngine';
+import {
+  buildAssessmentBlueprint,
+  buildRequestedStructureSlots,
+  updateBlueprintSlotMarks,
+} from './blueprintEngine';
+import { parseWrittenInstructions } from './instructionSpecParser';
 
 test('buildAssessmentBlueprint guarantees EXACT mark sum across all requested totals including 72', () => {
   const totals = [15, 24, 30, 40, 50, 60, 72, 80, 96, 100];
@@ -44,6 +49,67 @@ test('72-mark exam creates realistic 3-section progressive architecture (not 18x
   assert.equal(bp.sections[2].targetMarks, 20);
   assert.ok(allSlots.every((s) => s.linkedResources.length > 0));
   assert.ok(allSlots.every((s) => s.commandWord.length > 0));
+});
+
+test('buildAssessmentBlueprint honors explicit section requests exactly', () => {
+  const spec = parseWrittenInstructions(
+    'Create a 72-mark Biology mock. Section A: 10 multiple choice questions (10 marks). Section B: 5 structured questions (40 marks). Section C: 2 extended response questions (22 marks).',
+  );
+  const bp = buildAssessmentBlueprint({
+    subjectName: 'Biology',
+    targetTotalMarks: 72,
+    resources: [{ title: 'IGCSE Biology Syllabus 2026', category: 'syllabus' }],
+    sectionRequests: spec.detectedSections,
+    requestedQuestionCount: spec.detectedQuestionCount,
+    marksPerQuestion: spec.detectedMarksPerQuestion,
+    minMarksPerQuestion: spec.minMarksPerQuestion,
+    maxMarksPerQuestion: spec.maxMarksPerQuestion,
+  });
+  assert.equal(bp.targetTotalMarks, 72);
+  assert.equal(bp.actualTotalMarks, 72);
+  assert.deepEqual(
+    bp.sections.map((s) => s.slots.length),
+    [10, 5, 2],
+  );
+  assert.deepEqual(
+    bp.sections.map((s) => s.targetMarks),
+    [10, 40, 22],
+  );
+  assert.deepEqual(
+    bp.sections.map((s) => [...new Set(s.slots.map((q) => q.questionType))]),
+    [['multiple_choice'], ['structured'], ['extended']],
+  );
+  assert.deepEqual(
+    bp.sections[1].slots.map((q) => q.marks),
+    [8, 8, 8, 8, 8],
+  );
+});
+
+test('buildRequestedStructureSlots mirrors explicit and global paper structures', () => {
+  const spec = parseWrittenInstructions(
+    '72-mark exam. Section A: 10 MCQs of 1 mark each. Section B: 5 structured questions of 10 marks each. Section C: 4 extended responses of 3 marks each.',
+  );
+  const explicitSlots = buildRequestedStructureSlots({
+    targetTotalMarks: 72,
+    sectionRequests: spec.detectedSections,
+    requestedQuestionCount: spec.detectedQuestionCount,
+  });
+  assert.equal(explicitSlots.length, 19);
+  assert.equal(explicitSlots.reduce((sum, q) => sum + q.marks, 0), 72);
+  assert.equal(explicitSlots.filter((q) => q.sectionCode === 'A').length, 10);
+  assert.ok(explicitSlots.filter((q) => q.sectionCode === 'B').every((q) => q.marks === 10));
+  assert.ok(
+    explicitSlots.filter((q) => q.sectionCode === 'C').every((q) => q.questionType === 'extended'),
+  );
+
+  const globalSlots = buildRequestedStructureSlots({
+    targetTotalMarks: 60,
+    requestedQuestionCount: 12,
+    marksPerQuestion: 5,
+  });
+  assert.equal(globalSlots.length, 12);
+  assert.equal(globalSlots.reduce((sum, q) => sum + q.marks, 0), 60);
+  assert.ok(globalSlots.every((q) => q.marks === 5));
 });
 
 test('updateBlueprintSlotMarks flags mismatch when user manually alters a slot away from target total', () => {

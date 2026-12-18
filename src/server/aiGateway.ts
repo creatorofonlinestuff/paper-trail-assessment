@@ -44,6 +44,8 @@ export type AiProviderId =
   | 'anthropic'
   | 'mistral'
   | 'openrouter'
+  | 'groq'
+  | 'deepseek'
   | 'local';
 
 export type AiTaskKind =
@@ -102,6 +104,11 @@ export interface GatewayTelemetryEntry {
   errorCategory?: string;
 }
 
+export interface GatewayMediaPart {
+  mimeType: string;
+  base64: string;
+}
+
 export interface GatewayJsonRequest {
   task: AiTaskKind;
   systemPrompt?: string;
@@ -110,6 +117,8 @@ export interface GatewayJsonRequest {
   preferredModel?: string;
   routingStrategy?: GatewayRoutingStrategy;
   imageDataUrl?: string;
+  /** Additional multimodal parts (images or PDFs) validated and capped by the gateway. */
+  mediaParts?: GatewayMediaPart[];
   temperature?: number;
   maxTokens?: number;
   /** Optional deterministic Gemini responseSchema */
@@ -129,13 +138,13 @@ export interface GatewayJsonResponse<T = any> {
 }
 
 const DEFAULT_TASK_CHAINS: Record<AiTaskKind, AiProviderId[]> = {
-  autonomous_blueprint: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral'],
-  exam_generation: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral'],
-  grading_evaluation: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral'],
+  autonomous_blueprint: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral', 'deepseek', 'groq'],
+  exam_generation: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral', 'deepseek', 'groq'],
+  grading_evaluation: ['gemini', 'anthropic', 'openai', 'openrouter', 'mistral', 'deepseek', 'groq'],
   diagram_analysis: ['gemini', 'openai', 'anthropic', 'openrouter'],
-  palette_refinement: ['gemini', 'openai', 'mistral', 'openrouter', 'anthropic'],
-  document_classification: ['gemini', 'mistral', 'openai', 'openrouter'],
-  general_reasoning: ['gemini', 'openai', 'anthropic', 'mistral', 'openrouter'],
+  palette_refinement: ['gemini', 'openai', 'mistral', 'openrouter', 'anthropic', 'deepseek', 'groq'],
+  document_classification: ['gemini', 'mistral', 'openai', 'openrouter', 'groq', 'deepseek'],
+  general_reasoning: ['gemini', 'openai', 'anthropic', 'mistral', 'openrouter', 'groq', 'deepseek'],
 };
 
 function envModelList(envKey: string, defaults: string[]): string[] {
@@ -195,7 +204,27 @@ export function getModelRegistry(): Record<Exclude<AiProviderId, 'local'>, Provi
       role: 'Dynamic multi-model router (auto-skips retired slugs)',
       baseQualityWeight: 0.88,
     },
+    groq: {
+      label: 'Groq',
+      envVar: 'GROQ_API_KEY',
+      models: envModelList('GROQ_MODEL', ['llama-3.3-70b-versatile']),
+      vision: false,
+      role: 'Ultra-low-latency text fallback',
+      baseQualityWeight: 0.82,
+    },
+    deepseek: {
+      label: 'DeepSeek',
+      envVar: 'DEEPSEEK_API_KEY',
+      models: envModelList('DEEPSEEK_MODEL', ['deepseek-chat']),
+      vision: false,
+      role: 'Cost-efficient reasoning fallback',
+      baseQualityWeight: 0.84,
+    },
   };
+}
+
+export function hostedProviderIds(): Array<Exclude<AiProviderId, 'local'>> {
+  return Object.keys(getModelRegistry()) as Array<Exclude<AiProviderId, 'local'>>;
 }
 
 interface InternalMetric {
@@ -295,7 +324,7 @@ export function updateTaskPolicy(
     next.approach = patch.approach;
   }
   if (typeof patch.provider === 'string') {
-    const allowed = new Set(['auto', 'gemini', 'anthropic', 'openai', 'mistral', 'openrouter', 'local']);
+    const allowed = new Set<string>(['auto', 'local', ...hostedProviderIds()]);
     if (allowed.has(patch.provider)) {
       next.provider = patch.provider as AiProviderId | 'auto';
     }
@@ -499,11 +528,28 @@ function pushTelemetry(entry: GatewayTelemetryEntry) {
   if (telemetryLog.length > 60) telemetryLog.length = 60;
 }
 
+/**
+ * Read a provider key, tolerating the common aliases people create in dashboards
+ * (OPENAI_API_KEY, OPENAI, OpenAI). Placeholder values are skipped.
+ */
+export function readProviderKey(envVar: string): string {
+  const base = String(envVar || '').replace(/_API_KEY$/i, '');
+  const names = Array.from(
+    new Set([envVar, base, base ? base.charAt(0) + base.slice(1).toLowerCase() : ''].filter(Boolean)),
+  );
+  for (const name of names) {
+    const value = String(process.env[name] || '').trim();
+    if (!value) continue;
+    if (/^MY_.*_KEY$/i.test(value) || value === 'placeholder' || value === 'changeme' || value === '[SENSITIVE]') {
+      continue;
+    }
+    if (value.length >= 8) return value;
+  }
+  return '';
+}
+
 function isKeyConfigured(envVar: string): boolean {
-  const val = String(process.env[envVar] || '').trim();
-  if (!val) return false;
-  if (/^MY_.*_KEY$/i.test(val) || val === 'placeholder' || val === 'changeme') return false;
-  return val.length >= 8;
+  return Boolean(readProviderKey(envVar));
 }
 
 function hashInput(text: string): string {
@@ -544,6 +590,29 @@ function parseSafeDataUrl(dataUrl?: string): { mimeType: string; base64: string 
   return { mimeType, base64 };
 }
 
+function parseMediaParts(req: GatewayJsonRequest): GatewayMediaPart[] {
+  const out: GatewayMediaPart[] = [];
+  const legacy = parseSafeDataUrl(req.imageDataUrl);
+  if (legacy) out.push(legacy);
+  for (const part of Array.isArray(req.mediaParts) ? req.mediaParts : []) {
+    const mimeType = String(part?.mimeType || '').toLowerCase();
+    const base64 = String(part?.base64 || '').replace(/\s+/g, '');
+    if (!base64) continue;
+    if (!/^(image\/(png|jpeg|jpg|webp|gif)|application\/pdf)$/.test(mimeType)) continue;
+    if (base64.length > 11_000_000) continue;
+    out.push({ mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType, base64 });
+  }
+  const seen = new Set<string>();
+  return out
+    .filter((part) => {
+      const key = `${part.mimeType}:${part.base64.length}:${part.base64.slice(0, 64)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 6);
+}
+
 export function getGatewayStatus(): {
   providers: ProviderDescriptor[];
   configuredCount: number;
@@ -554,13 +623,7 @@ export function getGatewayStatus(): {
 } {
   const registry = getModelRegistry();
   const now = Date.now();
-  const hostedIds: Array<Exclude<AiProviderId, 'local'>> = [
-    'gemini',
-    'anthropic',
-    'openai',
-    'mistral',
-    'openrouter',
-  ];
+  const hostedIds = hostedProviderIds();
 
   const providers: ProviderDescriptor[] = hostedIds.map((id) => {
     const meta = registry[id];
@@ -679,17 +742,17 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
 async function callGemini(
   model: string,
   req: GatewayJsonRequest,
-  img: { mimeType: string; base64: string } | null,
+  media: GatewayMediaPart[],
 ): Promise<string> {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = readProviderKey('GEMINI_API_KEY');
   if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
   const parts: any[] = [];
-  if (img) {
-    parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
+  for (const part of media) {
+    parts.push({ inlineData: { mimeType: part.mimeType, data: part.base64 } });
   }
   parts.push({ text: req.systemPrompt ? `${req.systemPrompt}\n\n${req.prompt}` : req.prompt });
 
@@ -731,13 +794,17 @@ async function callOpenAiCompatible(
   apiKey: string,
   model: string,
   req: GatewayJsonRequest,
-  img: { mimeType: string; base64: string } | null,
+  media: GatewayMediaPart[],
   extraHeaders?: Record<string, string>,
 ): Promise<string> {
-  const userContent: any = img
+  const imageParts = media.filter((part) => part.mimeType.startsWith('image/'));
+  const userContent: any = imageParts.length
     ? [
         { type: 'text', text: req.prompt },
-        { type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } },
+        ...imageParts.map((part) => ({
+          type: 'image_url',
+          image_url: { url: `data:${part.mimeType};base64,${part.base64}` },
+        })),
       ]
     : req.prompt;
 
@@ -784,20 +851,23 @@ async function callOpenAiCompatible(
 async function callAnthropic(
   model: string,
   req: GatewayJsonRequest,
-  img: { mimeType: string; base64: string } | null,
+  media: GatewayMediaPart[],
 ): Promise<string> {
-  const apiKey = String(process.env.ANTHROPIC_API_KEY || '').trim();
+  const apiKey = readProviderKey('ANTHROPIC_API_KEY');
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY not configured');
   const content: any[] = [];
-  if (img) {
-    content.push({
-      type: 'image',
-      source: {
-        type: 'base64',
-        media_type: img.mimeType,
-        data: img.base64,
-      },
-    });
+  for (const part of media) {
+    if (part.mimeType === 'application/pdf') {
+      content.push({
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: part.base64 },
+      });
+    } else {
+      content.push({
+        type: 'image',
+        source: { type: 'base64', media_type: part.mimeType, data: part.base64 },
+      });
+    }
   }
   content.push({ type: 'text', text: `${req.prompt}\n\nReturn ONLY a single valid JSON object.` });
 
@@ -886,7 +956,17 @@ export function resolveProviderChain(
   if (pin && ordered.includes(pin)) {
     ordered = [pin, ...ordered.filter((id) => id !== pin)];
   }
-  return ordered;
+
+  // Multi-AI coexistence: every configured provider is a last-resort candidate,
+  // even when the task's curated chain does not mention it. Ordering of the
+  // curated providers is preserved; leftovers simply extend the fallback tail.
+  const leftovers = hostedProviderIds().filter(
+    (id) =>
+      !ordered.includes(id) &&
+      isKeyConfigured(registry[id].envVar) &&
+      (!requiresVision || registry[id].vision),
+  );
+  return [...ordered, ...leftovers];
 }
 
 /**
@@ -898,10 +978,10 @@ export async function completeJsonWithFallback<T = any>(
   req: GatewayJsonRequest,
 ): Promise<GatewayJsonResponse<T>> {
   const registry = getModelRegistry();
-  const img = parseSafeDataUrl(req.imageDataUrl);
+  const media = parseMediaParts(req);
   const correlationId = `pt-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
   const inputHash = hashInput(
-    `${req.task}|${req.prompt.slice(0, 500)}|${img ? img.base64.slice(0, 64) : ''}`,
+    `${req.task}|${req.prompt.slice(0, 500)}|${media.map((part) => part.base64.slice(0, 32)).join('|')}`,
   );
   const managedTask = mapAiTaskToManagedTask(req.task);
   const taskPolicy = taskPoliciesStore[managedTask];
@@ -922,13 +1002,13 @@ export async function completeJsonWithFallback<T = any>(
   const chain = resolveProviderChain(
     req.task,
     effectivePreferredProvider,
-    Boolean(img),
+    media.length > 0,
     req.routingStrategy,
   );
 
   if (chain.length === 0) {
     throw new Error(
-      'No compatible AI provider key is configured on the server. Add GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, MISTRAL_API_KEY, or OPENROUTER_API_KEY in server secrets, or use the zero-quota local engine.',
+      'No compatible AI provider key is configured on the server. Add GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, or DEEPSEEK_API_KEY in server secrets, or use the zero-quota local engine.',
     );
   }
 
@@ -959,37 +1039,55 @@ export async function completeJsonWithFallback<T = any>(
           maxAttempts: hasNextCandidate ? 1 : 3,
           invoke: async () => {
             if (provider === 'gemini') {
-              return await callGemini(model, req, img);
+              return await callGemini(model, req, media);
             }
             if (provider === 'openai') {
               return await callOpenAiCompatible(
                 'https://api.openai.com/v1/chat/completions',
-                String(process.env.OPENAI_API_KEY || '').trim(),
+                readProviderKey('OPENAI_API_KEY'),
                 model,
                 req,
-                img,
+                media,
               );
             }
             if (provider === 'mistral') {
               return await callOpenAiCompatible(
                 'https://api.mistral.ai/v1/chat/completions',
-                String(process.env.MISTRAL_API_KEY || '').trim(),
+                readProviderKey('MISTRAL_API_KEY'),
                 model,
                 req,
-                null,
+                [],
               );
             }
             if (provider === 'openrouter') {
               return await callOpenAiCompatible(
                 'https://openrouter.ai/api/v1/chat/completions',
-                String(process.env.OPENROUTER_API_KEY || '').trim(),
+                readProviderKey('OPENROUTER_API_KEY'),
                 model,
                 req,
-                img,
+                media,
                 { 'X-Title': 'Papertrail Assessment Studio' },
               );
             }
-            return await callAnthropic(model, req, img);
+            if (provider === 'groq') {
+              return await callOpenAiCompatible(
+                'https://api.groq.com/openai/v1/chat/completions',
+                readProviderKey('GROQ_API_KEY'),
+                model,
+                req,
+                [],
+              );
+            }
+            if (provider === 'deepseek') {
+              return await callOpenAiCompatible(
+                'https://api.deepseek.com/v1/chat/completions',
+                readProviderKey('DEEPSEEK_API_KEY'),
+                model,
+                req,
+                [],
+              );
+            }
+            return await callAnthropic(model, req, media);
           },
           onAttemptFailed: (log) => {
             if (log.transient && log.delayMs > 0) {
@@ -1079,13 +1177,14 @@ export async function completeJsonWithFallback<T = any>(
     fallbackTriggered: attempted.length > 1,
     latencyMs: 0,
     ok: false,
-    errorCategory: (friendlyErrors[0] || 'all_providers_failed').slice(0, 80),
+    errorCategory: (Array.from(new Set(friendlyErrors)).join(' | ') || 'all_providers_failed').slice(0, 160),
   });
 
+  const uniqueErrors = Array.from(new Set(friendlyErrors.filter(Boolean)));
   const combined =
-    friendlyErrors.length === 1
-      ? friendlyErrors[0]
-      : `Tried ${attempted.length} provider(s): ${friendlyErrors[0]}`;
+    uniqueErrors.length <= 1
+      ? uniqueErrors[0] || 'All configured AI providers failed.'
+      : `Tried ${attempted.length} provider(s): ${uniqueErrors.slice(0, 4).join(' | ')}`;
   throw new Error(combined);
 }
 
@@ -1113,9 +1212,7 @@ export async function completeChatTextWithFallback(params: {
   sources: Array<{ title: string; uri: string }>;
 }> {
   const registry = getModelRegistry();
-  const configuredProviders = (
-    ['gemini', 'anthropic', 'openai', 'mistral', 'openrouter'] as Array<Exclude<AiProviderId, 'local'>>
-  ).filter((id) => isKeyConfigured(registry[id].envVar));
+  const configuredProviders = hostedProviderIds().filter((id) => isKeyConfigured(registry[id].envVar));
 
   if (configuredProviders.length === 0) {
     throw new Error('No AI provider key is configured on the server right now.');
@@ -1165,7 +1262,7 @@ export async function completeChatTextWithFallback(params: {
             let outSources: Array<{ title: string; uri: string }> = [];
 
             if (provider === 'gemini') {
-              const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+              const apiKey = readProviderKey('GEMINI_API_KEY');
               const ai = new GoogleGenAI({
                 apiKey,
                 httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -1214,7 +1311,7 @@ export async function completeChatTextWithFallback(params: {
                 clearTimeout(timer);
               }
             } else if (provider === 'anthropic') {
-              const apiKey = String(process.env.ANTHROPIC_API_KEY || '').trim();
+              const apiKey = readProviderKey('ANTHROPIC_API_KEY');
               const msgs = [
                 ...params.history.slice(-16).map((h) => ({
                   role: h.role === 'assistant' ? 'assistant' : 'user',

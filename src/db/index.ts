@@ -237,6 +237,10 @@ export async function ensureDatabaseSchema(): Promise<void> {
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'seb_allow_standard_browser'
           )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'seal_until_start'
+          )
           AND to_regclass('public.resource_folders') IS NOT NULL
           AND to_regclass('public.academic_resources') IS NOT NULL
           AND to_regclass('public.study_artifacts') IS NOT NULL AS ready;
@@ -321,6 +325,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS block_clipboard BOOLEAN NOT NULL DEFAULT TRUE;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS weight_percent DOUBLE PRECISION NOT NULL DEFAULT 100;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS scheduled_start_at TIMESTAMP;`,
+        `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS seal_until_start BOOLEAN NOT NULL DEFAULT FALSE;`,
         `ALTER TABLE assessments ADD COLUMN IF NOT EXISTS reference_files_json JSONB NOT NULL DEFAULT '[]'::jsonb;`,
         `CREATE TABLE IF NOT EXISTS questions (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

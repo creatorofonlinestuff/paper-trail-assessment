@@ -68,6 +68,22 @@ export function isGradableQuestion(
   return kind !== 'section' && kind !== 'content';
 }
 
+/**
+ * Canonical "counts as a question" predicate used by the exam header, question
+ * pills and submission warnings. Standalone stimuli, context blocks and
+ * zero-mark instruction rows are NOT questions.
+ */
+export function isAnswerableQuestion(question: any): boolean {
+  if (!question || typeof question !== 'object') return false;
+  if (!isGradableQuestion(question)) return false;
+  if (question.is_stimulus === true || question.stimulus_only === true) return false;
+  const kind = String(question.question_type || question.questionType || '').toLowerCase();
+  if (['stimulus', 'context', 'resource', 'passage', 'instructions', 'heading', 'overview'].includes(kind)) {
+    return false;
+  }
+  return Number(question.marks || 0) > 0;
+}
+
 export type PaletteId =
   | 'espresso-gold'
   | 'nordic-midnight'
@@ -788,6 +804,7 @@ export function buildAssessmentSavePayload(params: {
     exam_stakes: String(form.exam_stakes || 'FA'),
     weight_percent: Math.max(0, Math.min(100, Number(form.weight_percent ?? 100))),
     scheduled_start_at: form.scheduled_start_at ? String(form.scheduled_start_at) : null,
+    seal_until_start: practiceOnly ? false : Boolean(form.seal_until_start),
     reference_files: Array.isArray(form.reference_files) ? form.reference_files : [],
     global_context: String(form.global_context || '').trim(),
     ib_programme: String(form.ib_programme || 'MYP 4–5'),
@@ -1122,25 +1139,39 @@ export function formatCountdownHms(totalSeconds: number): string {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+export function shouldSealExamBundle(params: {
+  sealUntilStart?: boolean;
+  attemptStatus?: string | null;
+}): boolean {
+  return Boolean(params.sealUntilStart) && String(params.attemptStatus || '').toLowerCase() === 'joined';
+}
+
 export function redactPreviewForScheduledTest<T extends Record<string, any>>(
   preview: T,
   nowMs: number = Date.now(),
+  opts: { sealed?: boolean } = {},
 ): T & {
   is_scheduled_locked: boolean;
   starts_in_seconds: number;
   questions_concealed: boolean;
+  sealed: boolean;
+  seal_until_start: boolean;
 } {
   const rawStart = preview?.scheduled_start_at ?? preview?.scheduledStartAt ?? null;
   const startMs = rawStart ? new Date(rawStart).getTime() : NaN;
   const locked = Number.isFinite(startMs) && startMs > nowMs;
   const startsInSeconds = locked ? Math.max(0, Math.ceil((startMs - nowMs) / 1000)) : 0;
+  const sealUntilStart = Boolean(preview?.seal_until_start ?? preview?.sealUntilStart);
+  const sealed = Boolean(opts.sealed ?? sealUntilStart);
 
-  if (!locked) {
+  if (!locked && !sealed) {
     return {
       ...preview,
       is_scheduled_locked: false,
       starts_in_seconds: 0,
       questions_concealed: false,
+      sealed: false,
+      seal_until_start: false,
     };
   }
 
@@ -1149,9 +1180,11 @@ export function redactPreviewForScheduledTest<T extends Record<string, any>>(
     question_count: null,
     total_marks: null,
     instructions: '',
-    is_scheduled_locked: true,
+    is_scheduled_locked: locked,
     starts_in_seconds: startsInSeconds,
     questions_concealed: true,
+    sealed,
+    seal_until_start: sealUntilStart,
   };
 }
 
@@ -2361,7 +2394,7 @@ export function buildNavigatorSections(items: Array<Record<string, any>>): {
       sections.push(currentSection);
       continue;
     }
-    if (raw.question_type === 'content') {
+    if (!isAnswerableQuestion(raw)) {
       continue;
     }
 

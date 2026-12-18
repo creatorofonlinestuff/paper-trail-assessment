@@ -27,6 +27,7 @@ import {
   gradeObjectiveResponse,
   isGradableQuestion,
   redactPreviewForScheduledTest,
+  shouldSealExamBundle,
 } from '../lib/paperUtils.ts';
 import { hashSebQuitPassword } from '../lib/sebHash.ts';
 import { computeInitialDeadline } from '../lib/examTimingEngine.ts';
@@ -659,6 +660,9 @@ export async function saveAssessmentWithQuestions(
       examStakes: String(input.paper.exam_stakes || 'FA'),
       weightPercent: safeFiniteFloat(input.paper.weight_percent, 100, 0, 100),
       scheduledStartAt: safeOptionalDate(input.paper.scheduled_start_at),
+      sealUntilStart: practiceOnly
+        ? false
+        : Boolean(input.paper.seal_until_start ?? input.paper.sealUntilStart),
       referenceFilesJson: Array.isArray(input.paper.reference_files) ? input.paper.reference_files.slice(0, 12) : [],
       blueprintJson:
         input.paper.blueprint !== undefined
@@ -871,6 +875,7 @@ export async function updateAssessmentPatch(
     peerAnonymize?: boolean;
     scheduledStartAt?: string | null;
     clearSchedule?: boolean;
+    sealUntilStart?: boolean;
   },
 ) {
   try {
@@ -885,6 +890,7 @@ export async function updateAssessmentPatch(
     } else if (patch.scheduledStartAt !== undefined) {
       setValues.scheduledStartAt = safeOptionalDate(patch.scheduledStartAt);
     }
+    if (patch.sealUntilStart !== undefined) setValues.sealUntilStart = Boolean(patch.sealUntilStart);
 
     const [updated] = await db
       .update(assessments)
@@ -958,6 +964,7 @@ export async function lookupAssessmentByCode(code: string) {
       exam_stakes: paper.examStakes,
       weight_percent: Number(paper.weightPercent ?? 100),
       scheduled_start_at: paper.scheduledStartAt ? paper.scheduledStartAt.toISOString() : null,
+      seal_until_start: Boolean(paper.sealUntilStart),
       global_context: paper.globalContext,
       ib_programme: paper.ibProgramme,
       focus_lock_enabled: paper.focusLockEnabled,
@@ -968,7 +975,9 @@ export async function lookupAssessmentByCode(code: string) {
       question_count: gradableQs.length,
       total_marks: gradableQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
     };
-    return redactPreviewForScheduledTest(rawPreview);
+    return redactPreviewForScheduledTest(rawPreview, Date.now(), {
+      sealed: Boolean(paper.sealUntilStart),
+    });
   } catch (error) {
     throw wrapDbError('lookup assessment', error);
   }
@@ -1271,13 +1280,18 @@ export async function getAttemptExamBundle(studentUid: string, attemptId: string
 
     // Strip answer keys/explanations while in progress unless published or practice review
     const sanitizedQs = randomized.questions.map(({ answer_key: _ak, lock_position: _lp, randomize_values: _rv, ...rest }) => rest);
+    const sealed = shouldSealExamBundle({
+      sealUntilStart: paper.sealUntilStart,
+      attemptStatus: attempt.status,
+    });
 
     return {
       attempt,
+      sealed,
       assessment: {
         id: paper.id,
         title: paper.title,
-        instructions: paper.instructions,
+        instructions: sealed ? '' : paper.instructions,
         duration_minutes: paper.durationMinutes,
         auto_submit: paper.autoSubmit,
         delivery_mode: paper.deliveryMode,
@@ -1285,6 +1299,7 @@ export async function getAttemptExamBundle(studentUid: string, attemptId: string
         exam_stakes: paper.examStakes,
         weight_percent: Number(paper.weightPercent ?? 100),
         scheduled_start_at: paper.scheduledStartAt ? paper.scheduledStartAt.toISOString() : null,
+        seal_until_start: Boolean(paper.sealUntilStart),
         reference_files: Array.isArray(paper.referenceFilesJson) ? paper.referenceFilesJson : [],
         global_context: paper.globalContext,
         ib_programme: paper.ibProgramme,
@@ -1292,14 +1307,16 @@ export async function getAttemptExamBundle(studentUid: string, attemptId: string
         max_focus_warnings: paper.maxFocusWarnings,
         block_clipboard: paper.blockClipboard,
       },
-      questions: sanitizedQs,
-      responses: respRows.map((r) => ({
-        question_id: r.questionId,
-        answer: r.answerJson,
-        flagged: r.flagged,
-        confidence_wager: r.confidenceWager ?? null,
-        telemetry: r.telemetryJson || { hoverMs: 0, focusMs: 0, backspaces: 0, edits: 0 },
-      })),
+      questions: sealed ? [] : sanitizedQs,
+      responses: sealed
+        ? []
+        : respRows.map((r) => ({
+            question_id: r.questionId,
+            answer: r.answerJson,
+            flagged: r.flagged,
+            confidence_wager: r.confidenceWager ?? null,
+            telemetry: r.telemetryJson || { hoverMs: 0, focusMs: 0, backspaces: 0, edits: 0 },
+          })),
     };
   } catch (error) {
     throw wrapDbError('load exam bundle', error);

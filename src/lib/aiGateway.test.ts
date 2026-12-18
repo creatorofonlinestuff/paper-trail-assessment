@@ -8,6 +8,8 @@ import {
   formatFriendlyProviderError,
   getModelRegistry,
   isGemini4Model,
+  readProviderKey,
+  resolveProviderChain,
 } from '../server/aiGateway.ts';
 
 test('model registry contains zero retired gemini-2.5-flash identifiers', () => {
@@ -95,4 +97,57 @@ test('buildGeminiCallConfig sets LOW/MEDIUM thinkingLevel on Gemini 4 and omits 
   });
   assert.equal(liteCfg.thinkingConfig, undefined);
   assert.equal(liteCfg.temperature, 0.2);
+});
+
+test('resolveProviderChain keeps every configured provider as a fallback, not just the curated task chain', () => {
+  const keys = ['GEMINI_API_KEY', 'MISTRAL_API_KEY', 'DEEPSEEK_API_KEY', 'ANTHROPIC_API_KEY'];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  process.env.MISTRAL_API_KEY = 'test-mistral-key';
+  process.env.DEEPSEEK_API_KEY = 'test-deepseek-key';
+  delete process.env.ANTHROPIC_API_KEY;
+  try {
+    const chain = resolveProviderChain('diagram_analysis', 'auto', false, 'pinned');
+    assert.ok(chain.includes('gemini'));
+    assert.ok(chain.includes('mistral'), 'mistral is not in the diagram chain but must still be a fallback');
+    assert.ok(chain.includes('deepseek'), 'deepseek is not in the diagram chain but must still be a fallback');
+    assert.equal(chain.includes('anthropic'), false, 'unconfigured providers stay out');
+    assert.equal(new Set(chain).size, chain.length, 'no provider is duplicated');
+
+    const visionChain = resolveProviderChain('general_reasoning', 'auto', true, 'pinned');
+    const registry = getModelRegistry();
+    assert.ok(visionChain.every((id) => registry[id].vision), 'vision requests still exclude text-only providers');
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+});
+
+
+test('readProviderKey tolerates dashboard aliases and skips placeholders', () => {
+  const keys = ['OPENAI_API_KEY', 'OPENAI', 'OpenAI'];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    assert.equal(readProviderKey('OPENAI_API_KEY'), '');
+
+    process.env.OPENAI_API_KEY = 'placeholder';
+    process.env.OPENAI = 'sk-alias-valid-key-123';
+    assert.equal(readProviderKey('OPENAI_API_KEY'), 'sk-alias-valid-key-123');
+
+    process.env.OPENAI_API_KEY = 'sk-exact-valid-key-456';
+    assert.equal(readProviderKey('OPENAI_API_KEY'), 'sk-exact-valid-key-456');
+
+    process.env.OPENAI_API_KEY = '[SENSITIVE]';
+    delete process.env.OPENAI;
+    process.env.OpenAI = 'sk-titlecase-valid-key-789';
+    assert.equal(readProviderKey('OPENAI_API_KEY'), 'sk-titlecase-valid-key-789');
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
 });

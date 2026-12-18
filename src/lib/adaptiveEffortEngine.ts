@@ -17,7 +17,7 @@ import {
   buildSessionInteractionSeriesFromBlocks,
   computeInteractionIntensityDerivatives,
   type InteractionSample,
-} from '../utils/aiAnalysis';
+} from '../utils/aiAnalysis.ts';
 
 export type EffortQuadrantId =
   | 'breakthrough_mastery'

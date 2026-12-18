@@ -77,6 +77,35 @@ function decryptRnCryptorPayload(payload: Buffer, passwordVariants: string[]): B
   return null;
 }
 
+/**
+ * Encrypt a .seb config XML into SEB's password-protected format:
+ * a `pswd` header followed by an RNCryptor v3 payload (PBKDF2-SHA1 keys,
+ * AES-256-CBC, HMAC-SHA256). The plist is gzipped first, matching the
+ * SEB Config Tool. Safe Exam Browser prompts for this password on open.
+ */
+export function encryptSebConfigXml(xml: string, password: string): Buffer {
+  const clean = String(password || '');
+  if (!clean) throw new Error('A password is required to encrypt a .seb config.');
+  if (!xml || !String(xml).includes('<plist')) {
+    throw new Error('Refusing to encrypt an invalid .seb plist.');
+  }
+  const plaintext = zlib.gzipSync(Buffer.from(String(xml), 'utf8'));
+  const version = 3;
+  const options = 1;
+  const encSalt = crypto.randomBytes(8);
+  const hmacSalt = crypto.randomBytes(8);
+  const iv = crypto.randomBytes(16);
+  const pwdBuf = Buffer.from(clean, 'utf8');
+  const encKey = crypto.pbkdf2Sync(pwdBuf, encSalt, 10000, 32, 'sha1');
+  const hmacKey = crypto.pbkdf2Sync(pwdBuf, hmacSalt, 10000, 32, 'sha1');
+  const cipher = crypto.createCipheriv('aes-256-cbc', encKey, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const header = Buffer.from([version, options]);
+  const macInput = Buffer.concat([header, encSalt, hmacSalt, iv, ciphertext]);
+  const mac = crypto.createHmac('sha256', hmacKey).update(macInput).digest();
+  return Buffer.concat([Buffer.from('pswd', 'ascii'), macInput, mac]);
+}
+
 export interface InspectedSebFileResult {
   ok: boolean;
   isEncrypted: boolean;

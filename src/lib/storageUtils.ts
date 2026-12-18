@@ -189,30 +189,59 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
   }
 }
 
+const MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function compressImageToDataUrl(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
-    throw new Error('Select a PNG, JPG, GIF, or WebP image.');
+    throw new Error('Select a PNG, JPG, GIF, WebP, or SVG image.');
   }
-  if (file.size > 6 * 1024 * 1024) {
-    throw new Error('Choose an image smaller than 6 MB.');
+  if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+    throw new Error('Choose an image smaller than 25 MB.');
   }
+
+  if (file.type === 'image/svg+xml') {
+    const svgText = await file.text();
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`;
+  }
+
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not decode this image file.'));
+      el.onerror = () =>
+        reject(
+          new Error(
+            'Could not decode this image. If it is a HEIC/HEIF photo, export it as JPG or PNG first.',
+          ),
+        );
       el.src = objectUrl;
     });
-    const maxWidth = 1200;
+
+    // Small images keep their original format (and GIF animation).
+    if (file.size <= 1.2 * 1024 * 1024 && (img.width <= 1400 || file.type === 'image/gif')) {
+      return await readFileAsDataUrl(file);
+    }
+
+    const maxWidth = 1600;
     const scale = img.width > maxWidth ? maxWidth / img.width : 1;
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(img.width * scale));
     canvas.height = Math.max(1, Math.round(img.height * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas image processing is unavailable.');
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const quality = file.type === 'image/png' ? undefined : 0.85;
+    const quality = file.type === 'image/png' ? undefined : 0.82;
     const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
     return canvas.toDataURL(outType, quality);
   } finally {

@@ -14,6 +14,7 @@ import type { SebPreflightReport } from '../lib/sebPreflight';
 import { Button } from './UI';
 
 const PUBLIC_ORIGIN_KEY = 'papertrail:seb-public-origin:v1';
+const CONFIG_PASSWORD_KEY = 'papertrail:seb-config-password:v1';
 
 function suggestPublicOrigin(): string {
   if (typeof window === 'undefined') return '';
@@ -61,6 +62,13 @@ export function SebPreflightCard({
   const [report, setReport] = useState<(SebPreflightReport & { quitUrl?: string }) | null>(null);
   const [err, setErr] = useState('');
   const [publicOriginInput, setPublicOriginInput] = useState<string>(() => suggestPublicOrigin());
+  const [configPassword, setConfigPassword] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(CONFIG_PASSWORD_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [testingDownload, setTestingDownload] = useState(false);
   const [downloadStatus, setDownloadStatus] = useState<{
     ok: boolean;
@@ -82,6 +90,14 @@ export function SebPreflightCard({
     try {
       if (val.trim()) window.localStorage.setItem(PUBLIC_ORIGIN_KEY, val.trim());
       else window.localStorage.removeItem(PUBLIC_ORIGIN_KEY);
+    } catch {}
+  };
+
+  const updateConfigPassword = (val: string) => {
+    setConfigPassword(val);
+    try {
+      if (val.trim()) window.localStorage.setItem(CONFIG_PASSWORD_KEY, val.trim());
+      else window.localStorage.removeItem(CONFIG_PASSWORD_KEY);
     } catch {}
   };
 
@@ -122,18 +138,36 @@ export function SebPreflightCard({
     const endpoint = clean
       ? `/api/seb/config/${encodeURIComponent(clean)}${originQs}`
       : `/api/seb/universal.seb${originQs}`;
+    const password = configPassword.trim();
     try {
-      const resp = await fetch(endpoint, { cache: 'no-store' });
-      const text = await resp.text();
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${text.slice(0, 120)}`);
-      const isValidPlist = text.includes('<plist') && text.includes('startURL');
-      if (!isValidPlist) {
-        throw new Error('Response did not contain a valid SEB XML plist (<plist> / startURL).');
+      const resp = await fetch(endpoint, {
+        cache: 'no-store',
+        headers: password ? { 'X-SEB-Config-Password': password } : undefined,
+      });
+      if (!resp.ok) {
+        const errorText = await resp.text().catch(() => '');
+        throw new Error(`HTTP ${resp.status}: ${errorText.slice(0, 120)}`);
       }
-      const match = text.match(/<key>startURL<\/key>\s*<string>([^<]+)<\/string>/i);
-      const startUrl = match ? match[1] : '';
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      let message = '';
+      if (password) {
+        const header = new TextDecoder('latin1').decode(bytes.subarray(0, 4));
+        if (header !== 'pswd' && header !== 'pwcc') {
+          throw new Error('Response was not a password-encrypted .seb payload.');
+        }
+        message = `Verified password-encrypted .seb payload (${bytes.length} bytes). Safe Exam Browser will prompt for your config password on open.`;
+      } else {
+        const text = new TextDecoder().decode(bytes);
+        const isValidPlist = text.includes('<plist') && text.includes('startURL');
+        if (!isValidPlist) {
+          throw new Error('Response did not contain a valid SEB XML plist (<plist> / startURL).');
+        }
+        const match = text.match(/<key>startURL<\/key>\s*<string>([^<]+)<\/string>/i);
+        const startUrl = match ? match[1] : '';
+        message = `Verified valid .seb XML plist (${text.length} bytes).${startUrl ? ` Target: ${startUrl}` : ''}`;
+      }
       if (triggerFileDownload) {
-        const blob = new Blob([text], { type: 'application/seb' });
+        const blob = new Blob([bytes], { type: 'application/seb' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -143,10 +177,7 @@ export function SebPreflightCard({
         a.remove();
         URL.revokeObjectURL(url);
       }
-      setDownloadStatus({
-        ok: true,
-        message: `Verified valid .seb XML plist (${text.length} bytes).${startUrl ? ` Target: ${startUrl}` : ''}`,
-      });
+      setDownloadStatus({ ok: true, message });
     } catch (e: any) {
       setDownloadStatus({
         ok: false,
@@ -234,6 +265,32 @@ export function SebPreflightCard({
           {isDevHost
             ? 'Detected private preview URL (ais-dev-*). We pre-suggested your shared public URL (ais-pre-*) so Safe Exam Browser can load on student devices without sign-in errors.'
             : 'Optional: point exported .seb files at your published HTTPS domain if authoring from a staging or local address.'}
+        </small>
+      </div>
+
+      <div className="seb-origin-override">
+        <label htmlFor="seb-config-password-input">
+          <ShieldCheck size={13} aria-hidden="true" /> Config password (optional)
+        </label>
+        <div className="seb-origin-row">
+          <input
+            id="seb-config-password-input"
+            type="password"
+            autoComplete="new-password"
+            placeholder="Encrypt downloaded .seb files"
+            value={configPassword}
+            onChange={(e) => updateConfigPassword(e.target.value)}
+          />
+          {configPassword && (
+            <button type="button" className="chatbot-subtle-link" onClick={() => updateConfigPassword('')}>
+              Clear
+            </button>
+          )}
+        </div>
+        <small>
+          When set, downloaded .seb files are encrypted in SEB&apos;s native password-protected format
+          (AES-256-CBC + HMAC-SHA256). Students must enter this password when opening the file in Safe
+          Exam Browser.
         </small>
       </div>
 

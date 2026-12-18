@@ -1,7 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { GoogleGenAI, Type } from '@google/genai';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { requireAuth, verifyPapertrailToken, type AuthedRequest } from '../middleware/auth.ts';
@@ -32,6 +31,14 @@ import {
   type VerifiedYouTubeVideo,
 } from './youtubeService.ts';
 import { MARKING_LEDGER_PROTOCOL, STIMULUS_MEDIA_AUTHORING_DIRECTIVE } from '../lib/paperUtils.ts';
+import { buildBoardAuthenticityDirective } from '../lib/boardAuthenticity.ts';
+import { runAdaptiveTrainingFallback } from '../lib/adaptiveTrainingFallback.ts';
+import { resolvePythonBin, runPythonScript } from './pythonRuntime.ts';
+import {
+  buildStudentVaultEntryFromRequest,
+  buildVaultContextDirective,
+  normalizeStudentVaultState,
+} from '../lib/studentVaultContext.ts';
 
 function parseEnvAdminEmails(): string[] {
   const raw = String(process.env.ADMIN_EMAILS || '').trim();
@@ -430,6 +437,9 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     const safeSwatches = Array.isArray(taste?.recentHexSwatches)
       ? taste.recentHexSwatches.slice(0, 10).map((s: any) => normalizeHex(String(s || ''), '#14100E'))
       : [];
+    const paletteContext = req.body?.context && typeof req.body.context === 'object' ? req.body.context : {};
+    const subjectHint = String(paletteContext.subject || req.body?.subject || '').trim().slice(0, 80);
+    const roleHint = String(paletteContext.role || req.body?.role || '').trim().slice(0, 40);
 
     const buildLocalTasteFallback = (reasonText: string) => {
       const leadAccent = normalizeHex(seedHex || safeSwatches[safeSwatches.length - 1] || '#B88635', '#B88635');
@@ -519,6 +529,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     try {
       const prompt =
         `Generate 3 distinctive, calm, museum/editorial-grade UI color palettes tailored ONLY to these explicit color taste signals (no personal data).\n` +
+        `Product: Papertrail academic assessment studio${subjectHint ? ` for ${subjectHint}` : ''}${roleHint ? ` (${roleHint})` : ''}. Aim for a scholarly publication feel: warm paper, dense ink, brass/gold accents, sage/mint success cues, muted terracotta warnings. No generic SaaS purple or neon.\n` +
         `Preferred mode: ${requestedMode.slice(0, 20)}\n` +
         `Average warmth (-1 cool .. +1 warm): ${Number(taste?.averageWarmth ?? 0.1).toFixed(2)}\n` +
         `Average saturation (0..1): ${Number(taste?.averageSaturation ?? 0.45).toFixed(2)}\n` +
@@ -531,7 +542,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         `- Return strictly 6-digit hex codes (#RRGGBB).\n` +
         `- Avoid garish neon, lime-yellow glare, or generic purple-cyan gradients. Design refined, readable academic/studio themes.\n` +
         `- Ensure canvas and surface have a subtle elevation step (dark: <=10% brightness delta; light: <=5% delta).\n` +
-        `- Ensure ink has >=7:1 contrast on canvas and accent has >=4.5:1 contrast against button label text.\n` +
+        `- Every palette MUST pass WCAG AA: ink-on-canvas >= 7:1, ink-on-surface >= 4.5:1, accent-on-surface >= 3:1, and button label on accent >= 4.5:1.\n` +
         `- Make 2 palettes match the user's preferred mode and 1 offer a thoughtful fresh complement.\n` +
         `Return JSON: { "rationale": string, "palettes": [{ "name": string, "subtitle": string, "mode": "dark"|"light", "canvas": "#RRGGBB", "surface": "#RRGGBB", "accent": "#RRGGBB", "ink": "#RRGGBB", "whyItFits": string }] }`;
 
@@ -589,13 +600,23 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         };
       });
 
-      if (palettes.length === 0) {
-        res.json(
-          buildLocalTasteFallback(
-            'Smart help is busy right now. Here are 3 ready-to-use palettes. We\'ll improve them in the background and let you know.',
-          ),
+      const aaPalettes = palettes
+        .filter((palette: any) => palette?.contrastReport?.passesAA)
+        .sort(
+          (a: any, b: any) =>
+            Number(b.contrastReport?.inkOnCanvas || 0) - Number(a.contrastReport?.inkOnCanvas || 0),
         );
-        return;
+      const localFallback = buildLocalTasteFallback(
+        'Smart help is busy right now. Here are 3 ready-to-use palettes. We\'ll improve them in the background and let you know.',
+      );
+      const merged: any[] = [];
+      const seenPaletteKeys = new Set<string>();
+      for (const candidate of [...aaPalettes, ...(localFallback.palettes || [])]) {
+        const key = `${candidate.canvas}|${candidate.accent}`;
+        if (seenPaletteKeys.has(key)) continue;
+        seenPaletteKeys.add(key);
+        merged.push(candidate);
+        if (merged.length >= 3) break;
       }
 
       res.json({
@@ -603,7 +624,13 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         provider: gw.provider,
         model: gw.model,
         rationale: String(parsed?.rationale || 'Adapted strictly from your selected hex swatches.').slice(0, 260),
-        palettes,
+        palettes: merged,
+        quality: {
+          aiGenerated: palettes.length,
+          aaVerified: merged.filter((palette) => palette?.contrastReport?.passesAA).length,
+          rejectedLowContrast: palettes.length - aaPalettes.length,
+        },
+        degraded: aaPalettes.length === 0,
       });
     } catch {
       res.json(
@@ -675,57 +702,32 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
 
       const pythonDir = path.resolve(process.cwd(), 'python');
       const scriptPath = path.resolve(pythonDir, 'adaptive_engine.py');
-      if (!scriptPath.startsWith(pythonDir + path.sep) || !fs.existsSync(scriptPath)) {
-        res.status(500).json({ error: 'Python adaptive engine script is unavailable on the server.' });
+      const pythonBin = resolvePythonBin();
+      const scriptReady = scriptPath.startsWith(pythonDir + path.sep) && fs.existsSync(scriptPath);
+      if (!pythonBin || !scriptReady) {
+        const fallback = runAdaptiveTrainingFallback(sanitized);
+        if (fallback.ok) {
+          res.json(fallback);
+          return;
+        }
+        res.status(503).json({ error: fallback.error });
         return;
       }
 
-      const stdout = await new Promise<string>((resolve, reject) => {
-        const proc = spawn('python3', [scriptPath], {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: false,
+      let stdout: string;
+      try {
+        stdout = await runPythonScript(scriptPath, sanitized, {
+          timeoutMs: 12000,
+          maxOutputBytes: 2_000_000,
         });
-        let out = '';
-        let err = '';
-        let done = false;
-        const timer = setTimeout(() => {
-          if (!done) {
-            done = true;
-            proc.kill('SIGKILL');
-            reject(new Error('Python adaptive engine timed out.'));
-          }
-        }, 12000);
-
-        proc.stdout.on('data', (chunk: Buffer) => {
-          out += chunk.toString('utf8');
-          if (out.length > 2_000_000 && !done) {
-            done = true;
-            clearTimeout(timer);
-            proc.kill('SIGKILL');
-            reject(new Error('Python adaptive output exceeded limit.'));
-          }
-        });
-        proc.stderr.on('data', (chunk: Buffer) => {
-          err += chunk.toString('utf8');
-        });
-        proc.on('error', (e) => {
-          clearTimeout(timer);
-          if (!done) {
-            done = true;
-            reject(e);
-          }
-        });
-        proc.on('close', (code) => {
-          clearTimeout(timer);
-          if (!done) {
-            done = true;
-            if (code !== 0) reject(new Error(err.trim() || `Python exited with code ${code}`));
-            else resolve(out);
-          }
-        });
-        proc.stdin.write(JSON.stringify(sanitized));
-        proc.stdin.end();
-      });
+      } catch (pythonError: any) {
+        const fallback = runAdaptiveTrainingFallback(sanitized);
+        if (fallback.ok) {
+          res.json(fallback);
+          return;
+        }
+        throw pythonError;
+      }
 
       const parsed = JSON.parse(stdout);
       if (!parsed?.ok) {
@@ -1352,7 +1354,14 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         `3. Every question MUST include a concise traceabilityLine linking it back to its criterion and uploaded resource evidence.\n` +
         `4. Return JSON with keys: paperTitle (string), instructions (string), questions (array of { slotId, prompt, answerKey, rubric, traceabilityLine }).\n\n` +
         `LOCKED BLUEPRINT SLOTS:\n${slotManifest}\n\n` +
-        (resourceExcerpts ? `UPLOADED RESOURCE EXCERPTS:\n${resourceExcerpts}\n` : 'No resource excerpts provided; draw on rigorous board-authentic unseen stimulus.');
+        (resourceExcerpts ? `UPLOADED RESOURCE EXCERPTS:\n${resourceExcerpts}\n` : 'No resource excerpts provided; draw on rigorous board-authentic unseen stimulus.') +
+        `\n\n${buildBoardAuthenticityDirective({
+          board: programme,
+          programme,
+          subject: subjectName,
+          totalMarks: expectedTotal,
+          criteria: Array.from(new Set(slots.map((s) => s.criterionName).filter(Boolean))),
+        })}`;
 
       const gw = await completeJsonWithFallback<any>({
         task: 'exam_generation',
@@ -1596,6 +1605,18 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
             `\nFOLLOW-UP REFINEMENT INSTRUCTION: "${refinementInstruction}"\n`
           : '';
 
+      const vaultEntry = buildStudentVaultEntryFromRequest(req.body as Record<string, any>);
+      const vaultDirective = buildVaultContextDirective(
+        normalizeStudentVaultState(
+          req.body?.student_vault_state ??
+            req.body?.studentVaultState ??
+            req.body?.vault_context ??
+            req.body?.vaultContext ??
+            (vaultEntry ? [vaultEntry] : []),
+        ),
+        { purpose: 'maker' },
+      );
+
       const prompt =
         `You are an elite ${programme} Chief Examiner and autonomous exam designer.\n` +
         `The teacher wrote a detailed brief describing the EXACT exam layout, tasks, skills, and rigour they want. Follow their custom structure faithfully — do NOT force a generic template if they specified exact tasks (e.g., Task 1 Listening, Task 2 Listening, Task 3 Reading, Task 4 Reading, Task 5 Compare & Contrast 8 marks [4 listen + 4 read], Task 6 Writing 24 marks).\n\n` +
@@ -1622,7 +1643,15 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         `   - instructions (string)\n` +
         `   - layoutSummary (array of { sectionTitle: string, marks: number, estimatedMinutes: number, taskCount: number })\n` +
         `   - diffSummary (array of strings explaining key design decisions or refinement changes)\n` +
-        `   - questions (array of { slotId, sectionTitle, taskType, commandWord, marks, criterionLabel, aoTag, stimulusText, prompt, answerKey, rubric, traceabilityLine, topic })`;
+        `   - questions (array of { slotId, sectionTitle, taskType, commandWord, marks, criterionLabel, aoTag, stimulusText, prompt, answerKey, rubric, traceabilityLine, topic })` +
+        `\n\n${buildBoardAuthenticityDirective({
+          board: programme,
+          programme,
+          subject: subjectName,
+          totalMarks: targetTotalMarks,
+          criteria: criteriaList,
+        })}` +
+        (vaultDirective ? `\n\n${vaultDirective}` : '');
 
       const gw = await completeJsonWithFallback<any>({
         task: 'autonomous_blueprint',

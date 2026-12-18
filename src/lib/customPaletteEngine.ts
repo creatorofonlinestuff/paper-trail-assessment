@@ -75,6 +75,13 @@ export interface GeneratedPaletteTokens {
     inkOnSurface: number;
     onActionContrast: number;
     accentOnSurface: number;
+    mutedOnSurface: number;
+    mutedOnCanvas: number;
+    actionStrongOnActionSoft: number;
+    greenOnGreenSoft: number;
+    warningOnWarningSoft: number;
+    dangerOnDangerSoft: number;
+    asideMutedOnAside: number;
     passesAA: boolean;
   };
 }
@@ -283,18 +290,63 @@ export function buildCustomPaletteTokens(input: {
     ink = isDark ? '#F6F4EF' : '#11161D';
   }
 
-  const { accent, onAction } = solveActionContrast(rawAccent, surface);
-  const muted = solveMutedContrast(ink, surface, canvas, isDark);
+  const solvedAction = solveActionContrast(rawAccent, surface);
+  let accent = solvedAction.accent;
+  let onAction = solvedAction.onAction;
+  if (contrastRatio(accent, surface) < 3) {
+    const target = detectModeFromHex(surface) === 'dark' ? '#FFFFFF' : '#000000';
+    const darkInk = '#11161D';
+    const lightInk = '#FAF8F5';
+    for (let step = 1; step <= 24; step += 1) {
+      const candidate = mixHex(accent, target, step * 0.05);
+      const text =
+        contrastRatio(darkInk, candidate) >= contrastRatio(lightInk, candidate) ? darkInk : lightInk;
+      if (contrastRatio(candidate, surface) >= 3 && contrastRatio(text, candidate) >= 4.5) {
+        accent = candidate;
+        onAction = text;
+        break;
+      }
+    }
+  }
   const soft = isDark ? mixHex(surface, '#FFFFFF', 0.055) : mixHex(canvas, ink, 0.045);
-  const line = isDark ? mixHex(surface, '#FFFFFF', 0.14) : mixHex(canvas, ink, 0.13);
-  const lineStrong = isDark ? mixHex(surface, '#FFFFFF', 0.25) : mixHex(canvas, ink, 0.25);
+  const line = isDark ? mixHex(surface, '#FFFFFF', 0.16) : mixHex(canvas, ink, 0.16);
+  const lineStrong = isDark ? mixHex(surface, '#FFFFFF', 0.3) : mixHex(canvas, ink, 0.3);
 
-  const actionStrong = isDark ? mixHex(accent, '#FFFFFF', 0.18) : mixHex(accent, '#000000', 0.18);
+  const ensureContrast = (foreground: string, background: string, minRatio: number): string => {
+    if (contrastRatio(foreground, background) >= minRatio) return foreground;
+    const target = detectModeFromHex(background) === 'dark' ? '#FFFFFF' : '#000000';
+    let candidate = foreground;
+    for (let step = 1; step <= 24; step += 1) {
+      candidate = mixHex(foreground, target, step * 0.04);
+      if (contrastRatio(candidate, background) >= minRatio) return candidate;
+    }
+    return candidate;
+  };
+
+  const muted = ensureContrast(solveMutedContrast(ink, surface, canvas, isDark), soft, 4.5);
   const actionSoft = isDark ? mixHex(surface, accent, 0.22) : mixHex('#FFFFFF', accent, 0.14);
+  const actionStrong = ensureContrast(
+    isDark ? mixHex(accent, '#FFFFFF', 0.18) : mixHex(accent, '#000000', 0.18),
+    actionSoft,
+    4.5,
+  );
 
   const asideBg = isDark ? mixHex(canvas, '#000000', 0.34) : mixHex(ink, accent, 0.14);
   const asideInk = '#F8F7F4';
-  const asideMuted = mixHex('#F8F7F4', asideBg, 0.26);
+  const asideMuted = ensureContrast(mixHex('#F8F7F4', asideBg, 0.26), asideBg, 4.5);
+
+  const green = isDark ? '#68CFA0' : '#146C4A';
+  const greenSoft = isDark ? '#133126' : '#E2F4EB';
+  const greenDark = ensureContrast(isDark ? '#CBEFE0' : '#0E5037', greenSoft, 4.5);
+  const mint = isDark ? '#68CFA0' : '#2C8C68';
+  const berry = isDark ? mixHex(accent, '#D98E46', 0.35) : mixHex(accent, '#8C4320', 0.3);
+  const berrySoft = isDark ? mixHex(canvas, '#8C4320', 0.26) : '#FBEDE1';
+  const berryDark = ensureContrast(isDark ? '#FCEAD0' : '#6A2E14', berrySoft, 4.5);
+  const warningSoft = isDark ? '#362A10' : '#FDF1DA';
+  const warning = ensureContrast(isDark ? '#ECC05E' : '#945608', warningSoft, 4.5);
+  const gold = ensureContrast(isDark ? '#E3B258' : '#A66312', soft, 3);
+  const dangerSoft = isDark ? '#3F181E' : '#FCE6E6';
+  const danger = ensureContrast(isDark ? '#F498A0' : '#A62126', dangerSoft, 4.5);
 
   const { r: pr, g: pg, b: pb } = hexToRgb(canvas);
   const topbarBg = `rgba(${pr}, ${pg}, ${pb}, 0.94)`;
@@ -303,6 +355,13 @@ export function buildCustomPaletteTokens(input: {
   const inkOnSurface = contrastRatio(ink, surface);
   const onActionContrast = contrastRatio(onAction, accent);
   const accentOnSurface = contrastRatio(accent, surface);
+  const mutedOnSurface = contrastRatio(muted, surface);
+  const mutedOnCanvas = contrastRatio(muted, canvas);
+  const actionStrongOnActionSoft = contrastRatio(actionStrong, actionSoft);
+  const greenOnGreenSoft = contrastRatio(greenDark, greenSoft);
+  const warningOnWarningSoft = contrastRatio(warning, warningSoft);
+  const dangerOnDangerSoft = contrastRatio(danger, dangerSoft);
+  const asideMutedOnAside = contrastRatio(asideMuted, asideBg);
 
   return {
     '--paper': canvas,
@@ -320,25 +379,43 @@ export function buildCustomPaletteTokens(input: {
     '--aside-bg': asideBg,
     '--aside-ink': asideInk,
     '--aside-muted': asideMuted,
-    '--green': isDark ? '#68CFA0' : '#146C4A',
-    '--green-dark': isDark ? '#CBEFE0' : '#0E5037',
-    '--green-soft': isDark ? '#133126' : '#E2F4EB',
-    '--mint': isDark ? '#68CFA0' : '#2C8C68',
-    '--berry': isDark ? mixHex(accent, '#D98E46', 0.35) : mixHex(accent, '#8C4320', 0.3),
-    '--berry-dark': isDark ? '#FCEAD0' : '#6A2E14',
-    '--berry-soft': isDark ? mixHex(canvas, '#8C4320', 0.26) : '#FBEDE1',
-    '--warning': isDark ? '#ECC05E' : '#945608',
-    '--warning-soft': isDark ? '#362A10' : '#FDF1DA',
-    '--gold': isDark ? '#E3B258' : '#A66312',
-    '--danger': isDark ? '#F498A0' : '#A62126',
-    '--danger-soft': isDark ? '#3F181E' : '#FCE6E6',
+    '--green': green,
+    '--green-dark': greenDark,
+    '--green-soft': greenSoft,
+    '--mint': mint,
+    '--berry': berry,
+    '--berry-dark': berryDark,
+    '--berry-soft': berrySoft,
+    '--warning': warning,
+    '--warning-soft': warningSoft,
+    '--gold': gold,
+    '--danger': danger,
+    '--danger-soft': dangerSoft,
     colorScheme: mode,
     contrastReport: {
       inkOnCanvas,
       inkOnSurface,
       onActionContrast,
       accentOnSurface,
-      passesAA: inkOnCanvas >= 4.5 && inkOnSurface >= 4.5 && onActionContrast >= 4.5,
+      mutedOnSurface,
+      mutedOnCanvas,
+      actionStrongOnActionSoft,
+      greenOnGreenSoft,
+      warningOnWarningSoft,
+      dangerOnDangerSoft,
+      asideMutedOnAside,
+      passesAA:
+        inkOnCanvas >= 4.5 &&
+        inkOnSurface >= 4.5 &&
+        onActionContrast >= 4.5 &&
+        accentOnSurface >= 3 &&
+        mutedOnSurface >= 4.5 &&
+        mutedOnCanvas >= 4.5 &&
+        actionStrongOnActionSoft >= 4.5 &&
+        greenOnGreenSoft >= 4.5 &&
+        warningOnWarningSoft >= 4.5 &&
+        dangerOnDangerSoft >= 4.5 &&
+        asideMutedOnAside >= 4.5,
     },
   };
 }

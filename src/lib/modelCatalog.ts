@@ -12,6 +12,8 @@ export type CatalogProviderId =
   | 'openai'
   | 'mistral'
   | 'openrouter'
+  | 'groq'
+  | 'deepseek'
   | 'local';
 
 export type ModelTier = 'fast' | 'balanced' | 'advanced' | 'deep';
@@ -90,6 +92,8 @@ export const PROVIDER_GROUP_LABELS: Record<Exclude<CatalogProviderId, 'local'>, 
   openai: 'OpenAI',
   mistral: 'Mistral AI',
   openrouter: 'OpenRouter',
+  groq: 'Groq',
+  deepseek: 'DeepSeek',
 };
 
 export const RETIRED_MODEL_PATTERN =
@@ -380,6 +384,44 @@ export const MODEL_CATALOG: CatalogModelEntry[] = [
     supportsVision: true,
     supportsSearch: false,
     supportsStructured: true,
+    allowedForStudentChat: true,
+    allowedForGrading: true,
+    supportedTasks: ['paper_creation', 'grading', 'feedback', 'chat'],
+  },
+
+  // Groq
+  {
+    id: 'llama-3.3-70b-versatile',
+    provider: 'groq',
+    providerLabel: 'Groq',
+    displayName: 'Llama 3.3 70B (Groq)',
+    tier: 'fast',
+    summary: 'Open-weight Llama model served on Groq LPUs for very low latency.',
+    bestFor: 'Fast drafts & chat',
+    speed: 'instant',
+    supportsVision: false,
+    supportsSearch: false,
+    supportsStructured: true,
+    isDefaultForProvider: true,
+    allowedForStudentChat: true,
+    allowedForGrading: false,
+    supportedTasks: ['paper_creation', 'feedback', 'chat'],
+  },
+
+  // DeepSeek
+  {
+    id: 'deepseek-chat',
+    provider: 'deepseek',
+    providerLabel: 'DeepSeek',
+    displayName: 'DeepSeek Chat',
+    tier: 'balanced',
+    summary: 'Cost-efficient reasoning model for structured text generation.',
+    bestFor: 'Reasoning on a budget',
+    speed: 'fast',
+    supportsVision: false,
+    supportsSearch: false,
+    supportsStructured: true,
+    isDefaultForProvider: true,
     allowedForStudentChat: true,
     allowedForGrading: true,
     supportedTasks: ['paper_creation', 'grading', 'feedback', 'chat'],

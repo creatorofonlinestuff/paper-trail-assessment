@@ -32,7 +32,7 @@ export interface AdvancedToolCommonParams {
   subject?: string;
   board?: string;
   programme?: string;
-  preferredProvider?: 'auto' | 'gemini' | 'openai' | 'mistral' | 'anthropic' | 'openrouter';
+  preferredProvider?: 'auto' | 'gemini' | 'openai' | 'mistral' | 'anthropic' | 'openrouter' | 'groq' | 'deepseek';
 }
 
 export function reviewItemQuality(params: AdvancedToolCommonParams & { items: any[]; strictness?: string }) {

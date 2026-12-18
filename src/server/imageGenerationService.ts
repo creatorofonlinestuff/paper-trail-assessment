@@ -2,10 +2,11 @@
  * Multi-provider exam-figure image generation.
  *
  * Priority order (configurable):
- *  1. OpenRouter image-capable chat models (OPENROUTER_API_KEY) — reuses the key
+ *  1. OpenRouter image-capable chat models (OPENROUTER_API_KEY) - reuses the key
  *     the teacher already configured and auto-skips unavailable model slugs.
  *  2. Google Gemini image models (GEMINI_API_KEY).
- *  3. Deterministic local SVG diagram (always available, zero quota).
+ *  3. OpenAI image models (OPENAI_API_KEY).
+ *  4. Deterministic local SVG diagram (always available, zero quota).
  *
  * The service never throws for a generation failure: callers always receive a
  * usable figure plus metadata describing which provider actually served it.
@@ -15,7 +16,7 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import { generateSvgDiagramSvg } from '../lib/customExamGeneratorEngine.ts';
 import { REFERENCE_FIGURE_AUTHORING_DIRECTIVE } from '../lib/promptNuance.ts';
 
-export type ImageGenProvider = 'openrouter' | 'gemini' | 'svg';
+export type ImageGenProvider = 'openrouter' | 'gemini' | 'openai' | 'svg';
 
 export interface GenerateAssessmentImageInput {
   prompt: string;
@@ -24,7 +25,7 @@ export interface GenerateAssessmentImageInput {
   caption?: string;
   aspect?: 'landscape' | 'square' | 'portrait';
   seed?: number;
-  preferredProvider?: 'auto' | 'openrouter' | 'gemini';
+  preferredProvider?: 'auto' | 'openrouter' | 'gemini' | 'openai';
   timeoutMs?: number;
 }
 
@@ -53,18 +54,35 @@ function envModelList(envKey: string, defaults: string[]): string[] {
   return cleaned.length ? Array.from(new Set([...cleaned, ...defaults])) : defaults;
 }
 
-export function getImageGenerationModels(): { openrouter: string[]; gemini: string[] } {
+export function getImageGenerationModels(): { openrouter: string[]; gemini: string[]; openai: string[] } {
   return {
     openrouter: envModelList('OPENROUTER_IMAGE_MODEL', [
       'google/gemini-2.5-flash-image-preview',
       'google/gemini-2.5-flash-image',
     ]),
     gemini: envModelList('GEMINI_IMAGE_MODEL', ['gemini-2.5-flash-image']),
+    openai: envModelList('OPENAI_IMAGE_MODEL', ['gpt-image-1', 'dall-e-3']),
   };
 }
 
 export function isImageGenerationConfigured(): boolean {
-  return isKeyConfigured('OPENROUTER_API_KEY') || isKeyConfigured('GEMINI_API_KEY');
+  return (
+    isKeyConfigured('OPENROUTER_API_KEY') ||
+    isKeyConfigured('GEMINI_API_KEY') ||
+    isKeyConfigured('OPENAI_API_KEY')
+  );
+}
+
+export function resolveImageProviderOrder(
+  preference: 'auto' | 'openrouter' | 'gemini' | 'openai',
+  configured: { openrouter: boolean; gemini: boolean; openai: boolean },
+): Array<'openrouter' | 'gemini' | 'openai'> {
+  const all: Array<'openrouter' | 'gemini' | 'openai'> = ['openrouter', 'gemini', 'openai'];
+  const available = all.filter((provider) => configured[provider]);
+  if (preference === 'auto') return available;
+  return available.includes(preference)
+    ? [preference, ...available.filter((provider) => provider !== preference)]
+    : available;
 }
 
 function normalizeImageDataUrl(raw: unknown, mimeHint = 'image/png'): string {
@@ -221,6 +239,65 @@ async function generateWithGemini(
   throw new Error(lastError);
 }
 
+export function extractOpenAIImage(payload: any): string {
+  const entry = Array.isArray(payload?.data) ? payload.data[0] : null;
+  if (!entry) return '';
+  if (entry?.b64_json) return normalizeImageDataUrl(entry.b64_json, 'image/png');
+  if (entry?.url) return normalizeImageDataUrl(entry.url);
+  return '';
+}
+
+async function generateWithOpenAI(
+  prompt: string,
+  timeoutMs: number,
+  aspect: GenerateAssessmentImageInput['aspect'],
+): Promise<{ imageDataUrl: string; model: string }> {
+  const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  if (!apiKey) throw new Error('OPENAI_API_KEY not configured');
+  const models = getImageGenerationModels().openai;
+  let lastError = 'OpenAI image generation unavailable';
+  for (const model of models) {
+    const size = /dall-e-3/i.test(model)
+      ? aspect === 'portrait'
+        ? '1024x1792'
+        : aspect === 'square'
+          ? '1024x1024'
+          : '1792x1024'
+      : aspect === 'portrait'
+        ? '1024x1536'
+        : aspect === 'square'
+          ? '1024x1024'
+          : '1536x1024';
+    try {
+      const resp = await withTimeout(
+        fetch('https://api.openai.com/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({ model, prompt, size, n: 1 }),
+          signal: AbortSignal.timeout(timeoutMs),
+        }),
+        timeoutMs + 500,
+        `OpenAI image (${model})`,
+      );
+      if (!resp.ok) {
+        const body = await resp.text().catch(() => '');
+        lastError = `HTTP ${resp.status}: ${body.slice(0, 160)}`;
+        continue;
+      }
+      const payload = await resp.json();
+      const imageDataUrl = extractOpenAIImage(payload);
+      if (imageDataUrl) return { imageDataUrl, model };
+      lastError = 'OpenAI returned no image';
+    } catch (err: any) {
+      lastError = String(err?.message || 'OpenAI image request failed');
+    }
+  }
+  throw new Error(lastError);
+}
+
 /**
  * Generates one exam-appropriate figure. Always resolves with an image; when
  * every hosted provider fails it returns a deterministic SVG diagram instead.
@@ -243,26 +320,21 @@ export async function generateAssessmentImage(
   const prompt = buildFigurePrompt(input);
   const timeoutMs = Math.max(6_000, Math.min(45_000, Number(input.timeoutMs) || 20_000));
   const preference = input.preferredProvider || 'auto';
-  const hasOpenRouter = isKeyConfigured('OPENROUTER_API_KEY');
-  const hasGemini = isKeyConfigured('GEMINI_API_KEY');
-
-  const order: Array<'openrouter' | 'gemini'> = [];
-  if (preference === 'openrouter' && hasOpenRouter) order.push('openrouter');
-  if (preference === 'gemini' && hasGemini) order.push('gemini');
-  if (preference === 'auto') {
-    if (hasOpenRouter) order.push('openrouter');
-    if (hasGemini) order.push('gemini');
-  }
-  if (!order.length) {
-    if (hasOpenRouter) order.push('openrouter');
-    if (hasGemini) order.push('gemini');
-  }
+  const order = resolveImageProviderOrder(preference, {
+    openrouter: isKeyConfigured('OPENROUTER_API_KEY'),
+    gemini: isKeyConfigured('GEMINI_API_KEY'),
+    openai: isKeyConfigured('OPENAI_API_KEY'),
+  });
 
   const failures: string[] = [];
   for (const provider of order) {
     try {
       if (provider === 'openrouter') {
         const out = await generateWithOpenRouter(prompt, timeoutMs);
+        return { imageDataUrl: out.imageDataUrl, provider, model: out.model, fallbackUsed: false };
+      }
+      if (provider === 'openai') {
+        const out = await generateWithOpenAI(prompt, timeoutMs, input.aspect);
         return { imageDataUrl: out.imageDataUrl, provider, model: out.model, fallbackUsed: false };
       }
       const out = await generateWithGemini(prompt, timeoutMs);
@@ -276,7 +348,7 @@ export async function generateAssessmentImage(
   return {
     ...fallback,
     notice: failures.length
-      ? `Hosted image generation unavailable (${failures[0]}); used the built-in diagram renderer.`
+      ? `Hosted image generation unavailable (${failures.join(' | ')}); used the built-in diagram renderer.`
       : fallback.notice,
   };
 }

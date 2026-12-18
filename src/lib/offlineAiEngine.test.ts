@@ -68,3 +68,27 @@ test('buildOfflineLearningTaskResult handles answer_guides and grading_assist de
   assert.ok(graded.suggested_score >= 1 && graded.suggested_score <= 6);
   assert.equal(graded.requires_human_review, true);
 });
+
+test('buildOfflineLearningTaskResult returns the same paper envelope as the online route', () => {
+  const result = buildOfflineLearningTaskResult(
+    {
+      task: 'paper',
+      subject: 'Biology',
+      ib_programme: 'IB MYP 4',
+      topic: 'Osmosis',
+      total_marks: 20,
+    },
+    'Smart help is temporarily busy.',
+  );
+
+  assert.ok(result.paper, 'paper envelope is present');
+  assert.equal(result.paper.topic, 'Osmosis');
+  assert.ok(Array.isArray(result.paper.questions) && result.paper.questions.length > 0);
+  assert.equal(
+    result.paper.questions.reduce((sum: number, question: any) => sum + Number(question.marks || 0), 0),
+    20,
+  );
+  assert.equal(result._meta.offlineFallback, true);
+  assert.equal(result._meta.provider, 'local');
+});
+

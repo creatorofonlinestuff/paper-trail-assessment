@@ -86,6 +86,7 @@ export const assessments = pgTable('assessments', {
   examStakes: text('exam_stakes').notNull().default('FA'),
   weightPercent: doublePrecision('weight_percent').notNull().default(100),
   scheduledStartAt: timestamp('scheduled_start_at'),
+  sealUntilStart: boolean('seal_until_start').notNull().default(false),
   referenceFilesJson: jsonb('reference_files_json')
     .$type<Array<{ name: string; mime: string; data_url: string; text_excerpt?: string }>>()
     .notNull()

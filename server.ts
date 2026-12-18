@@ -3,7 +3,6 @@ import express from 'express';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
@@ -13,7 +12,7 @@ import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
 import { requireAuth, signPapertrailToken, verifyPapertrailToken, type AuthedRequest } from './src/middleware/auth.ts';
 import { isSebHandshakeValid } from './src/middleware/seb.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
-import { decodeSebFileBuffer, hashSebQuitPassword } from './src/lib/sebHash.ts';
+import { decodeSebFileBuffer, encryptSebConfigXml, hashSebQuitPassword } from './src/lib/sebHash.ts';
 import { DEFAULT_SEB_QUIT_PASSWORD, generateSebConfigXml } from './src/lib/sebUtils.ts';
 import {
   BRUTAL_IB_EXAMINER_PROMPT,
@@ -26,7 +25,6 @@ import {
   isIbLangLitContext,
   parseMixedAccessCode,
 } from './src/lib/paperUtils.ts';
-import { filterResourcesByHierarchy } from './src/lib/subjectHierarchy.ts';
 import {
   EXAM_NUANCE_INTEGRATION_DIRECTIVE,
   MEDIA_INTEGRATION_NUANCE_DIRECTIVE,
@@ -39,7 +37,15 @@ import {
   buildUniversalBoardDirective,
   resolveBoardProfile,
 } from './src/lib/boardSynthesisEngine.ts';
+import { buildBoardAuthenticityDirective } from './src/lib/boardAuthenticity.ts';
 import { generateAssessmentImage } from './src/server/imageGenerationService.ts';
+import { runPythonScript } from './src/server/pythonRuntime.ts';
+import { selectMediaForQuestions } from './src/server/mediaSelectivity.ts';
+import {
+  normalizeSelectivityMode,
+  toSelectivityQuestion,
+  type MediaSelectivityMode,
+} from './src/lib/mediaSelectivity.ts';
 import { fetchRecentNews } from './src/server/newsResearchService.ts';
 import { ensureDatabaseSchema } from './src/db/index.ts';
 import {
@@ -56,6 +62,7 @@ import {
 } from './src/server/aiGateway.ts';
 import { STUDENT_HELP_STYLES, findCatalogModel } from './src/lib/modelCatalog.ts';
 import { evaluateSebPreflight } from './src/lib/sebPreflight.ts';
+import { sealExamBundleForRequest } from './src/server/examBundleSeal.ts';
 import {
   buildOfflineChatReply,
   buildOfflineLearningTaskResult,
@@ -73,6 +80,31 @@ import {
   type TeksCaseStandard,
 } from './src/lib/teksAlignmentEngine.ts';
 import { buildStudentSystemPromptGuardrails } from './src/lib/vaguePromptEngine.ts';
+import { buildCoachAssessmentContext, buildCoachContextBlock } from './src/lib/coachContext.ts';
+import { bindStimulusIds, stitchStimulusContext } from './src/lib/stimulusIntegrity.ts';
+import {
+  buildBatchInspectionPrompt,
+  dataUrlToMediaPart,
+  inspectResourceLocally,
+  parseResourceInspection,
+  summarizeInspections,
+  type DetectedStimulus,
+  type InspectableResource,
+  type ResourceInspection,
+} from './src/lib/resourceInspector.ts';
+import {
+  proposeAssessmentBlueprint,
+  validateProposedBlueprint,
+  type ProposedBlueprint,
+} from './src/lib/assessmentBlueprintProposer.ts';
+import { buildQualityRepairInstruction, validatePaperQuality } from './src/lib/paperQuality.ts';
+import {
+  buildStudentVaultEntryFromRequest,
+  buildVaultContextDirective,
+  legacyStrictnessForMode,
+  normalizeStrictnessMode,
+  normalizeStudentVaultState,
+} from './src/lib/studentVaultContext.ts';
 import { buildPlainAiBusyMessage } from './src/lib/aiRetryPolicy.ts';
 import { validateSafeYouTubeUrl } from './src/lib/aiQuotaGate.ts';
 import {
@@ -287,6 +319,7 @@ function toAssessmentDto(a: any) {
     exam_stakes: a.examStakes || 'FA',
     weight_percent: Number(a.weightPercent ?? 100),
     scheduled_start_at: a.scheduledStartAt ? new Date(a.scheduledStartAt).toISOString() : null,
+    seal_until_start: Boolean(a.sealUntilStart),
     reference_files: Array.isArray(a.referenceFilesJson) ? a.referenceFilesJson : [],
     blueprint: a.blueprintJson || null,
     peer_rubric: Array.isArray(a.peerRubricJson) ? a.peerRubricJson : [],
@@ -562,6 +595,17 @@ function buildLearningTask(
 ): LearningTaskSpec {
   const rawTask = String(body.task || '');
   const task = rawTask === 'paper_generate' ? 'paper' : rawTask;
+  const explicitVault =
+    body.student_vault_state ?? body.studentVaultState ?? body.vault_context ?? body.vaultContext;
+  const derivedVaultEntry = buildStudentVaultEntryFromRequest(body as Record<string, any>);
+  const vaultState = normalizeStudentVaultState(
+    explicitVault ?? (derivedVaultEntry ? [derivedVaultEntry] : []),
+  );
+  const vaultPurpose: 'maker' | 'grader' =
+    task === 'grading_assist' || task === 'grade_whole_paper' ? 'grader' : 'maker';
+  const vaultDirective = buildVaultContextDirective(vaultState, { purpose: vaultPurpose });
+  const vaultPrimaryMode = vaultState[0]?.strictnessMode;
+  const explicitStrictnessMode = String(body.strictness_mode || '').trim();
 
   if (task === 'paper') {
     const sectionsSpec = Array.isArray(body.sections_spec) ? body.sections_spec : [];
@@ -607,7 +651,13 @@ function buildLearningTask(
         mediaGenerationEnabled
           ? 'ENABLED (generate stimuli, diagram specs, and verified-video search queries where they add assessment value).'
           : 'DISABLED (do not request diagrams or videos; still write concise self-contained text stimuli where required).'
-      }`;
+      }` +
+      (mediaGenerationEnabled
+        ? `\nMEDIA SLA (MANDATORY): at least ${Math.min(2, count)} question(s) must set needs_diagram: true with a renderable image_prompt (and diagram_topic), and at least one question must emit a precise youtube_search_query${
+            hasTeacherMedia ? ' or use the teacher-supplied media' : ''
+          }. A paper that leaves every media field empty while media generation is ENABLED is a defect.`
+        : '') +
+      '\nSTIMULUS INTEGRITY (HARD RULE): any question whose prompt references a figure, graph, table, source, extract, case study, or says "shown below" MUST carry that material in its own `source` or `stimulus_text` (or a real diagram/video field). Never point at material that is not printed with the question.';
 
     const teacherMediaPrompt = hasTeacherMedia
       ? '\nTEACHER-SUPPLIED STIMULUS (AUTHORITATIVE SOURCE MATERIAL, NOT A QUESTION):\n' +
@@ -639,6 +689,15 @@ function buildLearningTask(
           : difficulty === 'rigorous'
             ? 'RIGOROUS SUMMATIVE STANDARD: Challenge upper-band students with authentic multi-part questions, clean LaTeX (`$...$` / `$$...$$`) for equations where applicable, strict point-by-point markschemes, and a brief `coach_tip`.'
             : 'CLEAR BALANCED PROGRESSION: Scaffold from foundational checks to core application and one rich extended transfer item. Use crisp LaTeX (`$...$` / `$$...$$`) wherever formulas or symbols appear and include a concise `coach_tip`.';
+
+    const sophisticationDirective =
+      'ASSESSMENT SOPHISTICATION (NON-NEGOTIABLE):\n' +
+      '- Ban bare recall filler ("Define X", "List 3 points", "State...") unless the teacher explicitly asked for recall. Every item must sit inside a fresh scenario, dataset, or printed stimulus.\n' +
+      '- Prefer multi-part items ((a), (b), (c)) that climb from application to analysis to evaluation, each part anchored in the same stimulus.\n' +
+      '- If STIMULUS BLOCKS are supplied, set `stimulus_id` on every question that uses one; never write "the table above" without the printed material.\n' +
+      '- MCQs need 3–5 plausible, homogeneous options drawn from real misconceptions; fill `distractor_rationales` with one line per incorrect option naming the misconception it represents.\n' +
+      '- Include at least one cross-topic transfer item and one item where students interpret data they did not collect.\n' +
+      '- Set `bloom_level` on every gradable question and keep the requested Blueprint Bloom mix.';
 
     const criteriaDirective = !useCriteria
       ? 'RUBRIC CRITERIA MODE: DISABLED (POINTS-ONLY PAPER). Do NOT reference rubric criterion categories or IB criterion letters—allocate marks purely via raw question points and step-by-step markschemes (`answer_key`). Leave `criterion_name` empty `""`.'
@@ -688,10 +747,20 @@ function buildLearningTask(
     return {
       systemInstruction:
         `You are an elite Chief Examination Paper Setter across Kindergarten/Early Years, IB (PYP/MYP/DP), Cambridge (CAIE), and CBSE boards. ` +
-        `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${criteriaDirective} ${sectionNumberingSpec}` +
+        `${levelCalib} ${boardArchitecture} ${stakesGuidance} ${authorModeDirective} ${difficultyGuidance} ${sophisticationDirective} ${criteriaDirective} ${sectionNumberingSpec}` +
         `\n\n${EXAM_NUANCE_INTEGRATION_DIRECTIVE}` +
         `\n\n${buildUniversalBoardDirective(boardProfile)}` +
+        `\n\n${buildBoardAuthenticityDirective({
+          board,
+          programme: ibProgramme,
+          subject: String(body.subject || topicNodeName || subSubjectName || ''),
+          questionCount: count,
+          totalMarks: Number(body.total_marks || body.totalMarks) || undefined,
+          criteria: criteriaTargets.length ? criteriaTargets : criteriaList,
+          includeStimuli: mediaGenerationEnabled,
+        })}` +
         `\n\n${adaptiveDirective}` +
+        (vaultDirective ? `\n\n${vaultDirective}` : '') +
         `\n\n${stimulusDirective}\n\nCURRENT BOARD SYLLABUS & EXAMINER REPORT ALIGNMENT:\n${boardUpdatesBrief}\n\n` +
         'Include structural `section` headers (marks: 0) and stimulus `content` source blocks (marks: 0) alongside gradable questions (`long`, `short`, `fill_blank`, `multiple_choice`, `multiple_select`, `true_false`, `numeric`, `geogebra_graph`, `calculation_sci`, `multimedia_response`). ' +
         'Use `$...$` and `$$...$$` LaTeX formatting whenever formulas, fractions, powers, integrals, vectors, chemical equations, or symbols are needed, and use clean Markdown tables (`| ... |`) whenever tables appear. For `geogebra_graph` or function questions, optionally fill `graph_config` (e.g. `f(x)=x^2 - 4; g(x)=2x`). Set `proof_mode: true` when a step-by-step mathematical proof scratchpad fits best. Never invent fake references.',
@@ -773,6 +842,8 @@ function buildLearningTask(
                     explanation: { type: Type.STRING },
                     coach_tip: { type: Type.STRING },
                     bloom_level: { type: Type.STRING },
+                    stimulus_id: { type: Type.STRING },
+                    distractor_rationales: { type: Type.ARRAY, items: { type: Type.STRING } },
                     graph_config: { type: Type.STRING },
                     proof_mode: { type: Type.BOOLEAN },
                   },
@@ -896,7 +967,11 @@ function buildLearningTask(
     const ibProgramme = String(body.ib_programme || '');
     const customPrompt = String(body.custom_prompt || '').trim();
     const isEarlyAge = /kindergarten|early years|\bpyp\b/i.test(ibProgramme);
-    const strictness = isEarlyAge && !customPrompt ? 'balanced' : String(body.strictness || 'ultra_strict');
+    const strictness = explicitStrictnessMode
+      ? legacyStrictnessForMode(normalizeStrictnessMode(explicitStrictnessMode))
+      : isEarlyAge && !customPrompt
+        ? 'balanced'
+        : String(body.strictness || 'ultra_strict');
     const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
     const schoolProfile = String(body.school_profile || '').trim();
     const rawAnswer = String(body.answer || '').trim();
@@ -936,9 +1011,11 @@ function buildLearningTask(
           : '') +
         strictDirectives +
         examplesCtx +
-        (customPrompt ? `\n\nTEACHER CUSTOM GRADING INSTRUCTION:\n${customPrompt}` : ''),
+        (customPrompt ? `\n\nTEACHER CUSTOM GRADING INSTRUCTION:\n${customPrompt}` : '') +
+        (vaultDirective ? `\n\n${vaultDirective}` : ''),
       prompt:
         (paperTitle ? `Paper context (${board} · ${ibProgramme || 'General'}): ${paperTitle} (${totalQs} question${totalQs === 1 ? '' : 's'} total)\n` : '') +
+        (vaultPrimaryMode ? `Level-adaptive strictness tier: ${vaultPrimaryMode}\n` : '') +
         `Single Question Being Graded${qLabel ? ` (${qLabel})` : ''} — Worth ${body.marks} marks:\n` +
         `Prompt: ${body.prompt}\n` +
         (body.source ? `Accompanying source excerpt: ${body.source}\n` : '') +
@@ -981,7 +1058,11 @@ function buildLearningTask(
     const customPrompt = String(body.custom_prompt || '').trim();
     const ibProgramme = String(body.ib_programme || '');
     const isEarlyAge = /kindergarten|early years|\bpyp\b/i.test(ibProgramme);
-    const strictness = isEarlyAge && !customPrompt ? 'balanced' : String(body.strictness || 'ultra_strict');
+    const strictness = explicitStrictnessMode
+      ? legacyStrictnessForMode(normalizeStrictnessMode(explicitStrictnessMode))
+      : isEarlyAge && !customPrompt
+        ? 'balanced'
+        : String(body.strictness || 'ultra_strict');
     const board = inferCurriculumBoard(ibProgramme, String(body.board || ''));
     const schoolProfile = String(body.school_profile || '').trim();
     const paperTitle = String(body.paper_title || 'Assessment').trim();
@@ -1029,9 +1110,11 @@ function buildLearningTask(
           : '') +
         strictDirectives +
         examplesCtx +
-        (customPrompt ? `\n\nTEACHER SAVED GRADING PROMPT / STRICTNESS RULES:\n${customPrompt}` : ''),
+        (customPrompt ? `\n\nTEACHER SAVED GRADING PROMPT / STRICTNESS RULES:\n${customPrompt}` : '') +
+        (vaultDirective ? `\n\n${vaultDirective}` : ''),
       prompt:
         `Curriculum Board: ${board} · Programme / Level: ${ibProgramme || 'General'}\nPaper: ${paperTitle}\nStudent: ${studentName}\n` +
+        (vaultPrimaryMode ? `Level-adaptive strictness tier: ${vaultPrimaryMode}\n` : '') +
         `Questions & student responses to evaluate:\n${JSON.stringify(gradingItems).slice(0, 42000)}`,
       responseSchema: {
         type: Type.OBJECT,
@@ -1491,6 +1574,7 @@ async function enrichGeneratedQuestionsWithMedia(
     maxVideos?: number;
     searchYouTube?: GeneratedMediaYouTubeSearch;
     maxAiImages?: number;
+    selectivityMode?: MediaSelectivityMode;
     imageGenerator?: (input: {
       prompt: string;
       topic: string;
@@ -1511,8 +1595,19 @@ async function enrichGeneratedQuestionsWithMedia(
   let diagramCount = 0;
   let chosenVideos = 0;
 
-  for (const question of questions) {
+  const selectivity = await selectMediaForQuestions({
+    mode: opts.selectivityMode || 'mock_exam',
+    includeDiagrams: opts.includeDiagrams !== false,
+    includeYouTube: opts.includeYouTube !== false,
+    maxDiagrams,
+    maxVideos,
+    questions: questions.map(toSelectivityQuestion),
+  });
+  const decisionByIndex = new Map(selectivity.result.decisions.map((decision) => [decision.index, decision]));
+
+  for (const [questionIndex, question] of questions.entries()) {
     if (!question || typeof question !== 'object') continue;
+    const decision = decisionByIndex.get(questionIndex);
 
     const stimulusText = String(question.stimulus_text || '').trim();
     if (stimulusText && !String(question.source || '').trim()) {
@@ -1521,6 +1616,7 @@ async function enrichGeneratedQuestionsWithMedia(
 
     if (
       opts.includeDiagrams !== false &&
+      decision?.attachDiagram === true &&
       diagramCount < maxDiagrams &&
       !String(question.image_data_url || '').trim()
     ) {
@@ -1553,8 +1649,52 @@ async function enrichGeneratedQuestionsWithMedia(
         }
       } else {
         const query = String(question.youtube_search_query || '').trim();
-        if (query) videoTargets.push({ question, query: query.slice(0, 160) });
+        if (query && decision?.attachVideo === true) videoTargets.push({ question, query: query.slice(0, 160) });
       }
+    }
+  }
+
+  const hasAnyImage = questions.some((q) => String(q?.image_data_url || '').trim());
+  if (
+    opts.includeDiagrams !== false &&
+    maxDiagrams > 0 &&
+    diagramCount === 0 &&
+    !hasAnyImage &&
+    selectivity.result.forceDiagramIndex !== null
+  ) {
+    const candidate = questions[selectivity.result.forceDiagramIndex];
+    if (candidate && typeof candidate === 'object') {
+      const topic = String(
+        candidate.diagram_topic || candidate.topic || candidate.prompt || opts.seedTopic || 'Concept',
+      ).slice(0, 180);
+      candidate.image_data_url = generateSvgDiagramSvg(topic, 0);
+      candidate.media_caption = String(candidate.media_caption || `Figure: ${topic}`).slice(0, 240);
+      candidate.split_stimulus = true;
+      candidate.media_placement = String(candidate.media_placement || 'question');
+      diagramCount += 1;
+      if (opts.imageGenerator && aiImageTargets.length < maxAiImages) {
+        aiImageTargets.push({
+          question: candidate,
+          prompt: `Clean educational figure illustrating ${topic}`,
+          topic,
+          seed: 0,
+        });
+      }
+    }
+  }
+
+  const hasAnyVideo = questions.some((q) => String(q?.youtube_url || '').trim());
+  if (
+    opts.includeYouTube !== false &&
+    maxVideos > 0 &&
+    !hasAnyVideo &&
+    videoTargets.length === 0 &&
+    selectivity.result.forceVideoIndex !== null
+  ) {
+    const candidate = questions[selectivity.result.forceVideoIndex];
+    if (candidate && typeof candidate === 'object') {
+      const query = `${String(opts.seedTopic || candidate.topic || 'Assessment topic').slice(0, 120)} explained tutorial`;
+      videoTargets.push({ question: candidate, query });
     }
   }
 
@@ -1979,6 +2119,29 @@ async function startServer() {
 
   /* ---------- SEB Binary Inspector & Config Server Endpoints ---------- */
 
+  /**
+   * Send a .seb plist to the client. When the teacher supplies the
+   * `X-SEB-Config-Password` header the plist is encrypted in SEB's native
+   * password-protected format, so Safe Exam Browser prompts for it on open.
+   */
+  const sendSebConfigFile = (req: express.Request, res: express.Response, xml: string, filename: string) => {
+    const password = String(req.get('x-seb-config-password') || '').trim();
+    let body: Buffer | string = xml;
+    if (password) {
+      try {
+        body = encryptSebConfigXml(xml, password);
+      } catch (error: any) {
+        res.status(400).json({ error: error?.message || 'Could not encrypt .seb config.' });
+        return;
+      }
+    }
+    res.setHeader('Content-Type', 'application/seb');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-SEB-Config-Encrypted', password ? '1' : '0');
+    res.send(body);
+  };
+
   app.post('/api/seb/session-token', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const code = String(req.body?.code || '').trim().toUpperCase();
@@ -2222,10 +2385,7 @@ async function startServer() {
       rejoinLock: true,
       browserViewMode: 1,
     });
-    res.setHeader('Content-Type', 'application/seb');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Disposition', 'attachment; filename="Papertrail_Universal_Terminal.seb"');
-    res.send(xml);
+    sendSebConfigFile(req, res, xml, 'Papertrail_Universal_Terminal.seb');
   });
 
   /**
@@ -2382,10 +2542,7 @@ async function startServer() {
             rejoinLock: true,
             browserViewMode: 1,
           });
-          res.setHeader('Content-Type', 'application/seb');
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${maybeCode}.seb"`);
-          res.send(xml);
+          sendSebConfigFile(req, res, xml, `Papertrail_${maybeCode}.seb`);
           return;
         }
         res.status(404).setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -2410,10 +2567,7 @@ async function startServer() {
         browserViewMode: 1,
       });
 
-      res.setHeader('Content-Type', 'application/seb');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${rec.testCode}_${rec.studentCode}.seb"`);
-      res.send(xml);
+      sendSebConfigFile(req, res, xml, `Papertrail_${rec.testCode}_${rec.studentCode}.seb`);
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Could not build per-test SEB launch config.' });
     }
@@ -2718,10 +2872,7 @@ async function startServer() {
         browserViewMode: 1,
       });
 
-      res.setHeader('Content-Type', 'application/seb');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="Papertrail_${cleanCode}.seb"`);
-      res.send(xml);
+      sendSebConfigFile(req, res, xml, `Papertrail_${cleanCode}.seb`);
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Could not generate .seb config.' });
     }
@@ -3363,67 +3514,130 @@ async function startServer() {
       }
 
       let hierarchyResourceContext = '';
+      let paperBlueprint: ProposedBlueprint | undefined;
+      let paperStimulusBlocks: DetectedStimulus[] = [];
       if (taskName === 'paper') {
         const uid = await resolveOptionalUid(req);
         const excerptChunks: string[] = [];
+        const inspectable: InspectableResource[] = [];
         if (Array.isArray(body.resource_excerpts)) {
-          for (const ex of body.resource_excerpts.slice(0, 12)) {
+          for (const [index, ex] of body.resource_excerpts.slice(0, 12).entries()) {
             const excerptText = String(ex?.extracted_text || ex?.text || '').trim();
             if (ex && typeof ex === 'object' && (ex.title || excerptText)) {
               excerptChunks.push(
                 `[RESOURCE: ${String(ex.title || 'Reference')}]\n${excerptText.slice(0, 3200)}`,
               );
+              inspectable.push({
+                id: String(ex.resource_id || ex.id || `excerpt-${index + 1}`),
+                title: String(ex.title || ex.filename || `Reference ${index + 1}`),
+                mimeType: String(ex.mime_type || ''),
+                extractedText: excerptText,
+                dataUrl: String(ex.data_url || ex.dataUrl || ''),
+              });
             }
           }
         }
         if (uid) {
           try {
-            const [resData, subjData] = await Promise.all([
-              listResourceFoldersAndFiles(uid),
-              listTeacherSubjectsAndCriteria(uid),
-            ]);
+            const resData = await listResourceFoldersAndFiles(uid);
             const selectedIds = Array.isArray(body.selected_resource_ids)
               ? new Set(body.selected_resource_ids.map(String))
               : null;
-            let matchedFiles = selectedIds && selectedIds.size > 0
-              ? resData.files.filter((f) => selectedIds.has(f.id))
-              : body.subject_id || body.sub_subject_id || body.topic_id
-                ? filterResourcesByHierarchy(
-                    resData.files.map((f) => ({
-                      ...f,
-                      folder_id: f.folderId,
-                      subject_id: f.subjectId,
-                      sub_subject_id: f.subSubjectId,
-                      topic_id: f.topicId,
-                    })),
-                    resData.folders.map((fd) => ({
-                      id: fd.id,
-                      subject_id: fd.subjectId,
-                      sub_subject_id: fd.subSubjectId,
-                      topic_id: fd.topicId,
-                    })),
-                    subjData.subjects.map((s) => ({
-                      id: s.id,
-                      name: s.name,
-                      parent_id: s.parentId,
-                      node_level: s.nodeLevel,
-                    })),
-                    {
-                      subjectId: body.subject_id ? String(body.subject_id) : null,
-                      subSubjectId: body.sub_subject_id ? String(body.sub_subject_id) : null,
-                      topicId: body.topic_id ? String(body.topic_id) : null,
-                    },
-                  )
-                : [];
-            for (const f of matchedFiles.slice(0, 8)) {
+            // No subject/tag gatekeeping: once a resource is selected (or when no
+            // selection is made), every uploaded file is eligible for the AI.
+            const matchedFiles =
+              selectedIds && selectedIds.size > 0
+                ? resData.files.filter((f) => selectedIds.has(f.id))
+                : resData.files;
+            for (const f of matchedFiles.slice(0, 12)) {
               const txt = String(f.extractedText || '').trim();
-              if (txt) {
-                excerptChunks.push(`[LIBRARY DOC: ${f.title} (${f.filename})]\n${txt.slice(0, 3000)}`);
-              }
+              excerptChunks.push(
+                txt
+                  ? `[LIBRARY DOC: ${f.title} (${f.filename})]\n${txt.slice(0, 3000)}`
+                  : `[LIBRARY DOC: ${f.title} (${f.filename}, ${f.mimeType || 'binary'})]\nNo extracted text available. This is still an uploaded resource: use its title, filename, subject metadata and any attached media. Never invent its contents.`,
+              );
+              inspectable.push({
+                id: String(f.id),
+                title: String(f.title || f.filename || 'Library resource'),
+                filename: String(f.filename || ''),
+                mimeType: String(f.mimeType || ''),
+                extractedText: txt,
+                dataUrl: String(f.dataUrl || ''),
+              });
             }
           } catch {}
         }
         hierarchyResourceContext = excerptChunks.join('\n\n---\n\n');
+
+        if (inspectable.length && body.inspect_resources !== false) {
+          let inspections: ResourceInspection[] = [];
+          const inspectionMedia = inspectable
+            .map((resource) => dataUrlToMediaPart(resource.dataUrl))
+            .filter((part): part is { mimeType: string; base64: string } => Boolean(part))
+            .slice(0, 6);
+          try {
+            const inspectionGw = await completeJsonWithFallback<Record<string, any>>({
+              task: 'general_reasoning',
+              prompt: buildBatchInspectionPrompt(inspectable),
+              temperature: 0.15,
+              maxTokens: 4096,
+              ...(inspectionMedia.length ? { mediaParts: inspectionMedia } : {}),
+            });
+            const rawList = Array.isArray(inspectionGw.data?.inspections)
+              ? inspectionGw.data.inspections
+              : [];
+            inspections = inspectable.map((resource, index) => {
+              const fallback = inspectResourceLocally(resource, index);
+              const match =
+                rawList.find((item: any) => String(item?.resourceId || '') === String(resource.id || '')) ||
+                rawList[index];
+              return parseResourceInspection(match, fallback);
+            });
+          } catch {
+            inspections = inspectable.map((resource, index) => inspectResourceLocally(resource, index));
+          }
+          const summary = summarizeInspections(inspections);
+          paperBlueprint = proposeAssessmentBlueprint({
+            inspections,
+            targetMarks: Number(body.total_marks || body.totalMarks) || undefined,
+            style: /rigorous|crusher|toughest|honou?rs/i.test(String(body.difficulty || ''))
+              ? 'rigorous'
+              : /foundation|early|pyp|kindergarten/i.test(String(body.ib_programme || ''))
+                ? 'foundation'
+                : 'balanced',
+          });
+          paperStimulusBlocks = paperBlueprint.stimulusBlocks;
+          const blueprintCheck = validateProposedBlueprint(paperBlueprint);
+          hierarchyResourceContext = [
+            hierarchyResourceContext,
+            `AI RESOURCE INSPECTION (all uploaded files read, no subject filter):\n${summary.headline}`,
+            inspections
+              .map(
+                (item) =>
+                  `- ${item.title} [${item.subject}, ${item.level}] concepts: ${item.keyConcepts.join(', ') || 'none'}; stimuli: ${
+                    item.stimuli.map((stimulus) => `${stimulus.kind}: ${stimulus.title}`).join(' | ') || 'none'
+                  }; readability: ${item.readability}${item.warnings.length ? `; warnings: ${item.warnings.join(' ')}` : ''}`,
+              )
+              .join('\n'),
+            `PROPOSED ASSESSMENT BLUEPRINT${blueprintCheck.ok ? '' : ' (REVIEW)'}:`,
+            paperBlueprint.sections
+              .map(
+                (section) =>
+                  `- ${section.title}: ${section.marks} marks, ~${section.questionCount} question(s), Bloom ${section.bloomTargets.join('/')}, stimulus ${section.stimulusIds.join(', ') || 'none'}`,
+              )
+              .join('\n'),
+            `- Bloom mix: ${Object.entries(paperBlueprint.bloomMix).map(([level, share]) => `${level} ${share}%`).join(', ')}`,
+            `- ${paperBlueprint.rationale.join(' ')}`,
+            ...(blueprintCheck.issues.length ? [`- Fix before use: ${blueprintCheck.issues.join('; ')}`] : []),
+            'STIMULUS BLOCKS (reference by stimulus_id, never by "the table above"):',
+            paperBlueprint.stimulusBlocks
+              .slice(0, 8)
+              .map((block) => `[${block.id}] ${block.kind.toUpperCase()} · ${block.title}\n${block.content.slice(0, 900)}`)
+              .join('\n\n'),
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+        }
       }
 
       let youtubePromptContext = '';
@@ -3511,7 +3725,53 @@ async function startServer() {
         maxTokens: taskName === 'paper' ? 8192 : 4096,
       });
       const parsed = gw.data || {};
+      let stimulusUnresolved: number[] = [];
+      let stimulusUnknownIds: string[] = [];
+      let paperQuality: ReturnType<typeof validatePaperQuality> | null = null;
       if (taskName === 'paper' && parsed?.paper?.questions?.length) {
+        const bound = bindStimulusIds(parsed.paper.questions, paperStimulusBlocks);
+        stimulusUnknownIds = bound.unknownIds;
+        const stitched = stitchStimulusContext(bound.questions);
+        parsed.paper.questions = stitched.questions;
+        stimulusUnresolved = stitched.unresolvedIndexes.map((index) => index + 1);
+
+        const qualityOpts = {
+          expectedTotalMarks: Number(body.total_marks || body.totalMarks) || undefined,
+          blueprint: paperBlueprint,
+          allowRecall:
+            Boolean(body.allow_recall) ||
+            /\b(recall|memor)/i.test(`${String(body.material || '')} ${String(body.topic || '')}`),
+        };
+        paperQuality = validatePaperQuality(parsed.paper.questions, qualityOpts);
+        if (!paperQuality.ok && body.auto_repair !== false) {
+          const repairInstruction = buildQualityRepairInstruction(paperQuality);
+          if (repairInstruction) {
+            try {
+              const repairGw = await completeJsonWithFallback<Record<string, any>>({
+                task: gwTask,
+                systemPrompt: spec.systemInstruction,
+                prompt: `${spec.prompt}\n\nQUALITY REPAIR PASS (return the full corrected paper JSON, same total marks):\n${repairInstruction}\nPrevious draft:\n${JSON.stringify(parsed.paper).slice(0, 24000)}`,
+                preferredProvider,
+                preferredModel,
+                geminiSchema: spec.responseSchema as any,
+                maxTokens: 8192,
+              });
+              const repairedQuestions = repairGw.data?.paper?.questions;
+              if (Array.isArray(repairedQuestions) && repairedQuestions.length) {
+                const repairedBound = bindStimulusIds(repairedQuestions, paperStimulusBlocks);
+                const repairedStitched = stitchStimulusContext(repairedBound.questions);
+                const repairedQuality = validatePaperQuality(repairedStitched.questions, qualityOpts);
+                if (repairedQuality.score >= paperQuality.score) {
+                  parsed.paper = { ...repairGw.data.paper, questions: repairedStitched.questions };
+                  stimulusUnresolved = repairedStitched.unresolvedIndexes.map((index) => index + 1);
+                  stimulusUnknownIds = repairedBound.unknownIds;
+                  paperQuality = repairedQuality;
+                }
+              }
+            } catch {}
+          }
+        }
+
         await enrichGeneratedQuestionsWithMedia(parsed.paper.questions, {
           includeDiagrams: body.include_generated_media !== false && body.generate_diagrams !== false,
           includeYouTube: body.include_generated_media !== false && body.generate_youtube !== false,
@@ -3520,6 +3780,10 @@ async function startServer() {
           maxDiagrams: 6,
           maxVideos: 3,
           maxAiImages: body.generate_ai_images === false ? 0 : 2,
+          selectivityMode: normalizeSelectivityMode(
+            body.style || body.mode || body.assessmentMode || body.purpose || body.stakesLabel || body.paperMode,
+            'mock_exam',
+          ),
           imageGenerator: (input) =>
             generateAssessmentImage({
               prompt: input.prompt,
@@ -3540,10 +3804,22 @@ async function startServer() {
           displayName: modelMeta?.displayName || gw.model,
           fallbackTriggered: gw.fallbackTriggered,
           fallbackNotice: gw.fallbackNotice,
+          ...(stimulusUnresolved.length ? { stimulusUnresolved } : {}),
+          ...(stimulusUnknownIds.length ? { stimulusUnknownIds } : {}),
+          ...(paperQuality
+            ? {
+                quality: {
+                  ok: paperQuality.ok,
+                  score: paperQuality.score,
+                  issues: paperQuality.issues.slice(0, 8),
+                },
+              }
+            : {}),
         },
       });
     } catch (error) {
-      formatGeminiError(error, 'Smart help is temporarily busy.');
+      const friendly = formatGeminiError(error, 'Smart help is temporarily busy.');
+      console.warn('[AI fallback]', String(req.body?.task || 'task'), friendly);
       const fallback = buildOfflineLearningTaskResult(
         req.body || {},
         buildPlainAiBusyMessage(
@@ -3934,50 +4210,9 @@ async function startServer() {
         return;
       }
 
-      const pyResult = await new Promise<string>((resolve, reject) => {
-        const proc = spawn('python3', [scriptPath], {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: false,
-        });
-        let stdout = '';
-        let stderr = '';
-        let settled = false;
-
-        const timer = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            proc.kill('SIGKILL');
-            reject(new Error('Python calculus trainer timed out.'));
-          }
-        }, 12000);
-
-        proc.stdout.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString('utf8');
-        });
-        proc.stderr.on('data', (chunk: Buffer) => {
-          stderr += chunk.toString('utf8');
-        });
-        proc.on('error', (err) => {
-          clearTimeout(timer);
-          if (!settled) {
-            settled = true;
-            reject(err);
-          }
-        });
-        proc.on('close', (code) => {
-          clearTimeout(timer);
-          if (!settled) {
-            settled = true;
-            if (code !== 0) {
-              reject(new Error(stderr.trim() || `Python trainer exited with code ${code}`));
-            } else {
-              resolve(stdout);
-            }
-          }
-        });
-
-        proc.stdin.write(JSON.stringify(sanitizedPayload));
-        proc.stdin.end();
+      const pyResult = await runPythonScript(scriptPath, sanitizedPayload, {
+        timeoutMs: 12000,
+        maxOutputBytes: 2_000_000,
       });
 
       const parsed = JSON.parse(pyResult);
@@ -4187,7 +4422,7 @@ async function startServer() {
       }
       const mode = String(req.body?.mode || 'general');
       const roleContext = req.body?.role === 'student' ? 'student' : 'teacher';
-      const extraContext = String(req.body?.context || '');
+      let extraContext = String(req.body?.context || '');
       const helpStyleId = String(req.body?.helpStyle || '').trim();
       const helpStyleMeta = STUDENT_HELP_STYLES.find((s) => s.id === helpStyleId);
       const useSearch =
@@ -4222,6 +4457,20 @@ async function startServer() {
         req.body?.studentContext && typeof req.body.studentContext === 'object'
           ? (req.body.studentContext as Record<string, unknown>)
           : { extraContext };
+
+      const coachAttemptId = String(
+        req.body?.attemptId || req.body?.attempt_id || studentCtxObj?.attemptId || studentCtxObj?.attempt_id || '',
+      ).trim();
+      if (coachAttemptId) {
+        try {
+          const coachUid = await resolveOptionalUid(req);
+          if (coachUid) {
+            const bundle = await getAttemptExamBundle(coachUid, coachAttemptId);
+            const block = buildCoachContextBlock(buildCoachAssessmentContext(bundle));
+            if (block) extraContext = `${extraContext}\n\n${block}`.trim();
+          }
+        } catch {}
+      }
 
       let globalSyllabi: Awaited<ReturnType<typeof listGlobalExamSyllabusSummaries>> = [];
       let matchedSyllabus: (typeof globalSyllabi)[number] | null = null;
@@ -4427,7 +4676,8 @@ async function startServer() {
       });
     } catch (error) {
       const roleCtx = req.body?.role === 'student' ? 'student' : 'teacher';
-      formatGeminiError(error, 'Smart help is temporarily busy.');
+      const friendly = formatGeminiError(error, 'Smart help is temporarily busy.');
+      console.warn('[AI chat fallback]', roleCtx, friendly);
       const offline = buildOfflineChatReply({
         message: String(req.body?.message || ''),
         mode: String(req.body?.mode || 'general'),
@@ -5185,6 +5435,7 @@ async function startServer() {
         peerAnonymize: req.body?.peer_anonymize,
         scheduledStartAt: req.body?.scheduled_start_at,
         clearSchedule: Boolean(req.body?.clear_schedule),
+        sealUntilStart: req.body?.seal_until_start,
       });
       if (!updated) {
         res.status(404).json({ error: 'Assessment not found.' });
@@ -5697,13 +5948,15 @@ async function startServer() {
         res.status(404).json({ error: 'Exam bundle not found.' });
         return;
       }
-      res.json({
+      const payload = {
         attempt: toAttemptDto(bundle.attempt),
         assessment: bundle.assessment,
         questions: bundle.questions,
         responses: bundle.responses,
         server_now: new Date().toISOString(),
-      });
+      };
+      const sealed = await sealExamBundleForRequest(req, req.params.id, payload);
+      res.json(sealed ?? payload);
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load exam.' });
     }
@@ -5841,13 +6094,15 @@ async function startServer() {
         res.status(404).json({ error: 'Exam bundle not found.' });
         return;
       }
-      res.json({
+      const payload = {
         attempt: toAttemptDto(bundle.attempt),
         assessment: bundle.assessment,
         questions: bundle.questions,
         responses: bundle.responses,
         server_now: new Date().toISOString(),
-      });
+      };
+      const sealed = await sealExamBundleForRequest(req, req.params.id, payload);
+      res.json(sealed ?? payload);
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load exam.' });
     }
@@ -6326,31 +6581,11 @@ async function startServer() {
       const resourceIds = Array.isArray(blueprint.selectedResourceIds)
         ? blueprint.selectedResourceIds.map(String)
         : [];
-      const [{ subjects }, resData] = await Promise.all([
-        listTeacherSubjectsAndCriteria(req.uid!),
-        listResourceFoldersAndFiles(req.uid!),
-      ]);
-      const hierarchyFilteredResources =
-        blueprint.subjectId || blueprint.subSubjectId || blueprint.topicId
-          ? filterResourcesByHierarchy(
-              resData.files.map(toResourceDto),
-              resData.folders.map((f) => ({
-                id: f.id,
-                subject_id: f.subjectId,
-                sub_subject_id: f.subSubjectId,
-                topic_id: f.topicId,
-              })),
-              subjects.map(toSubjectDto),
-              {
-                subjectId: blueprint.subjectId ? String(blueprint.subjectId) : undefined,
-                subSubjectId: blueprint.subSubjectId ? String(blueprint.subSubjectId) : undefined,
-                topicId: blueprint.topicId ? String(blueprint.topicId) : undefined,
-              },
-            )
-          : resData.files.map(toResourceDto);
+      const resData = await listResourceFoldersAndFiles(req.uid!);
+      const allResources = resData.files.map(toResourceDto);
       const linkedResources = resourceIds.length
         ? resData.files.filter((f) => resourceIds.includes(f.id))
-        : hierarchyFilteredResources.slice(0, 8);
+        : allResources.slice(0, 12);
 
       const clientExcerpts = Array.isArray(blueprint.resourceExcerpts)
         ? blueprint.resourceExcerpts
@@ -6377,6 +6612,9 @@ async function startServer() {
       const boardUpdatesBrief = formatBoardSyllabusUpdatesContext(board, String(blueprint.programme || ''));
       const useCriteria = blueprint.useCriteria !== false;
       const blueprintDifficulty = String(blueprint.difficulty || 'crusher');
+      const blueprintSectionQCount = Array.isArray(blueprint.sections)
+        ? blueprint.sections.reduce((s: number, sec: any) => s + (Number(sec?.questionCount) || 1), 0)
+        : 8;
 
       const promptSpec =
         `Generate a rigorous, original assessment paper matching this exact Teacher Blueprint:\n` +
@@ -6391,13 +6629,17 @@ async function startServer() {
           : 'Criteria Mode: DISABLED (Points-Only Paper — do NOT require or emit rubric criterion labels).\n\n') +
         `Exact Paper Structure Required (Sections & Questions & Marks):\n${JSON.stringify(blueprint.sections || [])}\n\n` +
         `Total Marks Required: ${blueprint.totalTargetMarks || 40}\n` +
+        `\n${buildBoardAuthenticityDirective({
+          board,
+          programme: String(blueprint.programme || ''),
+          subject: String(blueprint.subjectName || ''),
+          totalMarks: Number(blueprint.totalTargetMarks || 40),
+          questionCount: blueprintSectionQCount,
+          criteria: Array.isArray(blueprint.criteriaTargets) && blueprint.criteriaTargets.length ? blueprint.criteriaTargets : criteriaList,
+        })}\n` +
         (sourceCorpus
           ? `\nReference Resource Corpus (Influence weight ${blueprint.resourceInfluenceWeight ?? 80}% — create UNSEEN original questions synthesizing concepts across these docs, NEVER verbatim copies):\n${sourceCorpus.slice(0, 26000)}`
           : '');
-
-      const blueprintSectionQCount = Array.isArray(blueprint.sections)
-        ? blueprint.sections.reduce((s: number, sec: any) => s + (Number(sec?.questionCount) || 1), 0)
-        : 8;
 
       const response = await generateWithFallback(ai, {
         contents: promptSpec,
@@ -6543,6 +6785,9 @@ async function startServer() {
             ? 'ENABLED — generate precise diagram specs (needs_diagram + diagram_topic + media_caption) and verification-friendly youtube_search_query values where they add assessment value.'
             : 'DISABLED — do not request figures or video references.'
         }\n` +
+        (includeDiagrams || includeYouTube
+          ? `MEDIA SLA (MANDATORY): at least one question must include needs_diagram + a renderable image_prompt, and at least one must include a precise youtube_search_query. Never leave every media field empty when media references are ENABLED.\n`
+          : '') +
         (imageDataUrl
           ? `Teacher Image Stimulus: ATTACHED${imageCaption ? ` — ${imageCaption}` : ''}. Analyse the attached image carefully and build at least one question that genuinely requires interpreting its labels, data, or structure. Set media_placement and split_stimulus for that item.\n`
           : '') +
@@ -6556,6 +6801,18 @@ async function startServer() {
         trainingSnippet +
         `\n\n${STIMULUS_MEDIA_AUTHORING_DIRECTIVE}`;
 
+      const customVaultEntry = buildStudentVaultEntryFromRequest(body as Record<string, any>);
+      const customVaultDirective = buildVaultContextDirective(
+        normalizeStudentVaultState(
+          body.student_vault_state ??
+            body.studentVaultState ??
+            body.vault_context ??
+            body.vaultContext ??
+            (customVaultEntry ? [customVaultEntry] : []),
+        ),
+        { purpose: 'maker' },
+      );
+
       const gw = await completeJsonWithFallback<any>({
         task: 'exam_generation',
         systemPrompt:
@@ -6564,7 +6821,16 @@ async function startServer() {
           'Never write generic filler questions: every stem must demand the exact command term, use the stimulus/figure when supplied, and have a point-by-point markscheme that cites evidence. ' +
           'Never invent YouTube IDs or unverified links. Keep source text concise and self-contained.' +
           `\n\n${buildUniversalBoardDirective(resolveBoardProfile(subjectAndTopics, board))}` +
-          `\n\n${buildAdaptiveSynthesisDirective(buildAdaptiveSynthesisProfile(body))}`,
+          `\n\n${buildBoardAuthenticityDirective({
+            board,
+            programme: board,
+            subject: subjectAndTopics,
+            totalMarks,
+            criteria: criteriaList,
+            includeStimuli: includeStimuli,
+          })}` +
+          `\n\n${buildAdaptiveSynthesisDirective(buildAdaptiveSynthesisProfile(body))}` +
+          (customVaultDirective ? `\n\n${customVaultDirective}` : ''),
         prompt,
         imageDataUrl: imageDataUrl || undefined,
         geminiSchema: {
@@ -6673,6 +6939,10 @@ async function startServer() {
         maxDiagrams: 6,
         maxVideos: 3,
         maxAiImages: 2,
+        selectivityMode: normalizeSelectivityMode(
+          body.style || body.mode || body.assessmentMode || body.purpose || body.stakesLabel || body.paperMode,
+          'mock_exam',
+        ),
         imageGenerator: (input) =>
           generateAssessmentImage({
             prompt: input.prompt,

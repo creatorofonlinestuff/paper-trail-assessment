@@ -60,16 +60,22 @@ export function MyTrailPanel({
   const [noteInput, setNoteInput] = useState('');
   const [mistakes, setMistakes] = useState<MistakeBankEntry[]>(() => loadMistakeBank(studentId));
 
+  const notifyMistakeBankChanged = () => {
+    window.dispatchEvent(new CustomEvent('papertrail:mistake-bank-changed', { detail: { studentId } }));
+  };
+
   const toggleMistakeDone = (id: string) => {
     const next = toggleMistakePracticed(mistakes, id);
     setMistakes(next);
     saveMistakeBank(studentId, next);
+    notifyMistakeBankChanged();
   };
 
   const deleteMistake = (id: string) => {
     const next = removeMistakeBankEntry(mistakes, id);
     setMistakes(next);
     saveMistakeBank(studentId, next);
+    notifyMistakeBankChanged();
   };
 
   const noticedNotes = useMemo(() => loadTeacherNoticedNotes(studentId), [studentId, attempts]);
@@ -459,7 +465,7 @@ export function MyTrailPanel({
           </div>
 
           {/* 6. MISTAKE BANK & ERROR REVIEW QUEUE */}
-          <div className="trail-subpanel">
+          <div className="trail-subpanel" id="mistake-bank">
             <div className="trail-subhead">
               <strong>Mistake bank &amp; review queue</strong>
               <span className="muted tabular-nums">

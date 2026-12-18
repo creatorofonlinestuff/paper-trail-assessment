@@ -132,6 +132,7 @@ import {
   printStudentAssessmentReportHtml,
 } from '../lib/studentReportPdfEngine';
 import { saveTrainingRecord } from '../lib/trainingBankEngine';
+import type { ReadyPaperPreset } from '../lib/readyMadePapers';
 
 export function TeacherPortal({
   profile,
@@ -168,6 +169,7 @@ export function TeacherPortal({
   const [chosenAssessment, setChosenAssessment] = useState('');
   const [activeAttempt, setActiveAttempt] = useState<any>(null);
   const [quickMakerOpen, setQuickMakerOpen] = useState(false);
+  const [quickMakerPreset, setQuickMakerPreset] = useState<ReadyPaperPreset | null>(null);
   const [customGenOpen, setCustomGenOpen] = useState(false);
   const [customGenBase, setCustomGenBase] = useState<any>(null);
   const [customGenMode, setCustomGenMode] = useState<'scratch' | 'variant' | 'weakness'>('scratch');
@@ -470,6 +472,10 @@ export function TeacherPortal({
                   window.dispatchEvent(new CustomEvent('papertrail:open-palette-studio'));
                 }}
                 onStartTour={() => setTourOpen(true)}
+                onLaunchReadyPaper={(preset) => {
+                  setQuickMakerPreset(preset);
+                  setQuickMakerOpen(true);
+                }}
               />
               <TeacherOverview
                 assessments={assessments}
@@ -661,7 +667,11 @@ export function TeacherPortal({
       )}
       <QuickPaperModal
         open={quickMakerOpen}
-        onClose={() => setQuickMakerOpen(false)}
+        initialPreset={quickMakerPreset}
+        onClose={() => {
+          setQuickMakerOpen(false);
+          setQuickMakerPreset(null);
+        }}
         workspace={workspace}
         subjects={subjects}
         onCreated={async (newPaper) => {
@@ -2488,6 +2498,7 @@ function QuickPaperModal({
   subjects,
   onCreated,
   onNotice,
+  initialPreset = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -2495,6 +2506,7 @@ function QuickPaperModal({
   subjects: any[];
   onCreated: (assessment: any) => void;
   onNotice: (text: string, tone?: 'info' | 'success' | 'error') => void;
+  initialPreset?: ReadyPaperPreset | null;
 }) {
   const topSubjects = useMemo(() => getTopLevelSubjects(subjects), [subjects]);
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
@@ -2561,6 +2573,42 @@ function QuickPaperModal({
 
   const structureTotals = useMemo(() => computeDynamicStructureTotals(sections), [sections]);
   const criteriaTargetTotal = useMemo(() => computeCriteriaTargetTotal(criteriaTargets), [criteriaTargets]);
+
+  const generateRef = useRef<(() => Promise<void>) | null>(null);
+  const launchedPresetRef = useRef('');
+  const [presetNonce, setPresetNonce] = useState(0);
+
+  useEffect(() => {
+    if (!open || !initialPreset) {
+      launchedPresetRef.current = '';
+      return;
+    }
+    if (launchedPresetRef.current === initialPreset.id) return;
+    launchedPresetRef.current = initialPreset.id;
+    setTopic(initialPreset.topic);
+    const matched = topSubjects.find(
+      (subject) => subject.name.toLowerCase() === initialPreset.subjectName.toLowerCase(),
+    );
+    setSelectedSubjectId(matched ? matched.id : '');
+    setCustomSubjectName(matched ? '' : initialPreset.subjectName);
+    setSelectedSubSubjectId('');
+    setSelectedTopicId('');
+    setBoard(initialPreset.board);
+    setProgramme(initialPreset.programme);
+    setStakes(initialPreset.stakes);
+    setDifficulty(initialPreset.difficulty);
+    const perSection = Math.max(1, Math.round(initialPreset.count / Math.max(1, initialPreset.sectionCount)));
+    setSections(createInitialDynamicSections(initialPreset.sectionCount, perSection));
+    setPresetNonce((nonce) => nonce + 1);
+  }, [open, initialPreset, topSubjects]);
+
+  useEffect(() => {
+    if (!presetNonce) return;
+    const timer = setTimeout(() => {
+      void generateRef.current?.();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [presetNonce]);
 
   if (!open) return null;
 
@@ -2787,6 +2835,7 @@ function QuickPaperModal({
       setBusy(false);
     }
   };
+  generateRef.current = generateAndCreate;
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">

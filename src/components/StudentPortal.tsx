@@ -82,6 +82,7 @@ import {
   extractPaperSections,
   formatCountdownHms,
   isGradableQuestion,
+  isAnswerableQuestion,
   normalizeConfidenceWager,
   normalizeQuestionTelemetry,
   parseYouTubeEmbed,
@@ -90,6 +91,12 @@ import {
   summarizeConfidenceBetting,
   summarizeHesitationHeatmap,
 } from '../lib/paperUtils';
+import {
+  blockedLockdownShortcut,
+  computeLockdownStatus,
+  resolveLockdownPolicy,
+} from '../lib/lockdownMode';
+import { LockdownBar, LockdownOverlay } from './LockdownBar';
 import { TimerChip } from './TimerChip';
 import { AnimatedCheckBadge } from './AnimatedCheckBadge';
 import {
@@ -147,6 +154,8 @@ import { SubjectTrendsWidget } from './SubjectTrendsWidget';
 import { SebDiagnosticTable, SebDiagnosticPayload } from './SebDiagnosticTable';
 import { FocusCheckInWidget } from './FocusCheckInWidget';
 import { MyTrailPanel } from './MyTrailPanel';
+import { CoachDigestCard } from './CoachDigestCard';
+import { StudyVaultNudgeCard } from './StudyVaultNudgeCard';
 import {
   type StudentSelfPrediction,
   buildReturnFlowModel,
@@ -195,6 +204,7 @@ import { RichContentEditor } from './RichContentEditor';
 import { ResourceLibrary } from './ResourceLibrary';
 import { ScientificCalculator } from './ScientificCalculator';
 import { SectionQuestionNavigator } from './SectionQuestionNavigator';
+import { ExamHighlighter } from './ExamHighlighter';
 import { StudyLibrary } from './StudyLab';
 import { AccountSettings } from './AccountSettings';
 
@@ -429,6 +439,7 @@ export function StudentPortal({
                 studentName={profile.display_name}
                 isActive={true}
                 teacherMode={false}
+                autoStartExam
                 onSubmitted={() => {
                   setAttemptSubmitted(true);
                   setExamOpen(false);
@@ -649,6 +660,10 @@ export function StudentPortal({
                     teacherMode={teacherMode}
                     initialAssessment={initialAssessment}
                     refreshTrigger={attemptsVersion}
+                    onOpenResources={() => {
+                      setVisitedTabs((current) => new Set([...current, 'resources']));
+                      setTab('resources');
+                    }}
                   />
                 </div>
               )}
@@ -2019,6 +2034,7 @@ function StudentHome({
   autoStartSeb = false,
   initialAssessment = null,
   refreshTrigger = 0,
+  onOpenResources,
 }: {
   workspace: WorkspaceClient;
   profileId: string;
@@ -2045,6 +2061,7 @@ function StudentHome({
   autoStartSeb?: boolean;
   initialAssessment?: any;
   refreshTrigger?: number;
+  onOpenResources?: () => void;
 }) {
   const [code, setCode] = useState(initialAssessment?.code || '');
   const [preview, setPreview] = useState<any>(initialAssessment?.title ? initialAssessment : null);
@@ -2360,6 +2377,34 @@ function StudentHome({
         </Notice>
       )}
       {!inSebKiosk && (
+        <CoachDigestCard
+          profileId={profileId}
+          attempts={attempts}
+          onStartAttempt={onStart}
+          onResultsAttempt={onResults}
+          onPracticeTopic={
+            onPracticeConcept
+              ? (subject, topic) => {
+                  const rawBoard = String(
+                    attempts.find((attempt) => attempt?.assessment?.board)?.assessment?.board || '',
+                  );
+                  const board = (['IB', 'Cambridge', 'CBSE', 'Universal'].includes(rawBoard)
+                    ? rawBoard
+                    : 'Universal') as CurriculumBoard;
+                  onPracticeConcept({ subject, topic, board, rigor: 'balanced', weakSpots: [] });
+                }
+              : undefined
+          }
+        />
+      )}
+      {!inSebKiosk && (
+        <StudyVaultNudgeCard
+          workspace={workspace}
+          onOpenResources={onOpenResources}
+          refreshTrigger={refreshTrigger}
+        />
+      )}
+      {!inSebKiosk && (
         <MyTrailPanel
           studentId={profileId}
           attempts={attempts}
@@ -2416,7 +2461,11 @@ function StudentHome({
                     : "This is a lockdown test. Click Start in SEB when you're ready."
                   : displayPreview.delivery_mode === 'seb' && insideSebSession
                     ? "Safe Exam Browser session verified. Click Begin assessment when you're ready."
-                    : displayPreview.is_scheduled_locked
+                    : displayPreview.delivery_mode === 'focus'
+                      ? 'Papertrail Lockdown will start in full screen. Leaving the window is logged and counts toward your exit limit.'
+                      : displayPreview.sealed
+                        ? 'This paper is sealed by your teacher. Questions, marks and instructions unlock only after you click Begin assessment.'
+                        : displayPreview.is_scheduled_locked
                       ? 'This scheduled assessment is locked until the start time reaches 00:00:00.'
                       : "Your assessment is ready. Click Begin assessment when you're ready."}
               </p>
@@ -3049,6 +3098,7 @@ function ExamAttempt({
   onChangePalette,
   onRequestTutorHint,
   onPracticeConcept,
+  autoStartExam = false,
 }: {
   workspace: WorkspaceClient;
   attempt: any;
@@ -3056,6 +3106,7 @@ function ExamAttempt({
   studentName?: string;
   isActive: boolean;
   teacherMode?: boolean;
+  autoStartExam?: boolean;
   onReturnTeacher?: () => void;
   onSubmitted?: () => void;
   onExit: () => void;
@@ -3119,7 +3170,25 @@ function ExamAttempt({
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [examStarted, setExamStarted] = useState(false);
+  const [fullscreenUnsupported, setFullscreenUnsupported] = useState(false);
+  const [lockdownDismissed, setLockdownDismissed] = useState(false);
+  const wasFullscreenRef = useRef(false);
+  const lockdownPolicy = useMemo(
+    () =>
+      resolveLockdownPolicy(assessment?.delivery_mode, {
+        blockClipboard: assessment?.block_clipboard !== false,
+        resumeAllowed: assessment?.resume_allowed !== false,
+      }),
+    [assessment?.delivery_mode, assessment?.block_clipboard, assessment?.resume_allowed],
+  );
+  const lockdownStatus = computeLockdownStatus({
+    policy: lockdownPolicy,
+    fullscreen: isFullscreen,
+    activeStrikes: Math.max(0, focusLossCount - focusLossPardoned),
+    maxStrikes: assessment?.max_focus_warnings ?? 3,
+    submitted,
+  });
+  const [examStarted, setExamStarted] = useState(Boolean(autoStartExam));
   const [postSubmitDiagnosticsOpen, setPostSubmitDiagnosticsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [endsAt, setEndsAt] = useState(attempt.ends_at);
@@ -3721,6 +3790,19 @@ function ExamAttempt({
         logClipboardBlock('devtools_shortcut_blocked', `Blocked shortcut ${e.key}`);
       }
     };
+    const onLockdownKey = (e: KeyboardEvent) => {
+      const reason = blockedLockdownShortcut(e, lockdownPolicy);
+      if (!reason) return;
+      e.preventDefault();
+      setNotice(reason);
+      logClipboardBlock('lockdown_shortcut_blocked', `Blocked ${e.key}`);
+    };
+    const onLockdownFullscreenExit = (event: Event) => {
+      const reason =
+        (event as CustomEvent<{ reason?: string }>)?.detail?.reason ||
+        'Exited full screen during lockdown';
+      recordFocusExit(reason);
+    };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
@@ -3734,6 +3816,8 @@ function ExamAttempt({
     document.addEventListener('paste', onClipboardEvent);
     document.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('keydown', onDevtoolsKey);
+    window.addEventListener('keydown', onLockdownKey);
+    window.addEventListener('papertrail:lockdown-focus-exit', onLockdownFullscreenExit);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -3748,8 +3832,10 @@ function ExamAttempt({
       document.removeEventListener('paste', onClipboardEvent);
       document.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onDevtoolsKey);
+      window.removeEventListener('keydown', onLockdownKey);
+      window.removeEventListener('papertrail:lockdown-focus-exit', onLockdownFullscreenExit);
     };
-  }, [busy, submitted, isActive, ownerPreview, assessment, attempt.id, workspace]);
+  }, [busy, submitted, isActive, ownerPreview, assessment, attempt.id, workspace, lockdownPolicy]);
 
   useEffect(() => {
     if (!busy && examScreenRef.current) examScreenRef.current.scrollTop = scrollTopRef.current;
@@ -3766,13 +3852,58 @@ function ExamAttempt({
   }, [displayPrefs, studentId, attempt.student_id]);
 
   useEffect(() => {
-    const onFullscreenChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFullscreenChange = () => {
+      const next = Boolean(document.fullscreenElement);
+      setIsFullscreen(next);
+      if (next) {
+        wasFullscreenRef.current = true;
+        setLockdownDismissed(false);
+        setFullscreenUnsupported(false);
+        return;
+      }
+      if (wasFullscreenRef.current) {
+        wasFullscreenRef.current = false;
+        if (lockdownPolicy.enabled && !submitted) {
+          setLockdownDismissed(false);
+          window.dispatchEvent(
+            new CustomEvent('papertrail:lockdown-focus-exit', {
+              detail: { reason: 'Exited full screen during lockdown' },
+            }),
+          );
+        }
+      }
+    };
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
-  }, []);
+  }, [lockdownPolicy.enabled, submitted]);
+
+  useEffect(() => {
+    if (!lockdownPolicy.guardUnload || submitted) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [lockdownPolicy.guardUnload, submitted]);
+
+  const enterLockdownFullscreen = async () => {
+    try {
+      await examScreenRef.current?.requestFullscreen?.();
+      setFullscreenUnsupported(false);
+      setLockdownDismissed(false);
+    } catch {
+      setFullscreenUnsupported(true);
+      setNotice('Full screen was blocked. Continue in focused mode or ask your invigilator.');
+    }
+  };
 
   const toggleFullscreen = async () => {
     try {
+      if (lockdownPolicy.enabled) {
+        if (!document.fullscreenElement) await enterLockdownFullscreen();
+        return;
+      }
       if (document.fullscreenElement) await document.exitFullscreen();
       else await examScreenRef.current?.requestFullscreen?.();
     } catch {
@@ -3799,6 +3930,24 @@ function ExamAttempt({
     persistDraftRef.current?.(questions[safeIndex]?.id);
     if (dirty.current.size) saveDirtyRef.current?.();
   };
+
+  const hasPreviousQuestion = questions.slice(0, current).some(isAnswerableQuestion);
+  const hasNextQuestion = questions.slice(current + 1).some(isAnswerableQuestion);
+  const stepQuestion = (direction: 1 | -1) => {
+    let index = current + direction;
+    while (index >= 0 && index < questions.length && !isAnswerableQuestion(questions[index])) {
+      index += direction;
+    }
+    if (index >= 0 && index < questions.length) setCurrentQuestion(index);
+  };
+
+  useEffect(() => {
+    if (!questions.length || isAnswerableQuestion(questions[current])) return;
+    const forward = questions.findIndex((q, index) => index > current && isAnswerableQuestion(q));
+    const first = questions.findIndex(isAnswerableQuestion);
+    const target = forward >= 0 ? forward : first;
+    if (target >= 0 && target !== current) setCurrentQuestion(target);
+  }, [questions, current]);
 
   const isProctorBlocked =
     !ownerPreview &&
@@ -3925,14 +4074,14 @@ function ExamAttempt({
         setShortcutsOpen(false);
         return;
       }
-      if (key === 'arrowleft' && current > 0) {
+      if (key === 'arrowleft' && hasPreviousQuestion) {
         event.preventDefault();
-        setCurrentQuestion(current - 1);
+        stepQuestion(-1);
         return;
       }
-      if (key === 'arrowright' && current < questions.length - 1) {
+      if (key === 'arrowright' && hasNextQuestion) {
         event.preventDefault();
-        setCurrentQuestion(current + 1);
+        stepQuestion(1);
         return;
       }
       if (isFrozen) return;
@@ -4031,6 +4180,8 @@ function ExamAttempt({
     window.dispatchEvent(
       new CustomEvent('papertrail:student-ai-context', {
         detail: {
+          attemptId: attempt.id,
+          assessmentId: assessment?.id || '',
           examTitle: assessment?.title || '',
           subject: assessment?.subject_name || assessment?.subject_label || assessment?.title || '',
           grade: assessment?.ib_programme || '',
@@ -4181,7 +4332,7 @@ function ExamAttempt({
   }
 
   const question = questions[current];
-  const gradableQuestions = questions.filter(isGradableQuestion);
+  const gradableQuestions = questions.filter(isAnswerableQuestion);
   const incompleteSocraticQuestions = gradableQuestions.filter((item) => {
     if (item.question_type !== 'socratic_interrogation') return false;
     const ans = answers[item.id]?.answer;
@@ -4263,6 +4414,12 @@ function ExamAttempt({
       onScroll={handleExamScroll}
     >
       <div className="exam-header-container">
+        <LockdownBar
+          policy={lockdownPolicy}
+          status={lockdownStatus}
+          fullscreen={isFullscreen}
+          onEnterFullscreen={enterLockdownFullscreen}
+        />
         <header className="exam-topbar slim-unified-topbar">
           <div className="exam-topbar-left">
             <div className="brand">
@@ -4382,10 +4539,24 @@ function ExamAttempt({
                 className="small"
                 onClick={() => {
                   setShortcutsOpen(false);
-                  toggleFullscreen();
+                  if (lockdownPolicy.enabled && !document.fullscreenElement) void enterLockdownFullscreen();
+                  else if (!lockdownPolicy.enabled) void toggleFullscreen();
                 }}
               >
-                {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {isFullscreen ? 'Exit full screen' : 'Full screen'}
+                {lockdownPolicy.enabled ? (
+                  <Maximize size={13} />
+                ) : isFullscreen ? (
+                  <Minimize size={13} />
+                ) : (
+                  <Maximize size={13} />
+                )}{' '}
+                {lockdownPolicy.enabled
+                  ? isFullscreen
+                    ? 'Full screen secured'
+                    : 'Enter full screen'
+                  : isFullscreen
+                    ? 'Exit full screen'
+                    : 'Full screen'}
               </Button>
               <Button
                 type="button"
@@ -4601,7 +4772,7 @@ function ExamAttempt({
             <ul>
               <li>Do not switch browser tabs or minimize the window during the exam.</li>
               <li>All responses are automatically saved in real-time as you type.</li>
-              <li>The countdown timer begins immediately once you click Start Exam.</li>
+              <li>The countdown timer is already running; Start Exam opens the questions.</li>
               <li>Click Submit Exam when you have completed all questions.</li>
             </ul>
           </div>
@@ -4626,20 +4797,29 @@ function ExamAttempt({
               </div>
             </div>
             <div className="exam-sidebar-nav-list" aria-label="Question Navigator">
-              {questions.map((q, idx) => {
-                const isCurrent = idx === current;
+              {navFlatQuestions.map((navQ) => {
+                const idx = questions.findIndex((item) => String(item.id) === String(navQ.id));
+                const safeIdx = idx >= 0 ? idx : navQ.flatIndex;
+                const q = questions[safeIdx] || navQ.raw;
+                const isCurrent = safeIdx === current;
                 const ans = answers[q.id];
                 const hasAnswer = ans && answerText(ans.answer).trim().length > 0;
                 const isFlagged = ans?.flagged;
-                const statusClass = isCurrent ? 'current' : hasAnswer ? 'answered' : isFlagged ? 'flagged' : '';
+                const statusClass = isCurrent
+                  ? 'current'
+                  : isFlagged
+                    ? 'flagged'
+                    : hasAnswer
+                      ? 'answered'
+                      : 'unanswered';
                 return (
                   <button
-                    key={q.id || idx}
+                    key={q.id || safeIdx}
                     type="button"
                     className={`exam-sidebar-q-pill ${statusClass}`}
-                    onClick={() => setCurrent(idx)}
+                    onClick={() => setCurrentQuestion(safeIdx)}
                   >
-                    <span>Q{idx + 1} {q.question_type === 'section' ? '(Section)' : ''}</span>
+                    <span>Q {navQ.shortCode}</span>
                     <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                       {isFlagged && <Flag size={12} style={{ color: 'var(--warning)' }} />}
                       {hasAnswer && <CheckCircle2 size={12} style={{ color: 'var(--green)' }} />}
@@ -4656,7 +4836,7 @@ function ExamAttempt({
           </aside>
 
           <main className="exam-right-main">
-            <section className="exam-question-area" style={{ width: '100%', maxWidth: 860, margin: '0 auto' }}>
+            <section className="exam-question-area" style={{ width: '100%', maxWidth: 1180, margin: '0 auto' }}>
 
           <SectionQuestionNavigator
             sections={navSections}
@@ -4664,10 +4844,10 @@ function ExamAttempt({
             activeQuestionId={currentQuestionId}
             responses={answers}
             totalMarks={examTotalMarks}
-            canPrev={current > 0}
-            canNext={current < questions.length - 1}
-            onPrev={() => setCurrentQuestion(current - 1)}
-            onNext={() => setCurrentQuestion(current + 1)}
+            canPrev={hasPreviousQuestion}
+            canNext={hasNextQuestion}
+            onPrev={() => stepQuestion(-1)}
+            onNext={() => stepQuestion(1)}
             onSelectSection={(secIdx) => {
               const targetSec = navSections[secIdx];
               const firstQ = targetSec?.questions?.[0];
@@ -4729,13 +4909,13 @@ function ExamAttempt({
                   )}
                 </div>
                 <div className="exam-footer">
-                  <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                  <Button variant="secondary" disabled={!hasPreviousQuestion} onClick={() => stepQuestion(-1)}>
                     <ArrowLeft size={15} /> Previous
                   </Button>
                   <span>
                     Item {current + 1} of {questions.length}
                   </span>
-                  <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                  <Button onClick={() => stepQuestion(1)} disabled={!hasNextQuestion}>
                     Next <ArrowRight size={15} />
                   </Button>
                 </div>
@@ -4784,13 +4964,13 @@ function ExamAttempt({
                   />
                 </div>
                 <div className="exam-footer">
-                  <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                  <Button variant="secondary" disabled={!hasPreviousQuestion} onClick={() => stepQuestion(-1)}>
                     <ArrowLeft size={15} /> Previous
                   </Button>
                   <span>
                     Item {current + 1} of {questions.length}
                   </span>
-                  <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                  <Button onClick={() => stepQuestion(1)} disabled={!hasNextQuestion}>
                     Next <ArrowRight size={15} />
                   </Button>
                 </div>
@@ -4871,7 +5051,7 @@ function ExamAttempt({
               const defaultSplit = Boolean(
                 question.split_stimulus ||
                   inheritedCarrier?.split_stimulus ||
-                  (effectiveSource && String(effectiveSource).length >= 240) ||
+                  (effectiveSource && String(effectiveSource).length >= 80) ||
                   youtubeSpec ||
                   effectiveGraphConfig,
               );
@@ -4954,11 +5134,18 @@ function ExamAttempt({
                 </div>
               ) : null;
 
+              const highlightStorageKey = `${attempt.id}:${question.id}`;
+              const highlightableStimulus = stimulusBlock ? (
+                <ExamHighlighter storageKey={highlightStorageKey}>{stimulusBlock}</ExamHighlighter>
+              ) : null;
+
               const answerWorkspaceBlock = (
                 <div className="exam-response-column">
                   <div className="exam-prompt-heading">
                     <h1>
-                      <MathText text={question.prompt} />
+                      <ExamHighlighter storageKey={highlightStorageKey}>
+                        <MathText text={question.prompt} />
+                      </ExamHighlighter>
                     </h1>
                     {translationEntry?.text && (
                       <div className="translated-prompt-box" role="region" aria-label="Translated question">
@@ -5131,7 +5318,10 @@ function ExamAttempt({
                         splitDraggingRef.current = false;
                       }}
                     >
-                      <aside className="split-stimulus-pane">{stimulusBlock}</aside>
+                      <aside className="split-stimulus-pane">
+                        <div className="split-pane-label">SOURCE MATERIAL</div>
+                        {highlightableStimulus}
+                      </aside>
                       <div
                         className="split-divider-handle"
                         role="separator"
@@ -5142,11 +5332,14 @@ function ExamAttempt({
                           splitDraggingRef.current = true;
                         }}
                       />
-                      <div className="split-answer-pane">{answerWorkspaceBlock}</div>
+                      <div className="split-answer-pane">
+                        <div className="split-pane-label">YOUR ANSWER</div>
+                        {answerWorkspaceBlock}
+                      </div>
                     </div>
                   ) : (
                     <>
-                      {stimulusBlock}
+                      {highlightableStimulus}
                       {answerWorkspaceBlock}
                     </>
                   )}
@@ -5248,13 +5441,13 @@ function ExamAttempt({
                   )}
 
                   <div className="exam-footer">
-                    <Button variant="secondary" disabled={current === 0} onClick={() => setCurrentQuestion(current - 1)}>
+                  <Button variant="secondary" disabled={!hasPreviousQuestion} onClick={() => stepQuestion(-1)}>
                       <ArrowLeft size={15} /> Previous
                     </Button>
                     <span>
                       Item {current + 1} of {questions.length}
                     </span>
-                    <Button onClick={() => setCurrentQuestion(current + 1)} disabled={current === questions.length - 1}>
+                  <Button onClick={() => stepQuestion(1)} disabled={!hasNextQuestion}>
                       Next <ArrowRight size={15} />
                     </Button>
                   </div>
@@ -5324,7 +5517,18 @@ function ExamAttempt({
         </div>
       )}
 
-      {(interruptionOverlay || isProctorBlocked) && !submitted && (
+      <LockdownOverlay
+        open={lockdownPolicy.enabled && !submitted && !lockdownDismissed}
+        status={lockdownStatus}
+        fullscreen={isFullscreen}
+        unsupported={fullscreenUnsupported}
+        onEnterFullscreen={enterLockdownFullscreen}
+        onContinueUnsecured={() => setLockdownDismissed(true)}
+      />
+
+      {(interruptionOverlay || isProctorBlocked) &&
+        !submitted &&
+        !(lockdownPolicy.enabled && !isFullscreen && !lockdownDismissed) && (
         <div className="proctor-lock-overlay" role="dialog" aria-modal="true" aria-label="Exam window focus alert">
           <div className="frozen-timeup-card">
             <div className="frozen-timeup-icon">
@@ -7180,6 +7384,9 @@ function PublishedResults({
                         });
                     setMistakeBank(next);
                     saveMistakeBank(planOwnerId, next);
+                    window.dispatchEvent(
+                      new CustomEvent('papertrail:mistake-bank-changed', { detail: { studentId: planOwnerId } }),
+                    );
                     setNoticeTone('success');
                     setNotice(
                       savedToBank

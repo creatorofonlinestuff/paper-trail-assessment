@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Star,
+  Trash2,
   Unlock,
   Upload,
 } from 'lucide-react';
@@ -27,7 +29,11 @@ import {
 } from '../lib/customPaletteEngine';
 import {
   clearPersistedActiveTheme,
+  deleteSavedPalette,
+  loadSavedPalettes,
   persistActiveThemeLocally,
+  toggleFavoritePalette,
+  type PersistedCustomTheme,
 } from '../lib/themePersistenceEngine';
 import {
   BRAND_MOOD_PRESETS,
@@ -159,6 +165,7 @@ export function CustomPaletteStudio({
   const [showBrandKit, setShowBrandKit] = useState(false);
 
   const [history, setHistory] = useState<SemanticPalette[]>(() => loadPaletteHistory());
+  const [savedPalettes, setSavedPalettes] = useState<PersistedCustomTheme[]>(() => loadSavedPalettes(userId));
   const [tasteEvents, setTasteEvents] = useState<TasteSignalEvent[]>(() => {
     const stored = readLocalJson<TasteSignalEvent[]>(paletteTasteStorageKey(userId));
     return Array.isArray(stored) ? stored : [];
@@ -311,11 +318,42 @@ export function CustomPaletteStudio({
     ]);
     const legacyDef = toLegacyDefinition(solved);
     const persisted = persistActiveThemeLocally(legacyDef, userId);
+    setSavedPalettes(loadSavedPalettes(userId));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }));
     }
     onSelectCustomPalette(legacyDef);
     setNotice(`Applied "${solved.name}" (WCAG AA verified). Saved across reloads.`);
+    setNoticeTone('success');
+  };
+
+  const handleApplySaved = (item: PersistedCustomTheme) => {
+    const legacyDef: CustomPaletteDefinition = {
+      id: item.id,
+      name: item.name,
+      subtitle: item.subtitle,
+      canvas: item.canvas,
+      surface: item.surface,
+      accent: item.accent,
+      ink: item.ink,
+      primary: item.primary,
+      secondary: item.secondary,
+      success: item.success,
+      warning: item.warning,
+      error: item.error,
+      mode: item.mode,
+      source: item.source,
+      createdAt: item.createdAt,
+    };
+    const persisted = persistActiveThemeLocally(legacyDef, userId);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }),
+      );
+    }
+    onSelectCustomPalette(legacyDef);
+    setSavedPalettes(loadSavedPalettes(userId));
+    setNotice(`Re-applied "${item.name}" from your saved palettes.`);
     setNoticeTone('success');
   };
 
@@ -1158,6 +1196,62 @@ export function CustomPaletteStudio({
             <Sparkles size={14} /> {aiBusy ? 'Curating…' : 'Refine with AI'}
           </Button>
         </div>
+      </div>
+
+      {/* Saved palette library (persistent, visible, re-applicable) */}
+      <div className="saved-palette-shelf">
+        <div className="saved-palette-head">
+          <span className="muted-copy" style={{ fontSize: '0.78rem' }}>
+            Saved palettes ({savedPalettes.length})
+          </span>
+          <span className="muted-copy" style={{ fontSize: '0.72rem' }}>
+            Stored on this device and your profile · favorite or remove anytime
+          </span>
+        </div>
+        {savedPalettes.length ? (
+          <div className="saved-palette-grid">
+            {savedPalettes.slice(0, 12).map((item) => (
+              <div
+                key={item.id}
+                className={'saved-palette-card' + (activeCustomId === item.id ? ' is-active' : '')}
+              >
+                <div className="saved-palette-swatches" aria-hidden="true">
+                  {[item.canvas, item.surface, item.accent, item.ink].map((color, index) => (
+                    <span key={index} style={{ background: color }} />
+                  ))}
+                </div>
+                <strong>{item.name}</strong>
+                <span>
+                  {item.mode} · {new Date(item.updatedAt).toLocaleDateString()}
+                </span>
+                <div className="saved-palette-actions">
+                  <button type="button" onClick={() => handleApplySaved(item)}>
+                    Use
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${item.favorite ? 'Unfavorite' : 'Favorite'} ${item.name}`}
+                    aria-pressed={Boolean(item.favorite)}
+                    onClick={() => setSavedPalettes(toggleFavoritePalette(item.id, userId))}
+                  >
+                    <Star size={12} fill={item.favorite ? 'currentColor' : 'none'} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${item.name}`}
+                    onClick={() => setSavedPalettes(deleteSavedPalette(item.id, userId))}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="muted-copy" style={{ fontSize: '0.78rem', margin: 0 }}>
+            Apply a palette once and it will appear here permanently.
+          </p>
+        )}
       </div>
 
       {/* Versioned Theme History (1-Click Revert) */}

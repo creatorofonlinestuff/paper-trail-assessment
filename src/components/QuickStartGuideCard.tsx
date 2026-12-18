@@ -8,6 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { READY_MADE_PAPERS, type ReadyPaperPreset } from '../lib/readyMadePapers';
 
 const DISMISS_KEY = 'papertrail:quickstart-dismissed:v1';
 const DONE_KEY = 'papertrail:quickstart-steps:v1';
@@ -96,6 +97,7 @@ export function QuickStartGuideCard({
   onOpenImport,
   onOpenPaletteStudio,
   onStartTour,
+  onLaunchReadyPaper,
 }: {
   assessmentCount: number;
   onTrySampleQuiz: () => void;
@@ -103,6 +105,7 @@ export function QuickStartGuideCard({
   onOpenImport: () => void;
   onOpenPaletteStudio: () => void;
   onStartTour?: () => void;
+  onLaunchReadyPaper?: (preset: ReadyPaperPreset) => void;
 }) {
   const [dismissed, setDismissed] = useState<boolean>(() => {
     try {
@@ -298,6 +301,31 @@ export function QuickStartGuideCard({
           );
         })}
       </div>
+
+      {onLaunchReadyPaper && (
+        <div className="qs-ready-shelf">
+          <div className="qs-ready-head">
+            <span className="eyebrow">READY-TO-MAKE PAPERS · ONE CLICK</span>
+            <span className="qs-ready-hint">Board-aligned · auto stimuli · saved when done</span>
+          </div>
+          <div className="qs-ready-grid">
+            {READY_MADE_PAPERS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="qs-ready-card"
+                onClick={() => onLaunchReadyPaper(preset)}
+              >
+                <strong>{preset.title}</strong>
+                <span>{preset.subtitle}</span>
+                <small>
+                  {preset.board} · {preset.programme} · {preset.count} items
+                </small>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

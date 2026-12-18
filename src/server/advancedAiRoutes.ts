@@ -1034,8 +1034,8 @@ export function registerAdvancedAiRoutes(app: express.Express) {
         res.status(400).json({ error: 'Describe the figure to generate (at least 4 characters).' });
         return;
       }
-      const preferred = ['auto', 'openrouter', 'gemini'].includes(cleanText(body.preferredProvider, 20))
-        ? (cleanText(body.preferredProvider, 20) as 'auto' | 'openrouter' | 'gemini')
+      const preferred = ['auto', 'openrouter', 'gemini', 'openai'].includes(cleanText(body.preferredProvider, 20))
+        ? (cleanText(body.preferredProvider, 20) as 'auto' | 'openrouter' | 'gemini' | 'openai')
         : 'auto';
       const aspect = ['landscape', 'square', 'portrait'].includes(cleanText(body.aspect, 12))
         ? (cleanText(body.aspect, 12) as 'landscape' | 'square' | 'portrait')

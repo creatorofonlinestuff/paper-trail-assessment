@@ -25,6 +25,8 @@ import {
   type FeasibilityAlternative,
 } from '../lib/instructionSpecParser';
 import { IB_FAST_PAPER_GLOBAL_CONTEXTS } from '../lib/examBlueprint';
+import { auditPaperAuthenticity, buildHyperRealisticPaperBrief } from '../lib/boardAuthenticity';
+import { buildQualityRepairInstruction, validatePaperQuality } from '../lib/paperQuality';
 import { Button, Field, Notice } from './UI';
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -97,6 +99,8 @@ export function BlueprintPaperStudio({
     fallbackNotice?: string;
     layoutSummary: Array<{ sectionTitle: string; marks: number; estimatedMinutes: number; taskCount: number }>;
     diffSummary: string[];
+    authenticity?: ReturnType<typeof auditPaperAuthenticity>;
+    quality?: ReturnType<typeof validatePaperQuality>;
     questions: any[];
   } | null>(null);
   const [refinementText, setRefinementText] = useState('');
@@ -298,10 +302,79 @@ export function BlueprintPaperStudio({
     } catch {}
   };
 
-  const handleAutonomousBriefGenerate = async (isRefinement = false) => {
+  const composeHyperRealisticBrief = () =>
+    buildHyperRealisticPaperBrief({
+      subject: activeSubjectName,
+      programme: activeSubject?.curriculum || programme,
+      targetMarks,
+      durationMinutes: parsedSpec.detectedDurationMin || blueprint.durationMinutes,
+      criteria: syncedCriteria.map((c) => ({ name: c.name, max_level: c.max_level })),
+      unitFocus,
+      globalContext,
+    });
+
+  /**
+   * Attach AI-generated figures to one-click papers. Only questions the model
+   * explicitly flagged as diagram-worthy get an image, and at most two are
+   * rendered per paper so a one-click build stays fast.
+   */
+  const enrichQuestionsWithFigures = async (
+    questions: any[],
+    meta: { subject?: string; programme?: string },
+  ) => {
+    if (!Array.isArray(questions) || questions.length === 0) return questions;
+    const targets = questions
+      .map((question, index) => {
+        if (!question || typeof question !== 'object') return null;
+        if (String(question.image_data_url || '').trim()) return null;
+        const prompt = String(question.image_prompt || question.diagram_topic || '').trim();
+        if (question.needs_diagram !== true && prompt.length < 12) return null;
+        return {
+          question,
+          prompt: (prompt || String(question.prompt || '')).slice(0, 600),
+          seed: index,
+        };
+      })
+      .filter((target): target is { question: any; prompt: string; seed: number } => Boolean(target))
+      .slice(0, 2);
+    if (targets.length === 0) return questions;
+
+    await Promise.all(
+      targets.map(async ({ question, prompt, seed }) => {
+        try {
+          const headers = await getAuthHeaders();
+          const resp = await fetch('/api/ai/generate-image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              prompt,
+              subject: meta.subject || '',
+              gradeLevel: meta.programme || '',
+              seed,
+              aspect: 'landscape',
+              timeoutMs: 20_000,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          const imageDataUrl = String(data?.imageDataUrl || '').trim();
+          if (!resp.ok || !/^data:image\/|^https?:\/\//i.test(imageDataUrl)) return;
+          question.image_data_url = imageDataUrl;
+          question.media_caption = String(question.media_caption || `Figure: ${prompt}`).slice(0, 240);
+          question.media_placement = String(question.media_placement || 'question');
+          question.split_stimulus = true;
+        } catch {
+          // Figures are an enhancement; never block the one-click paper.
+        }
+      }),
+    );
+    return questions;
+  };
+
+  const handleAutonomousBriefGenerate = async (isRefinement = false, briefOverride = '') => {
     const effectiveBrief =
+      briefOverride.trim() ||
       writtenInstructions.trim() ||
-      `Create a rigorous ${targetMarks}-mark ${activeSubjectName} ${style.replace(/_/g, ' ')} paper${unitFocus ? ` on ${unitFocus}` : ''} framed through ${globalContext}.`;
+      composeHyperRealisticBrief();
 
     const effectiveMarks =
       parsedSpec.detectedMarks !== null && dismissedMismatchMark !== parsedSpec.detectedMarks
@@ -359,6 +432,21 @@ export function BlueprintPaperStudio({
       if (!resp.ok || !Array.isArray(data.questions)) {
         throw new Error(data?.error || 'Could not generate autonomous paper right now.');
       }
+      const authenticity = auditPaperAuthenticity(data.questions, {
+        expectedTotalMarks: Number(data.exactTotalMarks) || undefined,
+        expectedCriteria: syncedCriteria
+          .map((c) => c.name)
+          .filter((name) => /criterion\s*[a-d]\b/i.test(name)),
+        requireStimulus: true,
+      });
+      const quality = validatePaperQuality(data.questions, {
+        expectedTotalMarks: Number(data.exactTotalMarks) || undefined,
+      });
+      setNotice('Paper generated. Rendering figures…');
+      await enrichQuestionsWithFigures(data.questions, {
+        subject: activeSubjectName,
+        programme: activeSubject?.curriculum || programme,
+      });
       setLastAutoDraft({
         paperTitle: data.paperTitle,
         exactTotalMarks: data.exactTotalMarks,
@@ -368,6 +456,8 @@ export function BlueprintPaperStudio({
         fallbackNotice: data.fallbackNotice,
         layoutSummary: Array.isArray(data.layoutSummary) ? data.layoutSummary : [],
         diffSummary: Array.isArray(data.diffSummary) ? data.diffSummary : [],
+        authenticity,
+        quality,
         questions: data.questions,
       });
       if (isRefinement) setRefinementText('');
@@ -491,6 +581,13 @@ export function BlueprintPaperStudio({
         throw new Error(data?.error || 'Could not generate questions right now.');
       }
       const qs = Array.isArray(data.questions) ? data.questions : [];
+      if (qs.length > 0) {
+        setNotice('Questions generated. Rendering figures…');
+        await enrichQuestionsWithFigures(qs, {
+          subject: blueprint.subjectName,
+          programme: activeSubject?.curriculum || programme,
+        });
+      }
       if (qs.length > 0 && onInsertDraftQuestions) {
         onInsertDraftQuestions(qs, {
           title: data.paperTitle || blueprint.title,
@@ -616,6 +713,15 @@ export function BlueprintPaperStudio({
           </small>
           <Button
             type="button"
+            variant="secondary"
+            disabled={autoBusy || busy}
+            onClick={() => void handleAutonomousBriefGenerate(false, composeHyperRealisticBrief())}
+            title="One click: full stimulus package, data tables, case studies, board-style questions and criterion-wise marking"
+          >
+            <Sparkles size={14} /> 1-Click Hyper-Realistic Paper
+          </Button>
+          <Button
+            type="button"
             variant="primary"
             disabled={autoBusy || busy}
             onClick={() => void handleAutonomousBriefGenerate(false)}
@@ -645,6 +751,59 @@ export function BlueprintPaperStudio({
                 ))}
               </div>
             )}
+            {lastAutoDraft.authenticity && (
+              <div className="autonomous-layout-chips">
+                <span>
+                  <strong>Authenticity</strong>: {lastAutoDraft.authenticity.score}/100
+                </span>
+                <span>
+                  <strong>Stimuli</strong>: {lastAutoDraft.authenticity.stats.withStimulus}/
+                  {lastAutoDraft.authenticity.stats.gradableCount}
+                </span>
+                <span>
+                  <strong>Data tables</strong>: {lastAutoDraft.authenticity.stats.dataTables}
+                </span>
+                <span>
+                  <strong>Case studies</strong>: {lastAutoDraft.authenticity.stats.caseStudies}
+                </span>
+                {lastAutoDraft.authenticity.stats.criteriaCovered.length > 0 && (
+                  <span>
+                    <strong>Criteria</strong>: {lastAutoDraft.authenticity.stats.criteriaCovered.join(', ')}
+                  </span>
+                )}
+              </div>
+            )}
+            {lastAutoDraft.quality && (
+              <div className="autonomous-layout-chips">
+                <span>
+                  <strong>Quality</strong>: {lastAutoDraft.quality.score}/100
+                </span>
+                <span>
+                  <strong>Higher-order</strong>: {lastAutoDraft.quality.stats.higherOrderCount}/
+                  {lastAutoDraft.quality.stats.gradableCount}
+                </span>
+                <span>
+                  <strong>Stimulus-anchored</strong>: {lastAutoDraft.quality.stats.stimulusAnchored}
+                </span>
+                <span>
+                  <strong>Recall-only</strong>: {lastAutoDraft.quality.stats.recallOnlyCount}
+                </span>
+              </div>
+            )}
+            {lastAutoDraft.authenticity && lastAutoDraft.authenticity.issues.length > 0 && (
+              <ul className="autonomous-diff-list">
+                {lastAutoDraft.authenticity.issues.slice(0, 4).map((issue) => (
+                  <li key={issue.code}>{issue.message}</li>
+                ))}
+              </ul>
+            )}
+            {lastAutoDraft.quality && lastAutoDraft.quality.issues.length > 0 && (
+              <ul className="autonomous-diff-list">
+                {lastAutoDraft.quality.issues.slice(0, 4).map((issue, index) => (
+                  <li key={`${issue.code}-${index}`}>{issue.message}</li>
+                ))}
+              </ul>
+            )}
             {lastAutoDraft.diffSummary.length > 0 && (
               <ul className="autonomous-diff-list">
                 {lastAutoDraft.diffSummary.map((line, i) => (
@@ -667,6 +826,32 @@ export function BlueprintPaperStudio({
               >
                 <RefreshCw size={13} /> {autoBusy ? 'Rebalancing…' : 'Refine & keep total'}
               </Button>
+              {(lastAutoDraft.authenticity || lastAutoDraft.quality) && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={autoBusy}
+                  onClick={() => {
+                    const audit = lastAutoDraft.authenticity;
+                    const issues = (audit?.issues || []).slice(0, 4).map((issue) => issue.message);
+                    const fixes = (audit?.suggestions || []).slice(0, 4);
+                    const qualityFix = lastAutoDraft.quality
+                      ? buildQualityRepairInstruction(lastAutoDraft.quality)
+                      : '';
+                    setRefinementText(
+                      [
+                        qualityFix,
+                        issues.length ? `Authenticity issues: ${issues.join(' ')}` : '',
+                        fixes.length ? `Apply: ${fixes.join(' ')}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' '),
+                    );
+                  }}
+                >
+                  <RefreshCw size={13} /> Prepare repair
+                </Button>
+              )}
             </div>
           </div>
         )}

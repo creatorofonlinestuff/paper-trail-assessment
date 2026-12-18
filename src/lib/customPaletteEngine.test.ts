@@ -61,3 +61,30 @@ test('computePaletteTasteProfile tracks mode and hue family without PII', () => 
   assert.ok(profile.averageWarmth > 0);
   assert.deepEqual(profile.likedPaletteIds, ['p1']);
 });
+
+test('every generated palette keeps secondary and semantic text legible (no camouflage)', () => {
+  const inputs = [
+    { canvas: '#14100E', surface: '#1F1815', accent: '#8DA399', ink: '#FAF3E8' },
+    { canvas: '#0E1520', surface: '#162030', accent: '#5EB4E6' },
+    { canvas: '#FAF7F2', surface: '#FFFFFF', accent: '#F5E663', ink: '#101A47' },
+    { canvas: '#F5FBF8', surface: '#FFFFFF', accent: '#7CEFCA', ink: '#13241D' },
+    { canvas: '#1A1410', surface: '#241B15', accent: '#3B2A1A', ink: '#EDE3D6' },
+  ];
+
+  for (const input of inputs) {
+    const tokens = buildCustomPaletteTokens(input);
+    const report = tokens.contrastReport;
+    for (const [key, value] of Object.entries(report)) {
+      if (typeof value !== 'number') continue;
+      assert.ok(value >= 3, `${input.canvas}/${input.accent}: ${key} = ${value}`);
+    }
+    assert.ok(report.mutedOnSurface >= 4.5, `muted on surface = ${report.mutedOnSurface}`);
+    assert.ok(report.mutedOnCanvas >= 4.5, `muted on canvas = ${report.mutedOnCanvas}`);
+    assert.ok(report.actionStrongOnActionSoft >= 4.5);
+    assert.ok(report.greenOnGreenSoft >= 4.5);
+    assert.ok(report.warningOnWarningSoft >= 4.5);
+    assert.ok(report.dangerOnDangerSoft >= 4.5);
+    assert.ok(report.asideMutedOnAside >= 4.5);
+    assert.equal(report.passesAA, true, `Expected AA pass for ${input.canvas}/${input.accent}`);
+  }
+});

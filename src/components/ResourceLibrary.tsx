@@ -28,6 +28,12 @@ import {
 } from '../lib/subjectHierarchy';
 import { MathText } from './MathText';
 import { Button, Empty, Notice } from './UI';
+import { buildInstantStudyAsset, type InstantStudyAsset } from '../lib/studyVault';
+import {
+  inspectResourceLocally,
+  summarizeInspections,
+  type InspectionSummary,
+} from '../lib/resourceInspector';
 
 const TERM_OPTIONS = ['', 'Term 1', 'Term 2', 'Term 3', 'Semester 1', 'Semester 2', 'Exam Revision'];
 const CATEGORY_OPTIONS = ['', 'Syllabus & Guide', 'Past Paper', 'Markscheme', 'Lesson Notes', 'Worksheet', 'Case Study'];
@@ -107,6 +113,8 @@ export function ResourceLibrary({
   const [previewDoc, setPreviewDoc] = useState<any>(null);
   const [analysisBusy, setAnalysisBusy] = useState(false);
   const [bundleAnalysis, setBundleAnalysis] = useState<ResourceBundleAnalysis | null>(null);
+  const [uploadDigest, setUploadDigest] = useState<InstantStudyAsset | null>(null);
+  const [uploadInspection, setUploadInspection] = useState<InspectionSummary | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dirInputRef = useRef<HTMLInputElement | null>(null);
@@ -373,6 +381,38 @@ export function ResourceLibrary({
         `Processed ${items.length} file(s): ${createdCount} added, ${versionCount} versioned, ${skippedCount} skipped.`,
       );
       setNoticeTone('success');
+      const firstUploaded = (res.uploaded || []).find(
+        (entry: any) => entry?.status === 'created' || entry?.status === 'versioned',
+      );
+      const digestSource = firstUploaded?.resource || items[0] || {};
+      setUploadDigest(
+        buildInstantStudyAsset({
+          title: digestSource.title || digestSource.filename || 'Untitled note',
+          text: digestSource.extracted_text || '',
+          subject:
+            digestSource.subject_name ||
+            digestSource.subject ||
+            (Array.isArray(digestSource.tags) ? digestSource.tags[0] : ''),
+          tags: digestSource.tags,
+          category: digestSource.category,
+        }),
+      );
+      setUploadInspection(
+        summarizeInspections(
+          items.slice(0, 6).map((item, index) =>
+            inspectResourceLocally(
+              {
+                id: String(item.id || `upload-${index + 1}`),
+                title: String(item.title || item.filename || ''),
+                mimeType: String(item.mime_type || ''),
+                extractedText: String(item.extracted_text || ''),
+              },
+              index,
+            ),
+          ),
+        ),
+      );
+      window.dispatchEvent(new CustomEvent('papertrail:resources-changed'));
     } catch (err) {
       setNotice(messageOf(err));
       setNoticeTone('error');
@@ -461,6 +501,62 @@ export function ResourceLibrary({
       </div>
 
       {notice && <Notice tone={noticeTone}>{notice}</Notice>}
+
+      {uploadDigest && (
+        <section className="section-card upload-digest" aria-label="Instant study asset from your upload">
+          <div className="upload-digest-head">
+            <div>
+              <div className="eyebrow">FILED INSTANTLY · {uploadDigest.hasText ? 'TEXT READ' : 'PHOTO SAVED'}</div>
+              <strong>{uploadDigest.filedUnder}</strong>
+            </div>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Dismiss upload digest"
+              onClick={() => setUploadDigest(null)}
+            >
+              <X size={15} />
+            </button>
+          </div>
+          {uploadInspection && (
+            <div className="upload-inspection-line">
+              <Sparkles size={13} aria-hidden="true" />
+              <span>{uploadInspection.headline}</span>
+              {uploadInspection.subjects.length > 0 && (
+                <span className="upload-inspection-subjects">
+                  {uploadInspection.subjects.slice(0, 3).join(' · ')}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="upload-digest-grid">
+            <div>
+              <span className="upload-digest-kicker">60-SECOND SUMMARY</span>
+              <ul>
+                {uploadDigest.summaryBullets.map((line, index) => (
+                  <li key={index}>{line}</li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <span className="upload-digest-kicker">LIKELY TEST ANGLES</span>
+              <ol>
+                {uploadDigest.likelyQuestions.map((question, index) => (
+                  <li key={index}>{question}</li>
+                ))}
+              </ol>
+            </div>
+            <div>
+              <span className="upload-digest-kicker">CHEAT CARD</span>
+              <strong>{uploadDigest.cheatCard.term}</strong>
+              <p>{uploadDigest.cheatCard.definition}</p>
+            </div>
+          </div>
+          <p className="upload-digest-note">
+            Built locally from your own page · badge seed <code>{uploadDigest.badgeSeed}</code>
+          </p>
+        </section>
+      )}
 
       {newFolderOpen && (
         <form className="section-card reslib-new-folder-form" onSubmit={handleCreateFolder}>

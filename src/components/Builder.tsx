@@ -94,6 +94,9 @@ import {
   safeLockdownUrl,
 } from '../lib/paperUtils';
 import { buildNuancedExamDirective } from '../lib/examBlueprint';
+import { buildAssessmentBlueprint } from '../lib/blueprintEngine';
+import { parseWrittenInstructions } from '../lib/instructionSpecParser';
+import { blueprintToDynamicSections } from '../lib/structureInference';
 import { generateSebConfigXml, parseSebConfigXml } from '../lib/sebUtils';
 import { compressImageToDataUrl, extractStudyFileText, initials, messageOf } from '../lib/storageUtils';
 import {
@@ -272,6 +275,7 @@ export function Builder({
     exam_stakes: 'FA',
     weight_percent: 100,
     scheduled_start_at: '',
+    seal_until_start: false,
     reference_files: [] as ReferenceFileItem[],
     global_context: '',
     ib_programme: 'MYP 4–5',
@@ -658,6 +662,7 @@ export function Builder({
           is_untimed: Number(paper.duration_minutes) === 0,
           weight_percent: paper.weight_percent ?? 100,
           scheduled_start_at: paper.scheduled_start_at || '',
+          seal_until_start: Boolean(paper.seal_until_start),
           reference_files: Array.isArray(paper.reference_files) ? paper.reference_files : [],
           ai_support_level:
             (paper.ai_support_level as TaskAiLevel) || savedGuardrail?.aiSupportLevel || 'hints_only',
@@ -894,6 +899,29 @@ export function Builder({
   const criteriaTargetTotal = useMemo(() => computeCriteriaTargetTotal(criteriaTargets), [criteriaTargets]);
 
   const selectedCriteria = criteria.filter((item) => item.subject_id === form.subject_id);
+  const criteriaAutoSyncSigRef = useRef<string>('');
+  useEffect(() => {
+    if (assessment) return;
+    const subjectId = String(form.subject_id || '');
+    if (!subjectId) return;
+    const subjectCriteria = criteria.filter((item) => String(item.subject_id) === subjectId);
+    if (!subjectCriteria.length) return;
+    const signature = `${subjectId}:${subjectCriteria
+      .map((c) => `${c.id}:${c.name}:${c.max_level}`)
+      .join('|')}`;
+    if (criteriaAutoSyncSigRef.current === signature) return;
+    criteriaAutoSyncSigRef.current = signature;
+    setCriteriaTargets(
+      subjectCriteria.map((sc, idx) => ({
+        slotId: `subcrit-${sc.id}-${idx}`,
+        criterionId: sc.id,
+        name: sc.name,
+        maxMarks: Number(sc.max_level || 8),
+        focus: String(sc.descriptor || ''),
+      })),
+    );
+    setUseCriteriaInAi(true);
+  }, [assessment, form.subject_id, criteria]);
   const gradableQuestions = questions.filter((q) => isGradableQuestion(q));
   const sectionCount = questions.filter((q) => q.question_type === 'section').length;
   const contentCount = questions.filter((q) => q.question_type === 'content').length;
@@ -1522,6 +1550,44 @@ export function Builder({
     );
   };
 
+  const inferStructureFromNotes = () => {
+    if (lockQuestions) return;
+    const spec = parseWrittenInstructions(`${importText}\n${form.instructions || ''}`.trim());
+    const targetMarks = Math.max(10, Number(spec.detectedMarks) || dynTotals.totalMarks || 40);
+    const subjectName =
+      subjects.find((item) => item.id === form.subject_id)?.name || form.subject_label || 'General Studies';
+    const blueprint = buildAssessmentBlueprint({
+      subjectName,
+      programme: form.ib_programme || 'MYP 4-5',
+      globalContext: form.global_context || undefined,
+      unitFocus: form.topic || undefined,
+      targetTotalMarks: targetMarks,
+      durationMinutes: spec.detectedDurationMin || undefined,
+      style: 'mock_exam',
+      criteria: criteriaTargets.map((c) => ({
+        name: c.name,
+        max_level: c.maxMarks,
+        descriptor: c.focus,
+      })),
+      sectionRequests: spec.detectedSections,
+      requestedQuestionCount: spec.detectedQuestionCount,
+      marksPerQuestion: spec.detectedMarksPerQuestion,
+      minMarksPerQuestion: spec.minMarksPerQuestion,
+      maxMarksPerQuestion: spec.maxMarksPerQuestion,
+    });
+    const inferred = blueprintToDynamicSections(blueprint);
+    setDynSections(inferred);
+    setIncludeSectionsInAi(true);
+    const inferredQuestions = inferred.reduce((sum, section) => sum + section.questions.length, 0);
+    const issue = blueprint.validationIssues?.[0];
+    showToast(
+      `Inferred ${inferred.length} section(s), ${inferredQuestions} question(s), ${blueprint.actualTotalMarks} marks from your notes.${
+        issue ? ` Check: ${issue}` : ' Review the draft, then Apply Structure to Canvas.'
+      }`,
+      issue ? 'info' : 'success',
+    );
+  };
+
   const generatePaper = async () => {
     const sourceText = importText.trim();
     const chosenSubject = subjects.find((item) => item.id === form.subject_id);
@@ -1616,16 +1682,18 @@ export function Builder({
         school_profile: form.school_profile || '',
         statement_of_inquiry: statementOfInquiry.trim(),
         include_sections: includeSectionsInAi,
-        sections_spec: dynSections.map((sec) => ({
-          title: sec.title,
-          description: sec.instructions,
-          questions: sec.questions.map((q) => ({
-            label: q.label,
-            question_type: q.question_type,
-            marks: q.marks,
-            focus: q.promptHint,
-          })),
-        })),
+        sections_spec: includeSectionsInAi
+          ? dynSections.map((sec) => ({
+              title: sec.title,
+              description: sec.instructions,
+              questions: sec.questions.map((q) => ({
+                label: q.label,
+                question_type: q.question_type,
+                marks: q.marks,
+                focus: q.promptHint,
+              })),
+            }))
+          : [],
         use_criteria: useCriteriaInAi && criteriaTargets.length > 0,
         criteria_targets:
           useCriteriaInAi && criteriaTargets.length > 0
@@ -1639,7 +1707,7 @@ export function Builder({
           useCriteriaInAi && criteriaTargets.length > 0
             ? criteriaTargets.map((c) => ({ name: c.name, max_level: c.maxMarks }))
             : [],
-        count: dynTotals.totalQuestions,
+        count: includeSectionsInAi ? dynTotals.totalQuestions : undefined,
         difficulty,
       });
       const paper = data.paper || {};
@@ -2338,6 +2406,42 @@ export function Builder({
       setSectionFilterId('all');
       setOpenQuestion(nextIndex);
     }
+  };
+
+  const insertStimulusBlockAfter = (index: number) => {
+    if (lockQuestions) return;
+    const clientId = crypto.randomUUID ? crypto.randomUUID() : `q-${Date.now()}-${index}`;
+    const block = {
+      client_id: clientId,
+      parent_id: null,
+      subpart_style: 'alpha',
+      block_role: 'text',
+      label: 'Reading Text / Source',
+      prompt: '',
+      source: 'Text',
+      image_data_url: '',
+      media_caption: '',
+      youtube_url: '',
+      youtube_start: 0,
+      youtube_end: 0,
+      graph_config: '',
+      split_stimulus: true,
+      proof_mode: false,
+      bloom_level: 'Understand',
+      video_data_url: '',
+      geogebra_config: '',
+      reference_files: [],
+      question_type: 'content',
+      options: [],
+      marks: 0,
+      criteria: [],
+    };
+    setQuestions((list) => {
+      const next = [...list.slice(0, index + 1), block, ...list.slice(index + 1)];
+      return computeHierarchicalQuestionLabels(next, { preserveCustomNonNumeric: true });
+    });
+    setOpenQuestion(index + 1);
+    showToast('Stimulus block inserted. Add the source text, image, or video inside it.', 'success');
   };
 
   const addSubpart = (parentIndex: number, style: 'alpha' | 'roman' = 'alpha') => {
@@ -3839,6 +3943,14 @@ export function Builder({
                                   <Plus size={13} /> Subpart
                                 </Button>
                               )}
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={() => insertStimulusBlockAfter(index)}
+                                title="Insert a stimulus / source block right after this item (mid-section)"
+                              >
+                                <FileText size={13} /> Stimulus
+                              </Button>
                               <button
                                 type="button"
                                 className="icon-button"
@@ -4888,7 +5000,7 @@ export function Builder({
                         onChange={setUseOnlineData}
                       />
                       <Toggle
-                        label="Include sections & source stimulus"
+                        label="Force my section & question structure (off = AI designs it)"
                         checked={includeSectionsInAi}
                         onChange={setIncludeSectionsInAi}
                       />
@@ -5249,6 +5361,16 @@ export function Builder({
                       onClick={applyDynamicStructureToCanvas}
                     >
                       <FilePlus2 size={14} /> Apply Structure to Canvas
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={lockQuestions}
+                      onClick={inferStructureFromNotes}
+                      title="Infer sections, question count and marks automatically from your notes and any marks you specified"
+                      style={{ marginTop: 8 }}
+                    >
+                      <Sparkles size={14} /> Auto-infer from notes & marks
                     </Button>
                   </div>
 
@@ -5709,9 +5831,9 @@ export function Builder({
               <section className="section-card">
                 <div className="section-heading">
                   <div>
-                    <div className="eyebrow">LOCKDOWN &amp; SAFE EXAM BROWSER (SEB)</div>
-                    <h2>Delivery, SEB Rejoin Lock &amp; Anti-Cheat Proctoring</h2>
-                    <p>Configure encrypted .seb verification, rejoin-capable kiosk lock, and focus-loss alerts.</p>
+                    <div className="eyebrow">LOCKDOWN, SAFE EXAM BROWSER (SEB) &amp; CUSTOM KIOSK</div>
+                    <h2>Delivery, Papertrail Lockdown &amp; Anti-Cheat Proctoring</h2>
+                    <p>Papertrail Lockdown is built in (full screen, focus, clipboard and shortcut guards). SEB stays available as an optional stronger kiosk.</p>
                   </div>
                 </div>
                 <div style={{ marginTop: 14 }}>
@@ -5721,11 +5843,16 @@ export function Builder({
                       onChange={(e) => setForm({ ...form, delivery_mode: e.target.value })}
                     >
                       <option value="browser">Standard browser mode</option>
-                      <option value="focus">Focused browser mode (full-screen prompt)</option>
-                      <option value="seb">Safe Exam Browser (SEB Kiosk + Rejoin Lock)</option>
+                      <option value="focus">Papertrail Lockdown (custom kiosk: full screen + focus + shortcut guard)</option>
+                      <option value="seb">Safe Exam Browser (optional stronger SEB kiosk + rejoin lock)</option>
                       <option value="external">External lockdown link</option>
                     </select>
                   </Field>
+                  <Toggle
+                    label="Blind seal: hide questions, marks and instructions until the student clicks Start"
+                    checked={Boolean(form.seal_until_start)}
+                    onChange={(value) => setForm({ ...form, seal_until_start: value })}
+                  />
 
                   {form.delivery_mode === 'seb' && (
                     <div className="seb-config-box">

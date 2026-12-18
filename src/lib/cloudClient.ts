@@ -18,6 +18,8 @@ import { collectSubjectDescendantIds } from './subjectHierarchy';
 import { applyPaperRandomization, type RandomizationMode } from './paperRandomizationEngine';
 import { decodeProfilePalettePayload, encodeCompactCustomPaletteForProfile } from './themePersistenceEngine';
 import { computeResponseDiffs } from './diffAuditEngine';
+import { deriveSessionEnvelopeKey, openExamPayload } from './secureExamEnvelope';
+import { POLYMORPHIC_ALGORITHM, openPolymorphicPayload } from './polymorphicCipher/hybridCipher';
 
 export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
 
@@ -231,6 +233,22 @@ async function cloudFetch<T = any>(path: string, init: RequestInit = {}, mode?: 
     throw err;
   }
   return data;
+}
+
+async function openSealedExamBundle(
+  payload: Record<string, any> | null | undefined,
+  attemptId: string,
+  authorization: string,
+): Promise<any> {
+  if (!payload || payload.sealed !== true || typeof payload.envelope !== 'string') return payload;
+  const token = String(authorization || '').replace(/^Bearer\s+/i, '').trim();
+  const aad = `attempt:${attemptId}`;
+  const key = await deriveSessionEnvelopeKey(token, aad);
+  const plaintext =
+    payload.alg === POLYMORPHIC_ALGORITHM
+      ? await openPolymorphicPayload(payload.envelope, key, aad)
+      : await openExamPayload(payload.envelope, key, { aad });
+  return JSON.parse(plaintext);
 }
 
 export async function signInWithGoogleCloud(): Promise<User> {
@@ -907,6 +925,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         peer_anonymize?: boolean;
         scheduled_start_at?: string | null;
         clear_schedule?: boolean;
+        seal_until_start?: boolean;
         peer_rubric?: any;
       },
     ) {
@@ -1534,10 +1553,14 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         const endpoint = useSebRoute
           ? `/api/exam/${attemptId}/bundle`
           : `/api/cloud/attempts/${attemptId}/bundle${ownerPreview ? '?owner_preview=1' : ''}`;
-        const bundle = await cloudFetch<{ attempt: any; assessment: any; questions: any[]; responses: any[]; server_now?: string }>(
-          endpoint,
-          { headers: ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : undefined },
-        );
+        const authHeaders = await getCloudHeaders();
+        const requestHeaders: Record<string, string> = {
+          Authorization: String(authHeaders.Authorization || ''),
+          'X-Papertrail-Content-Seal': 'aes-gcm-v1',
+          ...(ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : {}),
+        };
+        const rawBundle = await cloudFetch<Record<string, any>>(endpoint, { headers: requestHeaders });
+        const bundle = await openSealedExamBundle(rawBundle, attemptId, requestHeaders.Authorization);
         return {
           ...bundle,
           server_now: bundle.server_now || new Date().toISOString(),

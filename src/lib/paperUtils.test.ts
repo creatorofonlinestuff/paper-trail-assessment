@@ -12,6 +12,8 @@ import {
   gradeObjectiveResponse,
   prepareBulkExportPapers,
   isGradableQuestion,
+  isAnswerableQuestion,
+  buildNavigatorSections,
   computeAttemptLifecycleState,
   computeExtendedDeadline,
   cleanSingleQuestionFeedback,
@@ -28,6 +30,7 @@ import {
   formatCountdownHms,
   isIbLangLitContext,
   redactPreviewForScheduledTest,
+  shouldSealExamBundle,
   composeMixedAccessCode,
   parseMixedAccessCode,
   buildRecentProgressPoints,
@@ -1160,3 +1163,63 @@ test('computeAdaptiveMasteryRoadmap ranks weakest items, projects nearest breakt
 });
 
 
+
+test('redactPreviewForScheduledTest also conceals a blind-sealed paper before Start', () => {
+  const preview = {
+    title: 'Blind Mock',
+    question_count: 12,
+    total_marks: 72,
+    instructions: 'Answer all questions.',
+    seal_until_start: true,
+  };
+  const sealed = redactPreviewForScheduledTest(preview, Date.now());
+  assert.equal(sealed.questions_concealed, true);
+  assert.equal(sealed.sealed, true);
+  assert.equal(sealed.seal_until_start, true);
+  assert.equal(sealed.is_scheduled_locked, false);
+  assert.equal(sealed.question_count, null);
+  assert.equal(sealed.total_marks, null);
+  assert.equal(sealed.instructions, '');
+
+  const explicit = redactPreviewForScheduledTest({ title: 'Explicit seal' }, Date.now(), { sealed: true });
+  assert.equal(explicit.questions_concealed, true);
+  assert.equal(explicit.sealed, true);
+
+  const open = redactPreviewForScheduledTest({ title: 'Open paper', question_count: 3 }, Date.now());
+  assert.equal(open.questions_concealed, false);
+  assert.equal(open.sealed, false);
+});
+
+test('shouldSealExamBundle seals only joined attempts on blind papers', () => {
+  assert.equal(shouldSealExamBundle({ sealUntilStart: true, attemptStatus: 'joined' }), true);
+  assert.equal(shouldSealExamBundle({ sealUntilStart: true, attemptStatus: 'JOINED' }), true);
+  assert.equal(shouldSealExamBundle({ sealUntilStart: true, attemptStatus: 'in_progress' }), false);
+  assert.equal(shouldSealExamBundle({ sealUntilStart: true, attemptStatus: 'submitted' }), false);
+  assert.equal(shouldSealExamBundle({ sealUntilStart: false, attemptStatus: 'joined' }), false);
+});
+
+test('isAnswerableQuestion and the navigator exclude stimuli, context blocks and zero-mark rows', () => {
+  const items = [
+    { id: 's1', question_type: 'section', prompt: 'Section A · Reading', marks: 0 },
+    { id: 'stim1', question_type: 'long', prompt: 'Read the passage below.', source: 'A long reading passage.', marks: 0 },
+    { id: 'stim2', question_type: 'content', prompt: 'Figure 1', source: 'A data table.', marks: 0 },
+    { id: 'stim3', question_type: 'stimulus', prompt: 'Source pack', marks: 2 },
+    ...Array.from({ length: 6 }, (_, i) => ({
+      id: `q${i + 1}`,
+      question_type: 'short',
+      prompt: `Question ${i + 1}`,
+      marks: 2,
+    })),
+  ];
+  assert.equal(isAnswerableQuestion({ question_type: 'short', marks: 2 }), true);
+  assert.equal(isAnswerableQuestion({ question_type: 'long', marks: 0 }), false);
+  assert.equal(isAnswerableQuestion({ question_type: 'content', marks: 4 }), false);
+  assert.equal(isAnswerableQuestion({ question_type: 'short', marks: 2, is_stimulus: true }), false);
+  assert.equal(items.filter(isAnswerableQuestion).length, 6);
+
+  const nav = buildNavigatorSections(items);
+  assert.equal(nav.flatQuestions.length, 6);
+  assert.equal(nav.sections.length, 1);
+  assert.equal(nav.sections[0].questions.length, 6);
+  assert.equal(nav.sections[0].totalMarks, 12);
+});

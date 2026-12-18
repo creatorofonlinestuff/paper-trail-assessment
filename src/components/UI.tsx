@@ -61,6 +61,7 @@ import {
   useTeacherAvatar,
 } from './TeacherAvatarWidget';
 import { PapertrailLogo } from './PapertrailBrand';
+import { TimeGreetingBanner } from './TimeGreetingBanner';
 import { loadSidebarCollapsed, saveSidebarCollapsed } from '../lib/examTimingEngine';
 
 export function Notice({
@@ -1180,7 +1181,10 @@ export function Shell({
             )}
           </div>
         </header>
-        <div className="page-content">{children}</div>
+        <div className="page-content">
+          {(active === 'overview' || active === 'home') && <TimeGreetingBanner name={profile.display_name} />}
+          {children}
+        </div>
       </main>
 
       {role === 'student' && primaryMobileLinks.length > 0 && (

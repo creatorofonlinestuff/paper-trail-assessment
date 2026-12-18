@@ -497,9 +497,12 @@ export function buildOfflineLearningTaskResult(body: Record<string, any>, reason
   });
 
   return {
-    title: paper.paperTitle,
-    instructions: paper.instructions,
-    questions: paper.questions,
+    paper: {
+      title: paper.paperTitle,
+      topic: String(body?.topic || body?.subject || 'Practice assessment'),
+      instructions: paper.instructions,
+      questions: paper.questions,
+    },
     _meta: meta,
   };
 }

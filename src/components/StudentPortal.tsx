@@ -141,6 +141,7 @@ import {
 } from '../lib/subjectHierarchy';
 import { buildSebLaunchUrl, isRunningInSeb } from '../lib/sebUtils';
 import { createLatestRequestGuard } from '../lib/latestRequestGuard';
+import { SceneStimulus } from './SceneStimulus';
 import { isStudentSurfaceActive } from '../lib/studentTabs';
 import {
   SavedStudyPlan,
@@ -7322,6 +7323,9 @@ function PublishedResults({
             <div style={{ margin: '10px 0' }}>
               <FunctionPlotter graphConfig={question.graph_config} height={210} compact />
             </div>
+          )}
+          {question.scene_json && (
+            <SceneStimulus scene={question.scene_json} caption={question.media_caption} />
           )}
           {question.image_data_url && (
             <div className="question-media-preview">

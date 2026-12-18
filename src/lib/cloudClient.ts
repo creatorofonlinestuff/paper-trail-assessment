@@ -249,12 +249,12 @@ async function cloudFetch<T = any>(path: string, init: RequestInit = {}, mode?: 
 
 async function openSealedExamBundle(
   payload: Record<string, any> | null | undefined,
-  attemptId: string,
+  context: string,
   authorization: string,
 ): Promise<any> {
   if (!payload || payload.sealed !== true || typeof payload.envelope !== 'string') return payload;
   const token = String(authorization || '').replace(/^Bearer\s+/i, '').trim();
-  const aad = `attempt:${attemptId}`;
+  const aad = String(context || '');
   const key = await deriveSessionEnvelopeKey(token, aad);
   const plaintext =
     payload.alg === POLYMORPHIC_ALGORITHM
@@ -1574,7 +1574,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
           ...(ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : {}),
         };
         const rawBundle = await cloudFetch<Record<string, any>>(endpoint, { headers: requestHeaders });
-        const bundle = await openSealedExamBundle(rawBundle, attemptId, requestHeaders.Authorization);
+        const bundle = await openSealedExamBundle(rawBundle, `attempt:${attemptId}`, requestHeaders.Authorization);
         return {
           ...bundle,
           server_now: bundle.server_now || new Date().toISOString(),
@@ -1711,7 +1711,15 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
 
     async getPublishedResults(attemptId: string) {
       if (isCloud) {
-        return cloudFetch(`/api/cloud/attempts/${attemptId}/results`);
+        const authHeaders = await getCloudHeaders();
+        const requestHeaders: Record<string, string> = {
+          Authorization: String(authHeaders.Authorization || ''),
+          'X-Papertrail-Content-Seal': 'ptx2',
+        };
+        const raw = await cloudFetch<Record<string, any>>(`/api/cloud/attempts/${attemptId}/results`, {
+          headers: requestHeaders,
+        });
+        return openSealedExamBundle(raw, `results:${attemptId}`, requestHeaders.Authorization);
       }
       const practice = await demoOrLegacySb.rpc('get_practice_review', { p_attempt_id: attemptId });
       if (!practice.error && practice.data) return practice.data;

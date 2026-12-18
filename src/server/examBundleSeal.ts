@@ -24,13 +24,14 @@ export function examBundleAad(attemptId: string): string {
 }
 
 /**
- * Seals an exam bundle for the requesting client with AES-256-GCM, keyed by
- * the authenticated session token both sides already share. Returns null when
- * no bearer token is present so callers can fall back to the plain payload.
+ * Seals any exam-lifecycle payload (bundle, results, ...) for the requesting
+ * client with the dual-cipher cascade, keyed by the authenticated session token
+ * both sides already share. Returns null when no bearer token is present so
+ * callers can fall back to the plain payload.
  */
-export async function sealExamBundleForRequest(
+export async function sealExamPayloadForRequest(
   req: Request,
-  attemptId: string,
+  context: string,
   payload: Record<string, unknown>,
 ): Promise<SealedExamBundle | null> {
   const token = requestSessionToken(req);
@@ -39,7 +40,8 @@ export async function sealExamBundleForRequest(
   // cached older bundle never receives a payload it cannot decrypt.
   const capability = String(req.get('x-papertrail-content-seal') || '').toLowerCase();
   if (!capability.includes('ptx2')) return null;
-  const aad = examBundleAad(attemptId);
+  const aad = String(context || '');
+  if (!aad) return null;
   const key = await deriveSessionEnvelopeKey(token, aad);
   const envelope = await sealPolymorphicPayload(JSON.stringify(payload), key, aad);
   return {
@@ -48,4 +50,12 @@ export async function sealExamBundleForRequest(
     envelope,
     server_now: typeof payload.server_now === 'string' ? payload.server_now : undefined,
   };
+}
+
+export async function sealExamBundleForRequest(
+  req: Request,
+  attemptId: string,
+  payload: Record<string, unknown>,
+): Promise<SealedExamBundle | null> {
+  return sealExamPayloadForRequest(req, examBundleAad(attemptId), payload);
 }

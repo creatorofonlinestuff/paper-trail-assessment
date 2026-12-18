@@ -96,6 +96,7 @@ import {
 import { buildNuancedExamDirective } from '../lib/examBlueprint';
 import { buildAssessmentBlueprint } from '../lib/blueprintEngine';
 import { normalizeReturnPolicy } from '../lib/reviewPolicy/reviewPolicy';
+import { SubjectManager } from './SubjectManager';
 import { parseWrittenInstructions } from '../lib/instructionSpecParser';
 import { blueprintToDynamicSections } from '../lib/structureInference';
 import { generateSebConfigXml, parseSebConfigXml } from '../lib/sebUtils';
@@ -482,6 +483,32 @@ export function Builder({
     updateReturnPolicy({
       returnFeatures: { ...returnPolicy.returnFeatures, [key]: value },
     });
+  const [subjectCreatorOpen, setSubjectCreatorOpen] = useState(false);
+  const [creatorSubjects, setCreatorSubjects] = useState<any[]>([]);
+  const [creatorCriteria, setCreatorCriteria] = useState<any[]>([]);
+  const refreshCreatorData = useCallback(async () => {
+    try {
+      const data = await workspace.listSubjectsAndCriteria();
+      setCreatorSubjects(Array.isArray(data?.subjects) ? data.subjects : []);
+      setCreatorCriteria(Array.isArray(data?.criteria) ? data.criteria : []);
+    } catch {}
+  }, [workspace]);
+  useEffect(() => {
+    if (subjectCreatorOpen) void refreshCreatorData();
+  }, [subjectCreatorOpen, refreshCreatorData]);
+  const mergedCreatorSubjects = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const item of subjects || []) byId.set(item.id, item);
+    for (const item of creatorSubjects) byId.set(item.id, item);
+    return Array.from(byId.values());
+  }, [subjects, creatorSubjects]);
+  const mergedCreatorCriteria = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const item of criteria || []) byId.set(item.id, item);
+    for (const item of creatorCriteria) byId.set(item.id, item);
+    return Array.from(byId.values());
+  }, [criteria, creatorCriteria]);
+
   const isoToLocalInput = (iso: string | null) => {
     if (!iso) return '';
     const date = new Date(iso);
@@ -5594,9 +5621,14 @@ export function Builder({
                       <select
                         disabled={lockQuestions}
                         value={form.subject_id || ''}
-                        onChange={(e) =>
-                          setForm({ ...form, subject_id: e.target.value, sub_subject_id: '', topic_id: '' })
-                        }
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          if (value === '__new_subject__') {
+                            setSubjectCreatorOpen(true);
+                            return;
+                          }
+                          setForm({ ...form, subject_id: value, sub_subject_id: '', topic_id: '' });
+                        }}
                       >
                         <option value="">Select a subject</option>
                         {topSubjects.map((item) => (
@@ -5604,8 +5636,43 @@ export function Builder({
                             {item.name}
                           </option>
                         ))}
+                        <option value="__new_subject__">+ Create new subject &amp; criteria…</option>
                       </select>
                     </Field>
+                    {subjectCreatorOpen && (
+                      <div
+                        className="subject-creator-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Create subject and criteria"
+                      >
+                        <div className="subject-creator-card">
+                          <div className="subject-creator-head">
+                            <div>
+                              <div className="eyebrow">SMART SUBJECT BUILDER</div>
+                              <h3>Create a subject &amp; its criteria</h3>
+                              <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                                Add the subject, then let AI suggest criterion strands, command terms and max marks.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label="Close subject creator"
+                              onClick={() => setSubjectCreatorOpen(false)}
+                            >
+                              <X size={16} />
+                            </button>
+                          </div>
+                          <SubjectManager
+                            workspace={workspace}
+                            subjects={mergedCreatorSubjects}
+                            criteria={mergedCreatorCriteria}
+                            onChanged={() => void refreshCreatorData()}
+                          />
+                        </div>
+                      </div>
+                    )}
                     <Field label="Sub-subject">
                       <select
                         disabled={lockQuestions || !form.subject_id || !subSubjectOptions.length}

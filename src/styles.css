@@ -25611,3 +25611,70 @@ button:disabled {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* --- Inline subject creator modal -------------------------------------- */
+.subject-creator-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: clamp(12px, 3vw, 32px);
+  background: rgba(8, 10, 14, 0.55);
+  backdrop-filter: blur(4px);
+}
+
+.subject-creator-card {
+  width: min(1080px, 100%);
+  max-height: min(86vh, 900px);
+  overflow-y: auto;
+  padding: clamp(16px, 2.4vw, 26px);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  animation: pt-rise-in 220ms var(--ease-out) both;
+}
+
+.subject-creator-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.subject-creator-head h3 {
+  margin: 2px 0 4px;
+  font-family: var(--display-font);
+  font-size: clamp(18px, 2vw, 22px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subject-creator-card {
+    animation: none;
+  }
+}
+
+/* --- Structured scene stimuli ------------------------------------------ */
+.scene-stimulus {
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.scene-stimulus-canvas svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--ink);
+}
+
+.scene-stimulus figcaption {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}

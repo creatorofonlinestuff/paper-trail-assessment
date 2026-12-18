@@ -62,7 +62,7 @@ import {
 } from './src/server/aiGateway.ts';
 import { STUDENT_HELP_STYLES, findCatalogModel } from './src/lib/modelCatalog.ts';
 import { evaluateSebPreflight } from './src/lib/sebPreflight.ts';
-import { sealExamBundleForRequest } from './src/server/examBundleSeal.ts';
+import { sealExamBundleForRequest, sealExamPayloadForRequest } from './src/server/examBundleSeal.ts';
 import { formatRetryAfter, loginGuard } from './src/lib/security/auth/loginGuard.ts';
 import {
   buildOfflineChatReply,
@@ -6249,7 +6249,13 @@ async function startServer() {
   app.get('/api/cloud/attempts/:id/results', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const results = await getStudentPublishedResults(req.uid!, req.params.id);
-      res.json(results);
+      // Seal the released results at the application layer as well as TLS.
+      const sealed = await sealExamPayloadForRequest(
+        req,
+        `results:${req.params.id}`,
+        results as unknown as Record<string, unknown>,
+      );
+      res.json(sealed ?? results);
     } catch (error: any) {
       res.status(403).json({ error: error?.message || 'Results are not published yet.' });
     }

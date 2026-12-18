@@ -25586,3 +25586,28 @@ button:disabled {
   border-color: color-mix(in srgb, var(--warning, #b45309) 38%, transparent);
   background: color-mix(in srgb, var(--warning, #b45309) 10%, transparent);
 }
+
+/* --- Proctor unlock panel ---------------------------------------------- */
+.unlock-pin-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--soft) 70%, transparent);
+  flex-basis: 100%;
+}
+
+.unlock-pin-panel input {
+  min-width: 150px;
+  flex: 1 1 150px;
+}
+
+.unlock-pin-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}

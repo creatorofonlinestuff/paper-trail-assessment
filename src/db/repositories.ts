@@ -3012,7 +3012,11 @@ export async function recordProctorEvent(params: {
   }
 }
 
-export async function unlockProctoredAttempt(ownerUid: string, attemptId: string) {
+export async function unlockProctoredAttempt(
+  ownerUid: string,
+  attemptId: string,
+  options: { proctorPin?: string; reason?: string; actor?: string } = {},
+) {
   try {
     const [joined] = await db
       .select({ attempt: attempts, assessment: assessments })
@@ -3022,6 +3026,18 @@ export async function unlockProctoredAttempt(ownerUid: string, attemptId: string
       .limit(1);
 
     if (!joined) throw new Error('Attempt not found.');
+
+    // The per-exam proctor PIN is the SEB quit/unlock password hash. When the
+    // exam defines one, unlocking requires it; otherwise teachers can unlock
+    // freely (soft-lock mode).
+    const expectedPinHash = String(joined.assessment.sebQuitPasswordHash || '').trim().toLowerCase();
+    let pinVerified = false;
+    if (expectedPinHash) {
+      const supplied = String(options.proctorPin || '').trim();
+      if (!supplied) throw new Error('Proctor PIN required to unlock this attempt.');
+      pinVerified = hashSebQuitPassword(supplied) === expectedPinHash;
+      if (!pinVerified) throw new Error('Incorrect proctor PIN.');
+    }
 
     const now = new Date();
     // Pardon all accumulated strikes up to unlock time while keeping raw focusLossCount intact for audit history
@@ -3041,12 +3057,24 @@ export async function unlockProctoredAttempt(ownerUid: string, attemptId: string
       studentUid: joined.attempt.studentUid,
       eventType: 'teacher_unlock',
       durationSeconds: 0,
-      detail: `Teacher unlocked student session (pardoned ${joined.attempt.focusLossCount} prior strike(s)).`,
+      detail: [
+        `Teacher unlocked student session (pardoned ${joined.attempt.focusLossCount} prior strike(s)).`,
+        `actor=${String(options.actor || 'teacher')}`,
+        `pin_verified=${pinVerified}`,
+        options.reason ? `reason=${String(options.reason).slice(0, 200)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | '),
     });
 
     return updated;
   } catch (error: any) {
-    if (error?.message === 'Attempt not found.') throw error;
+    if (
+      error?.message === 'Attempt not found.' ||
+      error?.message?.includes('PIN')
+    ) {
+      throw error;
+    }
     throw wrapDbError('unlock attempt', error);
   }
 }

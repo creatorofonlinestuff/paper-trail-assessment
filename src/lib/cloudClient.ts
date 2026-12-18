@@ -1980,10 +1980,14 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return { attempt: { ...(att || {}), focus_loss_count: nextCount, focus_loss_pardoned: pardoned, focus_away_seconds: nextAway, proctor_locked: locked }, locked };
     },
 
-    async unlockAttempt(attemptId: string) {
+    async unlockAttempt(attemptId: string, options?: { proctorPin?: string; reason?: string }) {
       if (isCloud) {
         const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/unlock`, {
           method: 'POST',
+          body: JSON.stringify({
+            proctor_pin: options?.proctorPin || '',
+            reason: options?.reason || '',
+          }),
         });
         return res.attempt;
       }

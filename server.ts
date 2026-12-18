@@ -5559,10 +5559,19 @@ async function startServer() {
 
   app.post('/api/cloud/attempts/:id/unlock', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      const updated = await unlockProctoredAttempt(req.uid!, req.params.id);
+      const updated = await unlockProctoredAttempt(req.uid!, req.params.id, {
+        proctorPin: String(req.body?.proctor_pin || req.body?.proctorPin || ''),
+        reason: String(req.body?.reason || ''),
+        actor: req.email || req.displayName || req.uid || 'teacher',
+      });
       res.json({ attempt: toAttemptDto(updated) });
     } catch (error: any) {
-      res.status(400).json({ error: error?.message || 'Could not unlock student attempt.' });
+      const message = String(error?.message || 'Could not unlock student attempt.');
+      const status = /PIN/i.test(message) ? 403 : 400;
+      res.status(status).json({
+        error: message,
+        code: /required/i.test(message) ? 'PROCTOR_PIN_REQUIRED' : /incorrect/i.test(message) ? 'PROCTOR_PIN_INVALID' : undefined,
+      });
     }
   });
 

@@ -754,13 +754,27 @@ export function GradingMatrix({
     }
   };
 
-  const handleUnlockAttempt = async (row: MatrixRow) => {
+  const [unlockTarget, setUnlockTarget] = useState<MatrixRow | null>(null);
+  const [unlockPin, setUnlockPin] = useState('');
+  const [unlockReason, setUnlockReason] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+
+  const handleUnlockAttempt = async (row: MatrixRow, pin = '') => {
+    setUnlockBusy(true);
     try {
-      await workspace.unlockAttempt(row.attemptId);
+      await workspace.unlockAttempt(row.attemptId, {
+        proctorPin: pin,
+        reason: unlockReason.trim(),
+      });
       onNotice(`Unlocked exam window for ${row.studentName}.`, 'success');
+      setUnlockTarget(null);
+      setUnlockPin('');
+      setUnlockReason('');
       await onReload();
     } catch (err) {
       onNotice(messageOf(err), 'error');
+    } finally {
+      setUnlockBusy(false);
     }
   };
 
@@ -1370,9 +1384,53 @@ export function GradingMatrix({
                         {!hideRowControls && row.status === 'in_progress' && (
                           <div className="add-time-control">
                             {Boolean(attemptObj?.proctor_locked) && (
-                              <Button type="button" variant="primary" onClick={() => handleUnlockAttempt(row)}>
+                              <Button
+                                type="button"
+                                variant="primary"
+                                onClick={() => {
+                                  setUnlockTarget(row);
+                                  setUnlockPin('');
+                                  setUnlockReason('');
+                                }}
+                              >
                                 <Unlock size={13} /> Unlock
                               </Button>
+                            )}
+                            {unlockTarget?.attemptId === row.attemptId && (
+                              <div className="unlock-pin-panel">
+                                <input
+                                  type="password"
+                                  inputMode="numeric"
+                                  autoComplete="off"
+                                  aria-label="Proctor PIN"
+                                  placeholder="Proctor PIN (if set)"
+                                  value={unlockPin}
+                                  onChange={(e) => setUnlockPin(e.target.value)}
+                                />
+                                <input
+                                  type="text"
+                                  aria-label="Unlock reason"
+                                  placeholder="Reason for audit log"
+                                  value={unlockReason}
+                                  onChange={(e) => setUnlockReason(e.target.value)}
+                                />
+                                <div className="unlock-pin-actions">
+                                  <Button
+                                    type="button"
+                                    disabled={unlockBusy}
+                                    onClick={() => handleUnlockAttempt(row, unlockPin)}
+                                  >
+                                    {unlockBusy ? 'Unlocking.' : 'Confirm unlock'}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    onClick={() => setUnlockTarget(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </div>
                             )}
                             <Button
                               type="button"

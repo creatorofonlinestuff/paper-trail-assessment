@@ -149,11 +149,11 @@ test('hybrid cipher: tampering with header or payload is detected', async () => 
 
   const headerBytes = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   headerBytes[0] ^= 0xff;
-  const tamperedHeader = [parts[0], parts[1], headerBytes.toString('base64url'), parts[3], parts[4]].join('.');
+  const tamperedHeader = [parts[0], parts[1], headerBytes.toString('base64url'), parts[3], parts[4], parts[5]].join('.');
 
   const payloadBytes = Buffer.from(parts[4].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   payloadBytes[5] ^= 0xff;
-  const tamperedPayload = [parts[0], parts[1], parts[2], parts[3], payloadBytes.toString('base64url')].join('.');
+  const tamperedPayload = [parts[0], parts[1], parts[2], parts[3], payloadBytes.toString('base64url'), parts[5]].join('.');
 
   await assert.rejects(openPolymorphicPayload(tamperedHeader, sessionKey, CONTEXT), /tampered|wrong key/i);
   await assert.rejects(openPolymorphicPayload(tamperedPayload, sessionKey, CONTEXT), /tampered|wrong key/i);

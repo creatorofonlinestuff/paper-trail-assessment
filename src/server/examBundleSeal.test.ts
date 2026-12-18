@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { examBundleAad, requestSessionToken, sealExamBundleForRequest } from './examBundleSeal';
 import { deriveSessionEnvelopeKey } from '../lib/secureExamEnvelope';
@@ -18,7 +18,7 @@ const TOKEN = 'pt_test_token_1234567890abcdef';
 test('seals an exam bundle for a client that advertises AES-GCM support', async () => {
   const req = fakeReq({
     authorization: `Bearer ${TOKEN}`,
-    'x-papertrail-content-seal': 'aes-gcm-v1',
+    'x-papertrail-content-seal': 'ptx2',
   });
   assert.equal(requestSessionToken(req), TOKEN);
 
@@ -30,7 +30,7 @@ test('seals an exam bundle for a client that advertises AES-GCM support', async 
   const sealed = await sealExamBundleForRequest(req, 'attempt-1', payload);
   assert.ok(sealed);
   assert.equal(sealed!.sealed, true);
-  assert.equal(sealed!.envelope.startsWith('ptx1.'), true);
+  assert.equal(sealed!.envelope.startsWith('ptx2.'), true);
   assert.equal(sealed!.envelope.includes('SECRET_PROMPT'), false);
 
   const key = await deriveSessionEnvelopeKey(TOKEN, examBundleAad('attempt-1'));
@@ -44,14 +44,14 @@ test('does not seal without the capability header or a bearer token', async () =
   const withoutCapability = fakeReq({ authorization: `Bearer ${TOKEN}` });
   assert.equal(await sealExamBundleForRequest(withoutCapability, 'attempt-1', { questions: [] }), null);
 
-  const withoutToken = fakeReq({ 'x-papertrail-content-seal': 'aes-gcm-v1' });
+  const withoutToken = fakeReq({ 'x-papertrail-content-seal': 'ptx2' });
   assert.equal(await sealExamBundleForRequest(withoutToken, 'attempt-1', { questions: [] }), null);
 });
 
 test('a sealed bundle cannot be opened for a different attempt', async () => {
   const req = fakeReq({
     authorization: `Bearer ${TOKEN}`,
-    'x-papertrail-content-seal': 'aes-gcm-v1',
+    'x-papertrail-content-seal': 'ptx2',
   });
   const sealed = await sealExamBundleForRequest(req, 'attempt-1', { questions: [{ id: 'q1' }] });
   const wrongKey = await deriveSessionEnvelopeKey(TOKEN, examBundleAad('attempt-2'));
@@ -60,3 +60,4 @@ test('a sealed bundle cannot be opened for a different attempt', async () => {
     /wrong key|context|tampered/i,
   );
 });
+

@@ -1556,7 +1556,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         const authHeaders = await getCloudHeaders();
         const requestHeaders: Record<string, string> = {
           Authorization: String(authHeaders.Authorization || ''),
-          'X-Papertrail-Content-Seal': 'aes-gcm-v1',
+          'X-Papertrail-Content-Seal': 'ptx2',
           ...(ownerPreview ? { 'X-Papertrail-Owner-Preview': '1' } : {}),
         };
         const rawBundle = await cloudFetch<Record<string, any>>(endpoint, { headers: requestHeaders });

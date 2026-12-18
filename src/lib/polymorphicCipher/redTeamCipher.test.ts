@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openPolymorphicPayload, sealPolymorphicPayload } from './hybridCipher';
 
@@ -34,7 +34,7 @@ test('red team: chosen-plaintext correlation finds no plaintext or repeated ciph
 
   for (const envelope of envelopes) {
     assert.equal(envelope.includes('chosen-plaintext-probe'), false);
-    assert.equal(envelope.startsWith('ptx1.'), true);
+    assert.equal(envelope.startsWith('ptx2.'), true);
   }
 
   // Identical plaintext twice must still produce unrelated envelopes.
@@ -93,7 +93,10 @@ test('red team: truncation, extension and segment swaps are rejected', async () 
 
   await assert.rejects(openPolymorphicPayload(parts.slice(0, 4).join('.'), KEY, CONTEXT), /malformed/i);
   await assert.rejects(openPolymorphicPayload(`${envelope}.AAAA`, KEY, CONTEXT), /malformed/i);
-  await assert.rejects(openPolymorphicPayload([parts[0], parts[3], parts[2], parts[1], parts[4]].join('.'), KEY, CONTEXT), /tampered|wrong key/i);
+  await assert.rejects(
+    openPolymorphicPayload([parts[0], parts[3], parts[2], parts[1], parts[4], parts[5]].join('.'), KEY, CONTEXT),
+    /tampered|wrong key|malformed/i,
+  );
   await assert.rejects(openPolymorphicPayload('ptx0.a.b.c.d', KEY, CONTEXT), /malformed/i);
 });
 
@@ -103,12 +106,18 @@ test('red team: padding oracle style length probing does not leak the payload le
     const envelope = await sealPolymorphicPayload('x', KEY, CONTEXT);
     tinyLengths.add(decodeSegment(envelope.split('.')[4]).length);
   }
-  // Exact payload length is hidden inside fixed 1 KiB buckets (+16-byte tag).
+  // Exact payload length is hidden inside fixed 1 KiB buckets
+  // (+12-byte inner IV + 16-byte GCM tag + 16-byte Poly1305 tag).
+  const envelopeOverhead = 44;
   for (const length of tinyLengths) {
-    assert.ok(length === 1040 || length === 2064, `unexpected bucket ${length}`);
+    assert.ok(
+      length === 1024 + envelopeOverhead || length === 2048 + envelopeOverhead,
+      `unexpected bucket ${length}`,
+    );
   }
 
   const longLength = decodeSegment((await sealPolymorphicPayload('x'.repeat(3000), KEY, CONTEXT)).split('.')[4]).length;
-  assert.equal((longLength - 16) % 1024, 0);
+  assert.equal((longLength - envelopeOverhead) % 1024, 0);
   assert.ok(longLength > Math.max(...tinyLengths));
 });
+

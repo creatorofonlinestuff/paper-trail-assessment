@@ -38,7 +38,7 @@ export async function sealExamBundleForRequest(
   // Only seal for clients that advertised support, so an in-flight exam on a
   // cached older bundle never receives a payload it cannot decrypt.
   const capability = String(req.get('x-papertrail-content-seal') || '').toLowerCase();
-  if (!capability.includes('aes-gcm')) return null;
+  if (!capability.includes('ptx2')) return null;
   const aad = examBundleAad(attemptId);
   const key = await deriveSessionEnvelopeKey(token, aad);
   const envelope = await sealPolymorphicPayload(JSON.stringify(payload), key, aad);

@@ -140,6 +140,8 @@ import {
   updateDynamicQuestionSlot,
 } from '../lib/subjectHierarchy';
 import { buildSebLaunchUrl, isRunningInSeb } from '../lib/sebUtils';
+import { createLatestRequestGuard } from '../lib/latestRequestGuard';
+import { isStudentSurfaceActive } from '../lib/studentTabs';
 import {
   SavedStudyPlan,
   buildAssessmentPlanKey,
@@ -630,7 +632,11 @@ export function StudentPortal({
           {!resultsAttempt && (
             <>
               {visitedTabs.has('home') && (
-                <div className="student-kept-page" hidden={!['home', 'enter'].includes(tab)}>
+                <div
+                  className="student-kept-page"
+                  data-testid="student-home"
+                  hidden={!isStudentSurfaceActive(tab, 'command-center')}
+                >
                   <StudentHome
                     workspace={workspace}
                     profileId={profile.id}
@@ -664,11 +670,19 @@ export function StudentPortal({
                       setVisitedTabs((current) => new Set([...current, 'resources']));
                       setTab('resources');
                     }}
+                    onOpenAttempts={() => {
+                      setVisitedTabs((current) => new Set([...current, 'attempts']));
+                      setTab('attempts');
+                    }}
                   />
                 </div>
               )}
               {visitedTabs.has('attempts') && (
-                <div className="student-kept-page" hidden={tab !== 'attempts'}>
+                <div
+                  className="student-kept-page"
+                  data-testid="my-attempts"
+                  hidden={!isStudentSurfaceActive(tab, 'attempt-history')}
+                >
                   <MyAttempts
                     workspace={workspace}
                     onResume={openAttempt}
@@ -2035,6 +2049,7 @@ function StudentHome({
   initialAssessment = null,
   refreshTrigger = 0,
   onOpenResources,
+  onOpenAttempts,
 }: {
   workspace: WorkspaceClient;
   profileId: string;
@@ -2062,6 +2077,7 @@ function StudentHome({
   initialAssessment?: any;
   refreshTrigger?: number;
   onOpenResources?: () => void;
+  onOpenAttempts?: () => void;
 }) {
   const [code, setCode] = useState(initialAssessment?.code || '');
   const [preview, setPreview] = useState<any>(initialAssessment?.title ? initialAssessment : null);
@@ -2086,17 +2102,26 @@ function StudentHome({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [attempts, setAttempts] = useState<any[]>([]);
   const [attemptsError, setAttemptsError] = useState('');
+  const [attemptsLoading, setAttemptsLoading] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const attemptsGuardRef = useRef(createLatestRequestGuard());
   const unlockRefreshedRef = useRef<string>('');
   const sebAutoStartedRef = useRef<boolean>(false);
 
   const loadAttempts = useCallback(async () => {
+    const guard = attemptsGuardRef.current;
+    const requestId = guard.begin();
+    setAttemptsLoading(true);
+    setAttemptsError('');
     try {
-      setAttemptsError('');
       const list = await workspace.listStudentAttempts(15);
+      if (!guard.isCurrent(requestId)) return;
       setAttempts(list || []);
     } catch (error) {
+      if (!guard.isCurrent(requestId)) return;
       setAttemptsError(messageOf(error) || 'Could not load your attempts right now.');
+    } finally {
+      if (guard.isCurrent(requestId)) setAttemptsLoading(false);
     }
   }, [workspace]);
 
@@ -2375,6 +2400,19 @@ function StudentHome({
             <RefreshCw size={14} /> Retry
           </Button>
         </Notice>
+      )}
+      {attemptsLoading && attempts.length === 0 && (
+        <section className="section-card attempt-skeleton-card" aria-hidden="true">
+          {[0, 1, 2].map((index) => (
+            <div className="attempt-skeleton-row" key={index}>
+              <span className="skeleton-dot" />
+              <div className="skeleton-lines">
+                <span className="skeleton-line is-wide" />
+                <span className="skeleton-line" />
+              </div>
+            </div>
+          ))}
+        </section>
       )}
       {!inSebKiosk && (
         <CoachDigestCard
@@ -2814,54 +2852,35 @@ function StudentHome({
         </section>
       )}
 
-      {completedAttempts.length > 0 && (
-        <section className="section-card recent-attempts">
-          <div className="section-heading">
-            <div>
-              <h2>Completed attempts</h2>
-              <p>Review published results and feedback from earlier submissions.</p>
-            </div>
+      <section className="section-card student-readiness-card" data-testid="student-readiness-summary">
+        <div className="section-heading">
+          <div>
+            <h2>Readiness snapshot</h2>
+            <p>My space keeps the highlights; full history and graded reviews live in My attempts.</p>
           </div>
-          <div className="submission-list">
-            {completedAttempts.map((attempt) => {
-              const published =
-                attempt.result_visibility_override === 'published' ||
-                (attempt.result_visibility_override !== 'hidden' && attempt.assessment?.results_published);
-              const canOpenResults = published || Boolean(attempt.peer_review_published);
-              return (
-                <div className="submission-row" key={attempt.id}>
-                  <div className="paper-mark is-completed">
-                    <AnimatedCheckBadge variant="confirmed" size={18} />
-                  </div>
-                  <div className="submission-copy">
-                    <strong>{attempt.assessment?.title || 'Assessment'}</strong>
-                    <span>
-                      Submitted {attempt.submitted_at ? new Date(attempt.submitted_at).toLocaleString() : 'recently'}
-                    </span>
-                  </div>
-                  <StatusLabel status={computeAttemptLifecycleState(attempt, nowMs)} />
-                  {canOpenResults ? (
-                    <Button variant="secondary" onClick={() => onResults(attempt)}>
-                      {published ? 'View results' : 'View peer feedback'}
-                    </Button>
-                  ) : (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => setDiagnosticsTarget({ id: attempt.id, title: attempt.assessment?.title })}
-                      >
-                        <Target size={14} /> Concept Diagnostics
-                      </Button>
-                      <span className="muted small-note">Hidden until published</span>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          <Button variant="secondary" onClick={() => onOpenAttempts?.()}>
+            Open My attempts <ArrowRight size={14} />
+          </Button>
+        </div>
+        <div className="readiness-metrics">
+          <div className="readiness-metric is-live">
+            <strong>{scheduledOrJoinedAttempts.filter((a) => a.status === 'in_progress').length}</strong>
+            <span>In progress</span>
           </div>
-        </section>
-      )}
+          <div className="readiness-metric">
+            <strong>{scheduledOrJoinedAttempts.filter((a) => a.status === 'joined').length}</strong>
+            <span>Joined lobbies</span>
+          </div>
+          <div className="readiness-metric">
+            <strong>{completedAttempts.length}</strong>
+            <span>Submitted</span>
+          </div>
+          <div className="readiness-metric">
+            <strong>{completedAttempts.filter((a) => a.scores_visible && a.score_percent != null).length}</strong>
+            <span>Graded reviews</span>
+          </div>
+        </div>
+      </section>
 
       {!inSebKiosk && (
         <FocusCheckInWidget
@@ -2911,19 +2930,26 @@ function MyAttempts({
   const [attempts, setAttempts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
   const [filter, setFilter] = useState<'in_progress' | 'joined' | 'submitted'>('in_progress');
   const [search, setSearch] = useState('');
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<{ id: string; title?: string } | null>(null);
+  const guardRef = useRef(createLatestRequestGuard());
 
   const load = useCallback(async () => {
+    const guard = guardRef.current;
+    const requestId = guard.begin();
     setLoading(true);
+    setError('');
     try {
       const data = await workspace.listStudentAttempts();
+      if (!guard.isCurrent(requestId)) return;
       setAttempts(data || []);
-    } catch (error) {
-      setNotice(messageOf(error));
+    } catch (err) {
+      if (!guard.isCurrent(requestId)) return;
+      setError(messageOf(err) || 'Could not load your attempts right now.');
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(requestId)) setLoading(false);
     }
   }, [workspace]);
 
@@ -2949,6 +2975,14 @@ function MyAttempts({
         </Button>
       </div>
       {notice && <Notice onClose={() => setNotice('')}>{notice}</Notice>}
+      {error && (
+        <Notice tone="error" onClose={() => setError('')}>
+          <span>{error}</span>
+          <Button type="button" variant="secondary" onClick={load}>
+            <RefreshCw size={14} /> Retry
+          </Button>
+        </Notice>
+      )}
       <section className="section-card attempts-library">
         <div className="library-controls">
           <div className="library-search">
@@ -2985,8 +3019,16 @@ function MyAttempts({
           </div>
         </div>
         {loading ? (
-          <div className="loading-inline">
-            <span className="spinner" /> Loading your attempts…
+          <div className="attempt-skeleton-card" aria-hidden="true">
+            {[0, 1, 2, 3].map((index) => (
+              <div className="attempt-skeleton-row" key={index}>
+                <span className="skeleton-dot" />
+                <div className="skeleton-lines">
+                  <span className="skeleton-line is-wide" />
+                  <span className="skeleton-line" />
+                </div>
+              </div>
+            ))}
           </div>
         ) : visible.length ? (
           <div className="submission-list">
@@ -3017,6 +3059,14 @@ function MyAttempts({
                           ? 'Joined lobby'
                           : 'Started ' + new Date(attempt.started_at).toLocaleString()}
                     </span>
+                    {attempt.status === 'submitted' && attempt.scores_visible && attempt.score_percent != null && (
+                      <span className="attempt-score-chip">
+                        {Math.round(Number(attempt.score_percent))}%
+                        {attempt.earned_marks != null && attempt.total_marks != null
+                          ? ` · ${attempt.earned_marks}/${attempt.total_marks} marks`
+                          : ''}
+                      </span>
+                    )}
                   </div>
                   <StatusLabel status={computeAttemptLifecycleState(attempt)} />
                   {attempt.status === 'joined' && attempt.assessment?.code ? (
@@ -3031,7 +3081,7 @@ function MyAttempts({
                     <span className="muted small-note">Resume disabled by teacher</span>
                   ) : canOpenResults ? (
                     <Button variant="secondary" onClick={() => onResults(attempt)}>
-                      {published ? 'View results' : 'View peer feedback'}
+                      {published ? 'Review graded paper' : 'View peer feedback'}
                     </Button>
                   ) : (
                     <div className="submission-row-actions">

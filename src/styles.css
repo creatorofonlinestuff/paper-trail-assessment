@@ -25403,3 +25403,115 @@ button:disabled {
   .lockdown-status-badge { white-space: normal; }
 }
 
+/* --- Student command center: readiness + skeletons ---------------------- */
+.student-readiness-card .section-heading {
+  align-items: center;
+}
+
+.readiness-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.readiness-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--soft) 65%, transparent);
+}
+
+.readiness-metric strong {
+  font-size: 22px;
+  font-family: var(--display-font);
+  color: var(--ink);
+  line-height: 1.1;
+}
+
+.readiness-metric span {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.readiness-metric.is-live {
+  border-color: color-mix(in srgb, var(--action) 42%, var(--line));
+  background: color-mix(in srgb, var(--action) 10%, transparent);
+}
+
+.attempt-score-chip {
+  display: inline-flex;
+  width: fit-content;
+  margin-top: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--green-dark, #0f766e) 38%, transparent);
+  background: color-mix(in srgb, var(--green-dark, #0f766e) 10%, transparent);
+  color: var(--green-dark, #0f766e);
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.attempt-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.attempt-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.skeleton-dot {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  flex: none;
+  background: color-mix(in srgb, var(--line) 70%, transparent);
+  animation: pt-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.skeleton-line {
+  height: 9px;
+  width: 40%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 70%, transparent);
+  animation: pt-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-line.is-wide {
+  width: 72%;
+  height: 11px;
+}
+
+@keyframes pt-skeleton-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-dot,
+  .skeleton-line {
+    animation: none;
+  }
+}
+

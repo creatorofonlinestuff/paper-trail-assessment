@@ -30,6 +30,11 @@ import {
   shouldSealExamBundle,
 } from '../lib/paperUtils.ts';
 import { hashSebQuitPassword } from '../lib/sebHash.ts';
+import {
+  evaluateReturnVisibility,
+  filterReturnedAttempt,
+  normalizeReturnPolicy,
+} from '../lib/reviewPolicy/reviewPolicy.ts';
 import { computeInitialDeadline } from '../lib/examTimingEngine.ts';
 import {
   applyPaperRandomization,
@@ -1831,7 +1836,7 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
       };
     });
 
-    return {
+    const payload = {
       assessment: {
         title: paper.title,
         subject: subj?.name || paper.subjectLabel || null,
@@ -1847,8 +1852,38 @@ export async function getStudentPublishedResults(studentUid: string, attemptId: 
       },
       questions: visibleQs,
     };
+
+    if (isPractice) return payload;
+
+    // Server-side return policy: hidden answers/rubrics never leave the API
+    // before their scheduled release, regardless of what the client requests.
+    const returnPolicy = normalizeReturnPolicy((bp as any).return_policy);
+    const publishedAt = paper.resultsPublished
+      ? (() => {
+          const stamp = (paper as any).updatedAt ?? (paper as any).updated_at;
+          const parsed = stamp ? new Date(stamp).getTime() : Date.now();
+          return Number.isFinite(parsed) ? parsed : Date.now();
+        })()
+      : null;
+    const visibility = evaluateReturnVisibility(returnPolicy, {
+      now: Date.now(),
+      publishedAt,
+    });
+    if (!visibility.released) {
+      const next = visibility.nextReleaseAt
+        ? ` Next release: ${new Date(visibility.nextReleaseAt).toISOString()}.`
+        : '';
+      throw new Error(`Results are held. ${visibility.reason}${next}`);
+    }
+    return filterReturnedAttempt(payload, visibility);
   } catch (error: any) {
-    if (error?.message?.includes('published') || error?.message?.includes('submitted')) throw error;
+    if (
+      error?.message?.includes('published') ||
+      error?.message?.includes('submitted') ||
+      error?.message?.includes('held')
+    ) {
+      throw error;
+    }
     throw wrapDbError('get published results', error);
   }
 }

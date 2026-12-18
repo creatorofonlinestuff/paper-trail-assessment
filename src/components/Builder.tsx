@@ -95,6 +95,7 @@ import {
 } from '../lib/paperUtils';
 import { buildNuancedExamDirective } from '../lib/examBlueprint';
 import { buildAssessmentBlueprint } from '../lib/blueprintEngine';
+import { normalizeReturnPolicy } from '../lib/reviewPolicy/reviewPolicy';
 import { parseWrittenInstructions } from '../lib/instructionSpecParser';
 import { blueprintToDynamicSections } from '../lib/structureInference';
 import { generateSebConfigXml, parseSebConfigXml } from '../lib/sebUtils';
@@ -464,6 +465,30 @@ export function Builder({
         },
       },
     }));
+
+  const returnPolicy = normalizeReturnPolicy(form.blueprint?.return_policy);
+  const updateReturnPolicy = (patch: Record<string, any>) =>
+    setForm((prev) => ({
+      ...prev,
+      blueprint: {
+        ...(prev.blueprint || {}),
+        return_policy: {
+          ...normalizeReturnPolicy(prev.blueprint?.return_policy),
+          ...patch,
+        },
+      },
+    }));
+  const updateReturnFeature = (key: string, value: boolean) =>
+    updateReturnPolicy({
+      returnFeatures: { ...returnPolicy.returnFeatures, [key]: value },
+    });
+  const isoToLocalInput = (iso: string | null) => {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
 
   useEffect(() => {
     if (practiceOnly || form.delivery_mode !== 'seb' || effectiveSebCode.length < 3) {
@@ -6139,6 +6164,88 @@ export function Builder({
                       </div>
                     </div>
                   )}
+
+                  <div className="seb-config-box">
+                    <div className="eyebrow">
+                      <ShieldCheck size={13} /> RESULT RETURN POLICY
+                    </div>
+                    <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+                      Control when results unlock and what students can see. Enforcement runs on the
+                      server, so hidden answers cannot be read from DevTools before release.
+                    </p>
+                    <div className="form-grid" style={{ gap: 10 }}>
+                      <Field label="Release timing">
+                        <select
+                          value={returnPolicy.releaseSchedule}
+                          onChange={(e) => updateReturnPolicy({ releaseSchedule: e.target.value })}
+                        >
+                          <option value="IMMEDIATE">Immediate on publish</option>
+                          <option value="SCHEDULED_DATETIME">Scheduled date &amp; time</option>
+                          <option value="STAGED_RELEASE">Staged (criteria first, markscheme later)</option>
+                          <option value="MANUAL_HOLD">Hold until I release manually</option>
+                        </select>
+                      </Field>
+                      {(returnPolicy.releaseSchedule === 'SCHEDULED_DATETIME' ||
+                        returnPolicy.releaseSchedule === 'STAGED_RELEASE') && (
+                        <Field label="Release at" hint="Local time">
+                          <input
+                            type="datetime-local"
+                            value={isoToLocalInput(returnPolicy.releaseAt)}
+                            onChange={(e) =>
+                              updateReturnPolicy({
+                                releaseAt: e.target.value ? new Date(e.target.value).toISOString() : null,
+                              })
+                            }
+                          />
+                        </Field>
+                      )}
+                      {returnPolicy.releaseSchedule === 'STAGED_RELEASE' && (
+                        <Field label="Hours until full markscheme unlocks">
+                          <input
+                            type="number"
+                            min={1}
+                            max={720}
+                            value={returnPolicy.stagedDelayHours}
+                            onChange={(e) =>
+                              updateReturnPolicy({ stagedDelayHours: Number(e.target.value) || 24 })
+                            }
+                          />
+                        </Field>
+                      )}
+                    </div>
+                    <div className="return-policy-toggles">
+                      <Toggle
+                        label="Show total score"
+                        checked={returnPolicy.returnFeatures.showTotalScore}
+                        onChange={(value) => updateReturnFeature('showTotalScore', value)}
+                      />
+                      <Toggle
+                        label="Show criterion breakdown (MYP A-D)"
+                        checked={returnPolicy.returnFeatures.showCriterionBreakdown}
+                        onChange={(value) => updateReturnFeature('showCriterionBreakdown', value)}
+                      />
+                      <Toggle
+                        label="Show student responses"
+                        checked={returnPolicy.returnFeatures.showStudentResponses}
+                        onChange={(value) => updateReturnFeature('showStudentResponses', value)}
+                      />
+                      <Toggle
+                        label="Reveal correct answers & markscheme"
+                        checked={returnPolicy.returnFeatures.showCorrectAnswers}
+                        onChange={(value) => updateReturnFeature('showCorrectAnswers', value)}
+                      />
+                      <Toggle
+                        label="Show rubric & AI feedback"
+                        checked={returnPolicy.returnFeatures.showRubricAndAiFeedback}
+                        onChange={(value) => updateReturnFeature('showRubricAndAiFeedback', value)}
+                      />
+                      <Toggle
+                        label="Allow correction / reattempt pass"
+                        checked={returnPolicy.returnFeatures.allowReattemptOrCorrection}
+                        onChange={(value) => updateReturnFeature('allowReattemptOrCorrection', value)}
+                      />
+                    </div>
+                  </div>
 
                   <div className="divider" />
                   <div className="eyebrow" style={{ marginBottom: 6 }}>

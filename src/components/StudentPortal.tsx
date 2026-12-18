@@ -3081,6 +3081,17 @@ function MyAttempts({
                           : ''}
                       </span>
                     )}
+                    {attempt.status === 'submitted' && (
+                      <span
+                        className={`return-visibility-chip ${
+                          attempt.assessment?.results_published ? 'is-released' : 'is-held'
+                        }`}
+                      >
+                        {attempt.assessment?.results_published
+                          ? 'Results released'
+                          : 'Results pending teacher release'}
+                      </span>
+                    )}
                   </div>
                   <StatusLabel status={computeAttemptLifecycleState(attempt)} />
                   {attempt.status === 'joined' && attempt.assessment?.code ? (

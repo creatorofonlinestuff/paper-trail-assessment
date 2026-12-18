@@ -222,11 +222,20 @@ function sanitizeQuestion(question: any, features: ReturnFeatures): any {
   }
   if (!features.showRubricAndAiFeedback) {
     for (const field of FEEDBACK_FIELDS) delete out[field];
+    delete out.peer_reviews;
   }
   if (!features.showStudentResponses) {
     delete out.student_answer;
     delete out.answer;
     delete out.response;
+  }
+  if (!features.showCriterionBreakdown) {
+    delete out.criteria;
+    delete out.criterion_marks;
+  }
+  if (!features.showTotalScore) {
+    delete out.marks_awarded;
+    delete out.max_marks;
   }
   return out;
 }

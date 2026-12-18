@@ -1,3 +1,5 @@
+import { evaluateSoftLock } from './lockdown/softLock.ts';
+
 /**
  * Papertrail Lockdown policy.
  *
@@ -32,6 +34,7 @@ export interface LockdownStatus {
   locked: boolean;
   fullscreenRequired: boolean;
   strikesRemaining: number;
+  requiresTeacherUnlock?: boolean;
   message: string;
 }
 
@@ -99,15 +102,21 @@ export function computeLockdownStatus(params: {
   }
   const maxStrikes = Math.max(1, Math.min(20, Number(params.maxStrikes ?? 3) || 3));
   const activeStrikes = Math.max(0, Number(params.activeStrikes ?? 0) || 0);
-  const strikesRemaining = Math.max(0, maxStrikes - activeStrikes);
-  const locked = activeStrikes >= maxStrikes;
+  const softLock = evaluateSoftLock({
+    strictness: policy.mode === 'sealed' ? 'STRICT_LOCK' : 'SOFT_LOCK_DETERRENT',
+    violationCount: activeStrikes,
+    strikeLimit: maxStrikes,
+  });
+  const strikesRemaining = softLock.remainingStrikes;
+  const locked = softLock.locked;
   if (locked) {
     return {
       level: 'sealed',
       locked,
       fullscreenRequired: policy.requireFullscreen,
       strikesRemaining,
-      message: 'Session sealed. Your teacher must unlock it before you can continue.',
+      requiresTeacherUnlock: softLock.requiresTeacherUnlock,
+      message: `${softLock.message}. Your teacher must unlock it before you can continue.`,
     };
   }
   if (policy.requireFullscreen && !params.fullscreen) {

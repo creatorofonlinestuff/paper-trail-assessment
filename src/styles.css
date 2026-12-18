@@ -25555,3 +25555,34 @@ button:disabled {
   }
 }
 
+
+/* --- Return policy controls & student visibility chips ------------------ */
+.return-policy-toggles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 4px 16px;
+  margin-top: 10px;
+}
+
+.return-visibility-chip {
+  display: inline-flex;
+  width: fit-content;
+  margin-top: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.return-visibility-chip.is-released {
+  color: var(--green-dark, #0f766e);
+  border-color: color-mix(in srgb, var(--green-dark, #0f766e) 38%, transparent);
+  background: color-mix(in srgb, var(--green-dark, #0f766e) 10%, transparent);
+}
+
+.return-visibility-chip.is-held {
+  color: var(--warning, #b45309);
+  border-color: color-mix(in srgb, var(--warning, #b45309) 38%, transparent);
+  background: color-mix(in srgb, var(--warning, #b45309) 10%, transparent);
+}

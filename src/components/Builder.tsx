@@ -96,6 +96,7 @@ import {
 import { buildNuancedExamDirective } from '../lib/examBlueprint';
 import { buildAssessmentBlueprint } from '../lib/blueprintEngine';
 import { normalizeReturnPolicy } from '../lib/reviewPolicy/reviewPolicy';
+import { normalizeExamAiAccess } from '../lib/examAiAccess';
 import { SubjectManager } from './SubjectManager';
 import { parseWrittenInstructions } from '../lib/instructionSpecParser';
 import { blueprintToDynamicSections } from '../lib/structureInference';
@@ -483,6 +484,18 @@ export function Builder({
     updateReturnPolicy({
       returnFeatures: { ...returnPolicy.returnFeatures, [key]: value },
     });
+  const examAiAccess = normalizeExamAiAccess(form.blueprint?.exam_ai_access);
+  const updateExamAiAccess = (patch: Record<string, boolean>) =>
+    setForm((prev) => ({
+      ...prev,
+      blueprint: {
+        ...(prev.blueprint || {}),
+        exam_ai_access: {
+          ...normalizeExamAiAccess(prev.blueprint?.exam_ai_access),
+          ...patch,
+        },
+      },
+    }));
   const [subjectCreatorOpen, setSubjectCreatorOpen] = useState(false);
   const [creatorSubjects, setCreatorSubjects] = useState<any[]>([]);
   const [creatorCriteria, setCreatorCriteria] = useState<any[]>([]);
@@ -6312,6 +6325,46 @@ export function Builder({
                         onChange={(value) => updateReturnFeature('allowReattemptOrCorrection', value)}
                       />
                     </div>
+                  </div>
+
+                  <div className="seb-config-box">
+                    <div className="eyebrow">
+                      <ShieldCheck size={13} /> AI EXAM ACCESS (OPT-IN)
+                    </div>
+                    <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+                      Let students ask generic syllabus-level questions while this paper is live. The AI
+                      receives only broad topic context - never exact wording, options, answer keys or
+                      markschemes - and its replies are scrubbed for overlap before display.
+                    </p>
+                    <Toggle
+                      label="Allow generic AI study help during this exam"
+                      checked={examAiAccess.enabled}
+                      onChange={(value) => updateExamAiAccess({ enabled: value })}
+                    />
+                    {examAiAccess.enabled && (
+                      <>
+                        <Toggle
+                          label="Allow syllabus overview answers"
+                          checked={examAiAccess.allowSyllabusOverview}
+                          onChange={(value) => updateExamAiAccess({ allowSyllabusOverview: value })}
+                        />
+                        <Toggle
+                          label="Allow preparation &amp; confidence coaching"
+                          checked={examAiAccess.allowGenericQuestions}
+                          onChange={(value) => updateExamAiAccess({ allowGenericQuestions: value })}
+                        />
+                        <Toggle
+                          label="Allow student progress reflection"
+                          checked={examAiAccess.allowGrowthInsights}
+                          onChange={(value) => updateExamAiAccess({ allowGrowthInsights: value })}
+                        />
+                      </>
+                    )}
+                    <Toggle
+                      label="Let the AI review this exam (teacher only)"
+                      checked={examAiAccess.allowTeacherAiReview}
+                      onChange={(value) => updateExamAiAccess({ allowTeacherAiReview: value })}
+                    />
                   </div>
 
                   <div className="divider" />

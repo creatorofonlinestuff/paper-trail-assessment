@@ -106,7 +106,10 @@ export const TASK_CAPABILITY_MATRIX: TaskCapabilityDescriptor[] = [
 
 export const RETRYABLE_HTTP_CODES = new Set([408, 429, 500, 502, 503, 504]);
 export const MAX_QUEUE_ATTEMPTS = 5;
+/** Legacy plaintext mirror - migrated once and then removed. */
 export const QUEUE_STORAGE_KEY = 'papertrail:bg-sync-queue:v1';
+/** Encrypted mirror: an array of AES-256-GCM envelope records. */
+export const QUEUE_ENCRYPTED_STORAGE_KEY = 'papertrail:bg-sync-queue:v2';
 const IDB_NAME = 'papertrail_sync_db';
 const IDB_STORE = 'sync_queue';
 // v2 encrypts every persisted record. Upgrading from v1 deliberately drops the
@@ -405,29 +408,148 @@ export async function readSyncQueueFromIndexedDb(): Promise<{
   return { tasks, quarantined };
 }
 
-export function readSyncQueue(): QueuedSyncTask[] {
-  if (typeof window === 'undefined') return [];
+/*
+ * In-memory queue + async hydration.
+ *
+ * localStorage only ever holds encrypted envelopes (v2). The plaintext queue
+ * lives in memory for the session, so synchronous callers keep working while
+ * nothing readable is persisted on disk. Hydration is async and key-aware:
+ * it decrypts the mirror, migrates the legacy plaintext v1 key exactly once,
+ * and quarantines records that fail authentication.
+ */
+let memoryQueue: QueuedSyncTask[] = [];
+let queueHydrated = false;
+let hydrationPromise: Promise<QueuedSyncTask[]> | null = null;
+let persistChain: Promise<void> = Promise.resolve();
+let lastQuarantine: QueueIntegrityIssue[] = [];
+
+function mergeTaskLists(base: QueuedSyncTask[], overlay: QueuedSyncTask[]): QueuedSyncTask[] {
+  const byId = new Map<string, QueuedSyncTask>();
+  for (const task of base) byId.set(task.task_id, task);
+  for (const task of overlay) byId.set(task.task_id, task);
+  const overlayIds = new Set(overlay.map((task) => task.task_id));
+  const orderedOverlay = overlay.map((task) => byId.get(task.task_id)!);
+  const remaining = base.filter((task) => !overlayIds.has(task.task_id));
+  return [...orderedOverlay, ...remaining].slice(-30);
+}
+
+async function persistQueueNow(tasks: QueuedSyncTask[]): Promise<void> {
+  if (typeof window === 'undefined') return;
+  // Never persist plaintext: without a session key we leave storage untouched.
+  if (!isQueueEncryptionConfigured()) return;
+  const records = await buildEncryptedQueueRecords(tasks);
   try {
-    const raw = window.localStorage.getItem(QUEUE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    window.localStorage.setItem(QUEUE_ENCRYPTED_STORAGE_KEY, JSON.stringify(records));
+    window.localStorage.removeItem(QUEUE_STORAGE_KEY);
+  } catch {}
+  await mirrorToIndexedDb(tasks);
+}
+
+async function hydrateFromStorage(): Promise<QueuedSyncTask[]> {
+  if (typeof window === 'undefined') {
+    queueHydrated = true;
+    return memoryQueue;
   }
+  const store = window.localStorage;
+  const rawEncrypted = store.getItem(QUEUE_ENCRYPTED_STORAGE_KEY);
+  const rawLegacy = store.getItem(QUEUE_STORAGE_KEY);
+
+  if ((rawEncrypted || rawLegacy) && !isQueueEncryptionConfigured()) {
+    // Defer: the session key has not been derived yet. The mirror stays sealed.
+    return memoryQueue;
+  }
+
+  let stored: QueuedSyncTask[] = [];
+  const quarantined: QueueIntegrityIssue[] = [];
+
+  if (rawEncrypted) {
+    let records: any[] = [];
+    try {
+      const parsed = JSON.parse(rawEncrypted);
+      records = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      records = [];
+    }
+    for (const record of records) {
+      try {
+        stored.push((await decryptQueuePayload(record)) as QueuedSyncTask);
+      } catch (error: any) {
+        quarantined.push({
+          task_id: String(record?.task_id || ''),
+          code: String(error?.code || 'tampered'),
+          message: String(error?.message || 'Queue record failed authentication.'),
+        });
+      }
+    }
+  } else if (rawLegacy) {
+    // Explicit one-time migration of the legacy plaintext mirror.
+    try {
+      const parsed = JSON.parse(rawLegacy);
+      if (Array.isArray(parsed)) stored = parsed;
+    } catch {
+      stored = [];
+    }
+  }
+
+  memoryQueue = mergeTaskLists(stored, memoryQueue);
+  queueHydrated = true;
+  lastQuarantine = quarantined;
+
+  if (rawLegacy && !rawEncrypted) {
+    // Re-persist encrypted and drop the plaintext copy.
+    await persistQueueNow(memoryQueue);
+  }
+  return memoryQueue;
+}
+
+/**
+ * Decrypts the persisted queue into memory. Safe to call repeatedly; runs once
+ * per session (or again after sign-out). Never throws on corrupt storage.
+ */
+export function hydrateSyncQueue(): Promise<QueuedSyncTask[]> {
+  if (queueHydrated) return Promise.resolve(memoryQueue);
+  if (hydrationPromise) return hydrationPromise;
+  hydrationPromise = hydrateFromStorage()
+    .catch(() => memoryQueue)
+    .finally(() => {
+      hydrationPromise = null;
+    });
+  return hydrationPromise;
+}
+
+export function readSyncQueue(): QueuedSyncTask[] {
+  return [...memoryQueue];
+}
+
+export function isSyncQueueHydrated(): boolean {
+  return queueHydrated;
+}
+
+/** Waits for pending encrypted mirror writes (used by tests and sign-out flows). */
+export function flushSyncQueuePersistence(): Promise<void> {
+  return persistChain;
+}
+
+export function lastQueueQuarantine(): QueueIntegrityIssue[] {
+  return [...lastQuarantine];
 }
 
 export function writeSyncQueue(tasks: QueuedSyncTask[]): void {
-  const trimmed = tasks.slice(-30);
+  memoryQueue = tasks.slice(-30);
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(trimmed));
+      window.dispatchEvent(
+        new CustomEvent('papertrail:sync-queue-updated', { detail: { tasks: memoryQueue } }),
+      );
     } catch {}
-    void mirrorToIndexedDb(trimmed);
-    window.dispatchEvent(
-      new CustomEvent('papertrail:sync-queue-updated', { detail: { tasks: trimmed } }),
-    );
   }
+  // Serialize writes so an older encryption can never overwrite a newer one.
+  persistChain = persistChain
+    .then(async () => {
+      if (!queueHydrated) await hydrateSyncQueue();
+      await persistQueueNow(memoryQueue);
+    })
+    .catch(() => {});
 }
 
 /**
@@ -514,12 +636,18 @@ export function enqueueBackgroundSyncTask(input: {
   return task;
 }
 
-/** Removes the plaintext localStorage mirror on sign-out for offline privacy. */
+/** Removes both mirrors and resets the in-memory queue on sign-out. */
 export function clearSyncQueueStorage(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(QUEUE_STORAGE_KEY);
-  } catch {}
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(QUEUE_STORAGE_KEY);
+      window.localStorage.removeItem(QUEUE_ENCRYPTED_STORAGE_KEY);
+    } catch {}
+  }
+  memoryQueue = [];
+  queueHydrated = false;
+  hydrationPromise = null;
+  lastQuarantine = [];
 }
 
 export function cancelQueuedSyncTask(taskId: string): void {

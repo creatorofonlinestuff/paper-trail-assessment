@@ -17,6 +17,7 @@ import {
   applyQueuedImprovement,
   cancelQueuedSyncTask,
   clearFinishedSyncTasks,
+  hydrateSyncQueue,
   probeLocalCapabilities,
   processSyncQueue,
   readSyncQueue,
@@ -128,6 +129,7 @@ export function SyncStatusIndicator({
 
   useEffect(() => {
     void refreshProbe();
+    void hydrateSyncQueue().then((tasks) => setQueuedTasks(tasks));
     const onOnline = () => {
       void refreshProbe();
       setLastLabel('Back online — checking waiting background improvements…');

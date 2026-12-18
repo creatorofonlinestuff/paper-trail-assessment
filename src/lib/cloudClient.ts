@@ -20,7 +20,7 @@ import { decodeProfilePalettePayload, encodeCompactCustomPaletteForProfile } fro
 import { computeResponseDiffs } from './diffAuditEngine';
 import { deriveSessionEnvelopeKey, openExamPayload } from './secureExamEnvelope';
 import { clearQueueEncryption, configureQueueEncryption } from './offlineQueueCrypto';
-import { clearSyncQueueStorage } from './syncQueueEngine';
+import { clearSyncQueueStorage, hydrateSyncQueue } from './syncQueueEngine';
 import { POLYMORPHIC_ALGORITHM, openPolymorphicPayload } from './polymorphicCipher/hybridCipher';
 
 export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
@@ -54,7 +54,9 @@ export function getInMemoryAuthSession(): InMemoryCloudSession | null {
 export function setInMemoryAuthSession(session: InMemoryCloudSession | null) {
   activeInMemorySession = session;
   if (session?.token) {
-    void configureQueueEncryption(session.token).catch(() => {});
+    void configureQueueEncryption(session.token)
+      .then(() => hydrateSyncQueue())
+      .catch(() => {});
   } else {
     clearQueueEncryption();
   }
@@ -139,7 +141,9 @@ export async function getCloudHeaders(mode?: SessionMode): Promise<Record<string
   const current = auth.currentUser;
   if (!current) throw new Error('Sign in to use the cloud workspace.');
   const token = await current.getIdToken();
-  void configureQueueEncryption(token).catch(() => {});
+  void configureQueueEncryption(token)
+    .then(() => hydrateSyncQueue())
+    .catch(() => {});
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,

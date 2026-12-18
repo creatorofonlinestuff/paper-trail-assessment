@@ -19,6 +19,8 @@ import { applyPaperRandomization, type RandomizationMode } from './paperRandomiz
 import { decodeProfilePalettePayload, encodeCompactCustomPaletteForProfile } from './themePersistenceEngine';
 import { computeResponseDiffs } from './diffAuditEngine';
 import { deriveSessionEnvelopeKey, openExamPayload } from './secureExamEnvelope';
+import { clearQueueEncryption, configureQueueEncryption } from './offlineQueueCrypto';
+import { clearSyncQueueStorage } from './syncQueueEngine';
 import { POLYMORPHIC_ALGORITHM, openPolymorphicPayload } from './polymorphicCipher/hybridCipher';
 
 export type SessionMode = 'cloud' | 'credentials' | 'guest' | 'demo' | 'supabase';
@@ -51,6 +53,11 @@ export function getInMemoryAuthSession(): InMemoryCloudSession | null {
 
 export function setInMemoryAuthSession(session: InMemoryCloudSession | null) {
   activeInMemorySession = session;
+  if (session?.token) {
+    void configureQueueEncryption(session.token).catch(() => {});
+  } else {
+    clearQueueEncryption();
+  }
   memoryListeners.forEach((fn) => fn(session));
 }
 
@@ -132,6 +139,7 @@ export async function getCloudHeaders(mode?: SessionMode): Promise<Record<string
   const current = auth.currentUser;
   if (!current) throw new Error('Sign in to use the cloud workspace.');
   const token = await current.getIdToken();
+  void configureQueueEncryption(token).catch(() => {});
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
@@ -363,6 +371,8 @@ export async function consumeSebHandoff(token: string, code = ''): Promise<InMem
 }
 
 export async function signOutActiveSession(mode: SessionMode): Promise<void> {
+  clearQueueEncryption();
+  clearSyncQueueStorage();
   if (mode === 'cloud') {
     await firebaseSignOut(auth);
   } else if (mode === 'credentials' || mode === 'guest') {

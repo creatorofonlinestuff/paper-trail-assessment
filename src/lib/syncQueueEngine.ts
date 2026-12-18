@@ -10,6 +10,13 @@
  * - Exponential backoff with jitter, idempotency keys, and retry caps.
  */
 
+import {
+  decryptQueuePayload,
+  encryptQueuePayload,
+  isQueueEncryptionConfigured,
+  type EncryptedQueueRecord,
+} from './offlineQueueCrypto.ts';
+
 export type SyncStateKind =
   | 'synced'
   | 'syncing'
@@ -102,6 +109,9 @@ export const MAX_QUEUE_ATTEMPTS = 5;
 export const QUEUE_STORAGE_KEY = 'papertrail:bg-sync-queue:v1';
 const IDB_NAME = 'papertrail_sync_db';
 const IDB_STORE = 'sync_queue';
+// v2 encrypts every persisted record. Upgrading from v1 deliberately drops the
+// legacy plaintext mirror (localStorage remains the source of truth).
+const IDB_VERSION = 2;
 
 export function isRetryableHttpStatus(status: number): boolean {
   return RETRYABLE_HTTP_CODES.has(Number(status));
@@ -300,12 +310,14 @@ function openQueueDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
-      const req = indexedDB.open(IDB_NAME, 1);
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE, { keyPath: 'task_id' });
+        if (db.objectStoreNames.contains(IDB_STORE)) {
+          // Explicit migration: purge legacy plaintext rows, then recreate.
+          db.deleteObjectStore(IDB_STORE);
         }
+        db.createObjectStore(IDB_STORE, { keyPath: 'task_id' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -315,15 +327,82 @@ function openQueueDb(): Promise<IDBDatabase | null> {
   });
 }
 
+/** Builds authenticated envelope records - never plaintext task JSON. */
+export async function buildEncryptedQueueRecords(
+  tasks: QueuedSyncTask[],
+): Promise<EncryptedQueueRecord[]> {
+  const records = await Promise.all(
+    tasks.map((task) =>
+      encryptQueuePayload(task, {
+        task_id: task.task_id,
+        idempotency_key: task.idempotency_key,
+        created_at: task.created_at,
+      }).catch(() => null),
+    ),
+  );
+  return records.filter((record): record is EncryptedQueueRecord => Boolean(record));
+}
+
 async function mirrorToIndexedDb(tasks: QueuedSyncTask[]): Promise<void> {
+  // Without a session key we skip persistence entirely rather than writing
+  // plaintext task/model/prompt data into IndexedDB.
+  if (!isQueueEncryptionConfigured()) return;
   const db = await openQueueDb();
   if (!db) return;
   try {
+    const records = await buildEncryptedQueueRecords(tasks);
     const tx = db.transaction(IDB_STORE, 'readwrite');
     const store = tx.objectStore(IDB_STORE);
     store.clear();
-    for (const t of tasks) store.put(t);
+    for (const record of records) store.put(record);
   } catch {}
+}
+
+export interface QueueIntegrityIssue {
+  task_id: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * Reads and decrypts the persisted queue. Records that fail authentication are
+ * quarantined (deleted) and reported - a forged task can never execute.
+ */
+export async function readSyncQueueFromIndexedDb(): Promise<{
+  tasks: QueuedSyncTask[];
+  quarantined: QueueIntegrityIssue[];
+}> {
+  const db = await openQueueDb();
+  if (!db) return { tasks: [], quarantined: [] };
+  const records = await new Promise<EncryptedQueueRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+
+  const tasks: QueuedSyncTask[] = [];
+  const quarantined: QueueIntegrityIssue[] = [];
+  for (const record of records) {
+    try {
+      tasks.push((await decryptQueuePayload(record)) as QueuedSyncTask);
+    } catch (error: any) {
+      quarantined.push({
+        task_id: String(record?.task_id || ''),
+        code: String(error?.code || 'tampered'),
+        message: String(error?.message || 'Queue record failed authentication.'),
+      });
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(record.task_id);
+      } catch {}
+    }
+  }
+  return { tasks, quarantined };
 }
 
 export function readSyncQueue(): QueuedSyncTask[] {
@@ -433,6 +512,14 @@ export function enqueueBackgroundSyncTask(input: {
     );
   }
   return task;
+}
+
+/** Removes the plaintext localStorage mirror on sign-out for offline privacy. */
+export function clearSyncQueueStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(QUEUE_STORAGE_KEY);
+  } catch {}
 }
 
 export function cancelQueuedSyncTask(taskId: string): void {

@@ -13,6 +13,7 @@ import { sb } from '../lib/supabaseClient';
 import { messageOf } from '../lib/storageUtils';
 import { readPreferredView, writePreferredView } from '../utils/resetSession';
 import { Button, Field, Notice } from './UI';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 
 export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; initialCode?: string }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'guest'>(initialCode ? 'guest' : 'login');
@@ -288,14 +289,20 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
                 <Field label="Password">
                   <input
                     required
-                    minLength={8}
+                    minLength={mode === 'signup' ? 12 : 8}
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 8 characters"
+                    placeholder={mode === 'signup' ? 'At least 12 characters' : 'Your password'}
                     autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                   />
                 </Field>
+                {mode === 'signup' && (
+                  <PasswordStrengthMeter
+                    password={password}
+                    context={{ email, username, displayName: name }}
+                  />
+                )}
               </>
             )}
             <Button type="submit" disabled={busy}>
@@ -381,14 +388,15 @@ export function PasswordRecovery({ onComplete }: { onComplete: () => void }) {
             <Field label="New password">
               <input
                 required
-                minLength={8}
+                minLength={12}
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="new-password"
-                placeholder="At least 8 characters"
+                placeholder="At least 12 characters"
               />
             </Field>
+            <PasswordStrengthMeter password={password} />
             <Button disabled={busy}>{busy ? 'Updating…' : 'Update password'}</Button>
           </form>
         )}

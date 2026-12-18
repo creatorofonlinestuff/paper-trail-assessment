@@ -448,6 +448,23 @@ export function Builder({
     .trim()
     .toUpperCase();
 
+  const customLockdownConfig = (form.blueprint?.custom_lockdown || {}) as Record<string, any>;
+  const lockdownUiMode =
+    form.delivery_mode === 'external' && form.blueprint?.custom_lockdown
+      ? 'custom'
+      : String(form.delivery_mode || 'browser');
+  const updateCustomLockdown = (patch: Record<string, any>) =>
+    setForm((prev) => ({
+      ...prev,
+      blueprint: {
+        ...(prev.blueprint || {}),
+        custom_lockdown: {
+          ...(prev.blueprint?.custom_lockdown || {}),
+          ...patch,
+        },
+      },
+    }));
+
   useEffect(() => {
     if (practiceOnly || form.delivery_mode !== 'seb' || effectiveSebCode.length < 3) {
       return;
@@ -5839,15 +5856,45 @@ export function Builder({
                 <div style={{ marginTop: 14 }}>
                   <Field label="Delivery mode">
                     <select
-                      value={form.delivery_mode || 'browser'}
-                      onChange={(e) => setForm({ ...form, delivery_mode: e.target.value })}
+                      value={lockdownUiMode}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setForm({ ...form, delivery_mode: next === 'custom' ? 'external' : next });
+                      }}
                     >
-                      <option value="browser">Standard browser mode</option>
-                      <option value="focus">Papertrail Lockdown (custom kiosk: full screen + focus + shortcut guard)</option>
-                      <option value="seb">Safe Exam Browser (optional stronger SEB kiosk + rejoin lock)</option>
-                      <option value="external">External lockdown link</option>
+                      <option value="browser">Normal mode (standard browser + anti-cheat telemetry)</option>
+                      <option value="focus">Papertrail Lockdown (full screen + focus + shortcut guard)</option>
+                      <option value="seb">Safe Exam Browser (SEB kiosk + cryptographic verification)</option>
+                      <option value="custom">Custom Lockdown App (app signature + signed handshake)</option>
+                      <option value="external">External lockdown link (unverified)</option>
                     </select>
                   </Field>
+                  <div className="lockdown-status-row">
+                    <span
+                      className={`lockdown-status-badge tone-${
+                        lockdownUiMode === 'seb'
+                          ? 'success'
+                          : lockdownUiMode === 'focus'
+                            ? 'warning'
+                            : lockdownUiMode === 'custom'
+                              ? 'info'
+                              : 'info'
+                      }`}
+                    >
+                      {lockdownUiMode === 'seb'
+                        ? 'SEB lockdown active'
+                        : lockdownUiMode === 'focus'
+                          ? 'Papertrail lockdown active'
+                          : lockdownUiMode === 'custom'
+                            ? 'Custom kiosk configured'
+                            : lockdownUiMode === 'external'
+                              ? 'External link (unverified)'
+                              : 'Normal browser mode'}
+                    </span>
+                    <span className="lockdown-status-badge tone-success">
+                      <ShieldCheck size={12} /> Exam bundles sealed · AES-256-GCM
+                    </span>
+                  </div>
                   <Toggle
                     label="Blind seal: hide questions, marks and instructions until the student clicks Start"
                     checked={Boolean(form.seal_until_start)}
@@ -6058,6 +6105,39 @@ export function Builder({
                         placeholder="https://school.example/lockdown or sebs://…"
                       />
                     </Field>
+                  )}
+
+                  {lockdownUiMode === 'custom' && (
+                    <div className="seb-config-box">
+                      <div className="eyebrow">
+                        <ShieldCheck size={13} /> CUSTOM LOCKDOWN APP VERIFICATION
+                      </div>
+                      <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+                        The kiosk app must present its app signature and an HMAC-signed device handshake
+                        token (<code>ptd1.&lt;payload&gt;.&lt;signature&gt;</code>). The signing secret lives
+                        only in the server environment (<code>CUSTOM_LOCKDOWN_HMAC_SECRET</code>) - never in
+                        the exam config.
+                      </p>
+                      <div className="form-grid" style={{ gap: 10 }}>
+                        <Field
+                          label="Allowed app signatures (user-agent prefixes, comma separated)"
+                          hint="Leave empty to accept any signature."
+                        >
+                          <input
+                            value={String(customLockdownConfig.allowed_signatures || '')}
+                            onChange={(e) => updateCustomLockdown({ allowed_signatures: e.target.value })}
+                            placeholder="PapertrailKiosk/, MySchoolLockdown/"
+                          />
+                        </Field>
+                        <Field label="Allowed app IDs (comma separated, optional)">
+                          <input
+                            value={String(customLockdownConfig.allowed_apps || '')}
+                            onChange={(e) => updateCustomLockdown({ allowed_apps: e.target.value })}
+                            placeholder="papertrail-kiosk, school-lockdown"
+                          />
+                        </Field>
+                      </div>
+                    </div>
                   )}
 
                   <div className="divider" />

@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import { eq, or } from 'drizzle-orm';
 import { db } from './index.ts';
 import { users } from './schema.ts';
+import { hashPassword, needsRehash, verifyPassword } from '../lib/security/auth/passwordHash.ts';
+import { validatePassword } from '../lib/security/auth/passwordPolicy.ts';
 
 const STUDENT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -32,22 +34,6 @@ async function ensureStudentCodeOnUser(user: any) {
     .where(eq(users.uid, user.uid))
     .returning();
   return updated || { ...user, studentCode: code };
-}
-
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
-  if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, expectedHex] = storedHash.split(':');
-  if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
 }
 
 export async function getOrCreateUser(uid: string, email: string, displayName = '') {
@@ -120,7 +106,12 @@ export async function registerLocalUser(input: {
     throw new Error('Username must be 3–24 lowercase letters, numbers, or underscores.');
   }
   if (!cleanEmail.includes('@')) throw new Error('Enter a valid email address.');
-  if (input.password.length < 8) throw new Error('Password must be at least 8 characters.');
+  const passwordCheck = validatePassword(input.password, {
+    email: cleanEmail,
+    username: cleanUsername,
+    displayName: cleanName,
+  });
+  if (!passwordCheck.ok) throw new Error(passwordCheck.error);
 
   try {
     const existing = await db
@@ -143,7 +134,7 @@ export async function registerLocalUser(input: {
         email: cleanEmail,
         displayName: cleanName,
         username: cleanUsername,
-        passwordHash: hashPassword(input.password),
+        passwordHash: await hashPassword(input.password),
         authType: 'credentials',
         role,
         activeView: 'teacher',
@@ -168,10 +159,19 @@ export async function authenticateLocalUser(identifier: string, password: string
       .from(users)
       .where(or(eq(users.username, clean), eq(users.email, clean)))
       .limit(1);
-    if (!found || !found.passwordHash || !verifyPassword(password, found.passwordHash)) {
+    if (!found || !found.passwordHash || !(await verifyPassword(password, found.passwordHash))) {
       throw new Error('Username/email or password is incorrect.');
     }
     let current = await ensureStudentCodeOnUser(found);
+    if (current && needsRehash(current.passwordHash)) {
+      const upgraded = await hashPassword(password);
+      const [updated] = await db
+        .update(users)
+        .set({ passwordHash: upgraded })
+        .where(eq(users.uid, current.uid))
+        .returning();
+      if (updated) current = updated;
+    }
     if (current && !String(current.uid || '').startsWith('guest_') && current.role !== 'teacher') {
       const [promoted] = await db
         .update(users)

@@ -4776,6 +4776,22 @@ function ExamAttempt({
               <li>Click Submit Exam when you have completed all questions.</li>
             </ul>
           </div>
+          <div className="lockdown-status-row" style={{ justifyContent: 'center' }}>
+            <span className="lockdown-status-badge tone-info">
+              {assessment?.delivery_mode === 'seb'
+                ? 'SEB lockdown'
+                : ['focus', 'lockdown', 'sealed'].includes(String(assessment?.delivery_mode || ''))
+                  ? 'Papertrail lockdown'
+                  : assessment?.delivery_mode === 'external'
+                    ? 'Custom lockdown app'
+                    : 'Browser mode · telemetry on'}
+            </span>
+            {!workspace.isDemo && (
+              <span className="lockdown-status-badge tone-success">
+                <ShieldCheck size={12} /> Sealed delivery · AES-256-GCM
+              </span>
+            )}
+          </div>
           <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginTop: 24 }}>
             <Button variant="secondary" onClick={() => onExit()}>
               <ArrowLeft size={14} /> Back to Dashboard

@@ -63,6 +63,7 @@ import {
 import { STUDENT_HELP_STYLES, findCatalogModel } from './src/lib/modelCatalog.ts';
 import { evaluateSebPreflight } from './src/lib/sebPreflight.ts';
 import { sealExamBundleForRequest } from './src/server/examBundleSeal.ts';
+import { formatRetryAfter, loginGuard } from './src/lib/security/auth/loginGuard.ts';
 import {
   buildOfflineChatReply,
   buildOfflineLearningTaskResult,
@@ -1952,11 +1953,22 @@ async function startServer() {
   });
 
   app.post('/api/auth/login', async (req, res) => {
+    const identifier = String(req.body?.identifier || req.body?.email || req.body?.username || '');
+    const guardKey = `login:${identifier.trim().toLowerCase()}|${req.ip || 'unknown'}`;
+    const guardStatus = loginGuard.check(guardKey);
+    if (!guardStatus.allowed) {
+      res.status(429).json({
+        error: `Too many failed attempts. Try again in ${formatRetryAfter(guardStatus.retryAfterMs)}.`,
+        retryAfterMs: guardStatus.retryAfterMs,
+      });
+      return;
+    }
     try {
       const user = await authenticateLocalUser(
-        String(req.body?.identifier || req.body?.email || req.body?.username || ''),
+        identifier,
         String(req.body?.password || ''),
       );
+      loginGuard.recordSuccess(guardKey);
       const token = signPapertrailToken({
         uid: user.uid,
         email: user.email,
@@ -1979,7 +1991,13 @@ async function startServer() {
         teacherExists,
       });
     } catch (error: any) {
-      res.status(401).json({ error: error?.message || 'Sign in failed.' });
+      const afterFailure = loginGuard.recordFailure(guardKey);
+      const suffix = afterFailure.locked
+        ? ` Locked for ${formatRetryAfter(afterFailure.retryAfterMs)}.`
+        : afterFailure.retryAfterMs > 0
+          ? ` Retry in ${formatRetryAfter(afterFailure.retryAfterMs)}.`
+          : '';
+      res.status(401).json({ error: `${error?.message || 'Sign in failed.'}${suffix}` });
     }
   });
 
@@ -2879,8 +2897,17 @@ async function startServer() {
   });
 
   app.post('/api/seb/verify-quit', async (req, res) => {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const guardKey = `seb-quit:${code || 'universal'}|${req.ip || 'unknown'}`;
+    const guardStatus = loginGuard.check(guardKey);
+    if (!guardStatus.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `Too many attempts. Try again in ${formatRetryAfter(guardStatus.retryAfterMs)}.`,
+      });
+      return;
+    }
     try {
-      const code = String(req.body?.code || '').trim().toUpperCase();
       const rawPassword = String(req.body?.password || '').trim();
       if (!rawPassword) {
         res.status(400).json({ ok: false, error: 'Enter the SEB quit password.' });
@@ -2894,17 +2921,21 @@ async function startServer() {
         const expectedHash = dbCfg?.quitPasswordHash || memCfg?.quitPasswordHash || '';
         if (expectedHash) {
           if (incomingHash === expectedHash.toLowerCase()) {
+            loginGuard.recordSuccess(guardKey);
             res.json({ ok: true });
             return;
           }
+          loginGuard.recordFailure(guardKey);
           res.status(403).json({ ok: false, error: 'Incorrect quit password for this assessment.' });
           return;
         }
       }
       if (incomingHash === defaultHash) {
+        loginGuard.recordSuccess(guardKey);
         res.json({ ok: true });
         return;
       }
+      loginGuard.recordFailure(guardKey);
       res.status(403).json({ ok: false, error: 'Incorrect quit password. If unset by your teacher, use exitseb.' });
     } catch (error: any) {
       res.status(500).json({ ok: false, error: error?.message || 'Could not verify quit password.' });
@@ -2926,6 +2957,14 @@ async function startServer() {
   });
 
   app.post('/api/seb/code-checkin', async (req, res) => {
+    const guardKey = `seb-checkin:${String(req.body?.testCode || '').trim().toUpperCase()}|${req.ip || 'unknown'}`;
+    const guardStatus = loginGuard.check(guardKey);
+    if (!guardStatus.allowed) {
+      res.status(429).json({
+        error: `Too many check-in attempts. Try again in ${formatRetryAfter(guardStatus.retryAfterMs)}.`,
+      });
+      return;
+    }
     try {
       let studentCode = String(req.body?.studentCode || '').trim().toUpperCase().replace(/\s+/g, '');
       let testCode = String(req.body?.testCode || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -2957,9 +2996,11 @@ async function startServer() {
           });
           return;
         }
+        loginGuard.recordFailure(guardKey);
         res.status(404).json({ error: `No open assessment found for Test Code "${testCode}". Check spelling or ask your teacher to publish it.` });
         return;
       }
+      loginGuard.recordSuccess(guardKey);
       const user = await findOrCreateStudentByCode(studentCode, displayName || `Student ${studentCode}`);
       const teacherExists = await hasTeacherAccount();
       const token = signPapertrailToken({

@@ -612,7 +612,19 @@ export function StudentPortal({
             </div>
           )}
           {!examOpen && resultsAttempt && (
-            <PublishedResults
+            <ErrorBoundary scope="published-results">
+              {!resultsAttempt.id ? (
+                <div className="page-stack">
+                  <Empty
+                    title="Results unavailable"
+                    text="This attempt could not be loaded. Return to My attempts and try again."
+                  />
+                  <Button variant="secondary" onClick={() => setResultsAttempt(null)}>
+                    Back to My attempts
+                  </Button>
+                </div>
+              ) : (
+              <PublishedResults
               workspace={workspace}
               attempt={resultsAttempt}
               onBack={() => setResultsAttempt(null)}
@@ -627,7 +639,9 @@ export function StudentPortal({
                     }
                   : undefined
               }
-            />
+              />
+              )}
+            </ErrorBoundary>
           )}
           {!resultsAttempt && (
             <>

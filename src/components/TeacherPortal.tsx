@@ -109,6 +109,7 @@ import { AnalyticsPanel } from './AnalyticsPanel';
 import { Builder } from './Builder';
 import { CopyPaperModal, type CopyPaperDraftPayload } from './CopyPaperModal';
 import { GradingMatrix } from './GradingMatrix';
+import { ErrorBoundary } from './ErrorBoundary';
 import { MathText } from './MathText';
 import { AccountSettings } from './AccountSettings';
 import { BulkExportModal } from './BulkExportModal';
@@ -121,6 +122,7 @@ import {
   validateGradesAgainstMetadata,
   type GradingResolutionAction,
 } from '../lib/gradingValidator';
+import { runBoundedPool } from '../lib/runBoundedPool';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { QuestionBankManager } from './QuestionBankManager';
 import {
@@ -237,12 +239,18 @@ export function TeacherPortal({
 
   const togglePublish = async (assessment: any) => {
     const next = !assessment.results_published;
+    const previous = assessments;
+    // Optimistic: students see the published state immediately; roll back on failure.
+    setAssessments((items) =>
+      items.map((item) => (item.id === assessment.id ? { ...item, results_published: next } : item)),
+    );
+    showNotice(next ? 'Results published to students.' : 'Results hidden from students.', 'success');
     try {
       await workspace.patchAssessment(assessment.id, { results_published: next });
-      showNotice(next ? 'Results published to students.' : 'Results hidden from students.', 'success');
       load();
     } catch (error) {
-      showNotice(messageOf(error), 'error');
+      setAssessments(previous);
+      showNotice(messageOf(error) || 'Could not update result visibility.', 'error');
     }
   };
 
@@ -1442,18 +1450,20 @@ function SubmissionsPanel({
         ) : !assessment ? (
           <Empty title="Select a paper" text="Submissions will appear here after students enter a code and submit." />
         ) : matrixData && matrixData.attempts.some((a: any) => a.status !== 'joined') ? (
-          <GradingMatrix
-            workspace={workspace}
-            assessment={matrixData.assessment || assessment}
-            questions={matrixData.questions || []}
-            criteria={matrixData.criteria || []}
-            attempts={matrixData.attempts || []}
-            responses={matrixData.responses || []}
-            peerReviews={matrixData.peer_reviews || []}
-            onOpenFullPaper={onGrade}
-            onReload={loadMatrix}
-            onNotice={onNotice}
-          />
+          <ErrorBoundary scope="grading-matrix">
+            <GradingMatrix
+              workspace={workspace}
+              assessment={matrixData.assessment || assessment}
+              questions={matrixData.questions || []}
+              criteria={matrixData.criteria || []}
+              attempts={matrixData.attempts || []}
+              responses={matrixData.responses || []}
+              peerReviews={matrixData.peer_reviews || []}
+              onOpenFullPaper={onGrade}
+              onReload={loadMatrix}
+              onNotice={onNotice}
+            />
+          </ErrorBoundary>
         ) : matrixData && matrixData.attempts.length ? (
           <Empty
             title="Waiting for students to start"
@@ -1491,6 +1501,11 @@ function Grader({
   const [printGrades, setPrintGrades] = useState(true);
   const [aiBusyId, setAiBusyId] = useState('');
   const [wholePaperBusy, setWholePaperBusy] = useState(false);
+  const [gradingProgress, setGradingProgress] = useState<{
+    done: number;
+    total: number;
+    label: string;
+  } | null>(null);
   const [offlineGradeReport, setOfflineGradeReport] = useState<OfflineAssessmentGradeReport | null>(null);
   const [savedPrompts, setSavedPrompts] = useState<SavedGradingPrompt[]>([]);
   const [selectedPromptId, setSelectedPromptId] = useState('');
@@ -1726,7 +1741,18 @@ function Grader({
           student_answer: answerText(resp?.answer),
         };
       });
-      const data = await invokeLearningAI(workspace.rawSb, {
+      const gradingBatches: (typeof items)[] = [];
+      for (let batchStart = 0; batchStart < items.length; batchStart += 5) {
+        gradingBatches.push(items.slice(batchStart, batchStart + 5));
+      }
+      let gradedCount = 0;
+      setGradingProgress({
+        done: 0,
+        total: items.length,
+        label: `AI Grading 0/${items.length} • Preparing rubric batches…`,
+      });
+      const settledBatches = await runBoundedPool(gradingBatches, async (batch) => {
+        const batchData = await invokeLearningAI(workspace.rawSb, {
         task: 'grade_whole_paper',
         paper_title: assessment?.title || '',
         student_name: attempt.student?.display_name || 'Student',
@@ -1736,8 +1762,25 @@ function Grader({
         ib_programme: assessment?.ib_programme || '',
         school_profile: assessment?.school_profile || '',
         verify_board_updates: verifyBoardUpdates,
-        items,
+        items: batch,
       });
+        gradedCount += batch.length;
+        const completed = Math.min(gradedCount, items.length);
+        setGradingProgress({
+          done: completed,
+          total: items.length,
+          label: `AI Grading Q${completed}/${items.length} • Checking criterion rubrics…`,
+        });
+        return batchData;
+      }, 4);
+      const fulfilledBatches = settledBatches
+        .filter((result): result is PromiseFulfilledResult<any> => result.status === 'fulfilled')
+        .map((result) => result.value);
+      const data =
+        fulfilledBatches.find((item) => item?.pausedForTeacherReview) ||
+        fulfilledBatches.find((item) => Array.isArray(item?.grades) && item.grades.length) ||
+        fulfilledBatches[0] ||
+        {};
       if (data?.pausedForTeacherReview) {
         setSaved('Grading paused — unreviewed scores not saved');
         onNotice(
@@ -1748,10 +1791,13 @@ function Grader({
         );
         return;
       }
-      const aiGrades = Array.isArray(data?.grades) ? data.grades : [];
+      const aiGrades = fulfilledBatches.flatMap((item) =>
+        Array.isArray(item?.grades) ? item.grades : [],
+      );
       if (!aiGrades.length) throw new Error('Smart grading did not return marks for this script.');
-      if (data?.offlineReport) {
-        setOfflineGradeReport(data.offlineReport as OfflineAssessmentGradeReport);
+      const offlineReport = fulfilledBatches.find((item) => item?.offlineReport)?.offlineReport;
+      if (offlineReport) {
+        setOfflineGradeReport(offlineReport as OfflineAssessmentGradeReport);
       } else {
         setOfflineGradeReport(null);
       }
@@ -1800,6 +1846,7 @@ function Grader({
       );
     } finally {
       setWholePaperBusy(false);
+      setGradingProgress(null);
     }
   };
 
@@ -2151,6 +2198,23 @@ function Grader({
                   {wholePaperBusy ? 'Grading entire paper…' : 'Gemini grade entire paper'}
                 </Button>
               </div>
+              {gradingProgress && (
+                <div className="grading-progress" role="status" aria-live="polite">
+                  <div className="grading-progress-track" aria-hidden="true">
+                    <span
+                      className="grading-progress-fill"
+                      style={{
+                        width: `${
+                          gradingProgress.total
+                            ? Math.round((gradingProgress.done / gradingProgress.total) * 100)
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  <span className="grading-progress-label">{gradingProgress.label}</span>
+                </div>
+              )}
             </div>
             <textarea
               rows={2}

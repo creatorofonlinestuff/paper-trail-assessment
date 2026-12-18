@@ -25515,3 +25515,43 @@ button:disabled {
   }
 }
 
+/* --- Parallel AI grading progress -------------------------------------- */
+.grading-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.grading-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 65%, transparent);
+  overflow: hidden;
+}
+
+.grading-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    var(--action),
+    color-mix(in srgb, var(--action) 50%, var(--green-dark, #0f766e))
+  );
+  transition: width 240ms var(--ease-out);
+}
+
+.grading-progress-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grading-progress-fill {
+    transition: none;
+  }
+}
+

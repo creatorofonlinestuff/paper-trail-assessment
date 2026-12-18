@@ -123,6 +123,8 @@ import {
   type GradingResolutionAction,
 } from '../lib/gradingValidator';
 import { runBoundedPool } from '../lib/runBoundedPool';
+import { gradeObjectiveQuestion } from '../lib/objectiveGrading';
+import { validateGradeResponse } from '../lib/gradingResponseSchema';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { QuestionBankManager } from './QuestionBankManager';
 import {
@@ -1741,18 +1743,42 @@ function Grader({
           student_answer: answerText(resp?.answer),
         };
       });
-      const gradingBatches: (typeof items)[] = [];
-      for (let batchStart = 0; batchStart < items.length; batchStart += 5) {
-        gradingBatches.push(items.slice(batchStart, batchStart + 5));
+
+      // Objective items (MCQ, true/false, numeric, multi-select) are graded
+      // deterministically in milliseconds; only open-ended work reaches the AI.
+      const objectiveResults = new Map<string, ReturnType<typeof gradeObjectiveQuestion>>();
+      const aiItems: typeof items = [];
+      items.forEach((item, index) => {
+        const question = gradables[index];
+        const objective = gradeObjectiveQuestion(
+          {
+            question_type: question.question_type,
+            options: question.options,
+            correct_option: question.correct_option,
+            answer_key: question.answer_key || '',
+            marks: Number(question.marks || 0),
+          },
+          item.student_answer,
+        );
+        if (objective.gradable) objectiveResults.set(item.question_id, objective);
+        else aiItems.push(item);
+      });
+
+      const gradingBatches: (typeof aiItems)[] = [];
+      for (let batchStart = 0; batchStart < aiItems.length; batchStart += 5) {
+        gradingBatches.push(aiItems.slice(batchStart, batchStart + 5));
       }
-      let gradedCount = 0;
+      let gradedCount = objectiveResults.size;
       setGradingProgress({
-        done: 0,
+        done: objectiveResults.size,
         total: items.length,
         label: `AI Grading 0/${items.length} • Preparing rubric batches…`,
       });
-      const settledBatches = await runBoundedPool(gradingBatches, async (batch) => {
-        const batchData = await invokeLearningAI(workspace.rawSb, {
+      const settledBatches = aiItems.length > 0 ? await runBoundedPool(gradingBatches, async (batch) => {
+        let lastError: Error | null = null;
+        for (let aiAttempt = 1; aiAttempt <= 3; aiAttempt += 1) {
+          try {
+            const batchData = await invokeLearningAI(workspace.rawSb, {
         task: 'grade_whole_paper',
         paper_title: assessment?.title || '',
         student_name: attempt.student?.display_name || 'Student',
@@ -1764,6 +1790,18 @@ function Grader({
         verify_board_updates: verifyBoardUpdates,
         items: batch,
       });
+            if (batchData?.pausedForTeacherReview) return batchData;
+            const validation = validateGradeResponse(batchData?.grades, {
+              expectedQuestionIds: batch.map((item) => item.question_id),
+              maxMarksByQuestion: Object.fromEntries(
+                batch.map((item) => [
+                  item.question_id,
+                  Number(gradables.find((q) => q.id === item.question_id)?.marks || 0),
+                ]),
+              ),
+            });
+            if (!validation.ok) throw new Error(validation.errors.join(' '));
+            batchData.grades = validation.grades;
         gradedCount += batch.length;
         const completed = Math.min(gradedCount, items.length);
         setGradingProgress({
@@ -1771,8 +1809,14 @@ function Grader({
           total: items.length,
           label: `AI Grading Q${completed}/${items.length} • Checking criterion rubrics…`,
         });
-        return batchData;
-      }, 4);
+            return batchData;
+          } catch (error) {
+            lastError = error as Error;
+            if (aiAttempt < 3) await new Promise((resolve) => setTimeout(resolve, 250 * aiAttempt));
+          }
+        }
+        throw lastError || new Error('AI grading batch failed.');
+      }, 4) : [];
       const fulfilledBatches = settledBatches
         .filter((result): result is PromiseFulfilledResult<any> => result.status === 'fulfilled')
         .map((result) => result.value);
@@ -1794,7 +1838,9 @@ function Grader({
       const aiGrades = fulfilledBatches.flatMap((item) =>
         Array.isArray(item?.grades) ? item.grades : [],
       );
-      if (!aiGrades.length) throw new Error('Smart grading did not return marks for this script.');
+      if (aiItems.length > 0 && !aiGrades.length) {
+        throw new Error('Smart grading did not return marks for this script.');
+      }
       const offlineReport = fulfilledBatches.find((item) => item?.offlineReport)?.offlineReport;
       if (offlineReport) {
         setOfflineGradeReport(offlineReport as OfflineAssessmentGradeReport);
@@ -1802,6 +1848,15 @@ function Grader({
         setOfflineGradeReport(null);
       }
       const nextMap: Record<string, any> = { ...grades };
+      for (const [questionId, objective] of objectiveResults) {
+        nextMap[questionId] = {
+          attempt_id: attempt.id,
+          question_id: questionId,
+          marks_awarded: objective.awarded,
+          criterion_marks: {},
+          feedback: `[Auto-checked • ${objective.verdict}] ${objective.reason}`,
+        };
+      }
       for (const q of gradables) {
         const match = aiGrades.find((g: any) => g.question_id === q.id);
         if (!match) continue;
@@ -1827,6 +1882,40 @@ function Grader({
           feedback: cleanSingleQuestionFeedback(String(match.feedback || '')),
         };
       }
+      // Batches that failed validation after retries fall back to the local
+      // deterministic engine - never leave a question silently ungraded.
+      settledBatches.forEach((settled, batchIndex) => {
+        if (settled.status !== 'rejected') return;
+        for (const item of gradingBatches[batchIndex]) {
+          const q = gradables.find((x) => x.id === item.question_id);
+          if (!q) continue;
+          const resp = responses.find((r) => r.question_id === q.id);
+          const localItem = gradeQuestionOffline(
+            {
+              id: q.id,
+              label: q.label || '',
+              question_type: q.question_type,
+              prompt: q.prompt,
+              marks: Number(q.marks || 0),
+              options: q.options,
+              correct_option: q.correct_option,
+              answer_key: q.answer_key || '',
+              rubric: q.rubric || '',
+            },
+            resp?.answer ?? answerText(resp?.answer),
+          );
+          nextMap[q.id] = {
+            attempt_id: attempt.id,
+            question_id: q.id,
+            marks_awarded: Math.max(
+              0,
+              Math.min(Number(q.marks || 0), Number(localItem.suggested_score || 0)),
+            ),
+            criterion_marks: {},
+            feedback: `[Local fallback • ${localItem.confidence} confidence] ${localItem.feedback}`,
+          };
+        }
+      });
       setGrades(nextMap);
       await workspace.saveGrades(
         attempt.id,

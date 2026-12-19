@@ -65,7 +65,7 @@ npm run build
 vercel --prod
 ```
 
-Production: https://paper-trail-assessment.vercel.app
+Production: https://paper-trail-assessmentvercelapp.vercel.app
 
 ## Environment variables
 

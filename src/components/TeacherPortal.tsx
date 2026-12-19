@@ -119,7 +119,7 @@ import { SubjectManager } from './SubjectManager';
 import { CurriculumBoardStudio } from './CurriculumBoardStudio';
 import { DebateStudio } from './DebateStudio';
 import { LangLitStudio } from './LangLitStudio';
-import { AdminRolesPanel } from './AdminRolesPanel';
+import { AdminWorkspace } from './AdminWorkspace';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
 import { LibraryImportCenter } from './LibraryImportCenter';
 import { GradingDiscrepancyModal } from './GradingDiscrepancyModal';
@@ -218,6 +218,7 @@ export function TeacherPortal({
   }, [load]);
 
   const [adminRole, setAdminRole] = useState<'member' | 'sub_admin' | 'admin' | 'owner'>('member');
+  const [adminDemo, setAdminDemo] = useState(false);
   useEffect(() => {
     let alive = true;
     workspace
@@ -341,8 +342,8 @@ export function TeacherPortal({
     ['curriculum', 'Curriculum Boards', GraduationCap],
     ['debate', 'Debate Lab', Mic],
     ['langlit', 'Lang & Lit', BookOpen],
-    ...(adminRole !== 'member'
-      ? ([['admin_roles', 'Admin & Roles', ShieldCheck]] as Array<[string, string, React.ComponentType<{ size?: number }>]>)
+    ...(adminRole !== 'member' || adminDemo
+      ? ([['admin_roles', 'Admin', ShieldCheck]] as Array<[string, string, React.ComponentType<{ size?: number }>]>)
       : []),
     ['submissions', 'Submissions', Users],
     ['analytics', 'Analytics', BarChart3],
@@ -365,6 +366,14 @@ export function TeacherPortal({
       demoMode={demoMode}
       dualMode
       onSwitchRole={() => onPractice(null)}
+      onSwitchAdmin={() => {
+        setAdminDemo(adminRole === 'member');
+        setBuilder(null);
+        setActiveAttempt(null);
+        setNotice('');
+        setTab('admin_roles');
+      }}
+      adminPreview={adminRole === 'member'}
       onOpenChatbot={onOpenChatbot}
       palette={palette}
       onChangePalette={onChangePalette}
@@ -670,7 +679,16 @@ export function TeacherPortal({
           {tab === 'curriculum' && <CurriculumBoardStudio />}
           {tab === 'debate' && <DebateStudio />}
           {tab === 'langlit' && <LangLitStudio />}
-          {tab === 'admin_roles' && <AdminRolesPanel workspace={workspace} />}
+          {tab === 'admin_roles' && (
+            <AdminWorkspace
+              workspace={workspace}
+              demo={adminDemo}
+              onExitDemo={() => {
+                setAdminDemo(false);
+                setTab('overview');
+              }}
+            />
+          )}
           {tab === 'submissions' && (
             <SubmissionsPanel
               workspace={workspace}

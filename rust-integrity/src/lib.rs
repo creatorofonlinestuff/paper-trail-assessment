@@ -106,6 +106,72 @@ fn coefficient_of_variation(values: &[f64]) -> f64 {
     variance.sqrt() / mean
 }
 
+/// Mahalanobis distance over a precomputed inverse covariance matrix.
+///
+/// Mirrors `mahalanobisDistance` in
+/// `src/lib/psychometrics/assessmentModels.ts`: the TypeScript engine remains
+/// the local fallback and this is the native/Wasm path.
+pub fn mahalanobis_distance(x: &[f64], mu: &[f64], inverse_covariance: &[Vec<f64>]) -> f64 {
+    let diff: Vec<f64> = x
+        .iter()
+        .enumerate()
+        .map(|(index, value)| value - mu.get(index).copied().unwrap_or(0.0))
+        .collect();
+    let mut quadratic = 0.0;
+    for row in 0..diff.len() {
+        for column in 0..diff.len() {
+            let covariance = inverse_covariance
+                .get(row)
+                .and_then(|values| values.get(column))
+                .copied()
+                .unwrap_or(0.0);
+            quadratic += diff[row] * covariance * diff[column];
+        }
+    }
+    (quadratic.max(0.0).sqrt() * 10_000.0).round() / 10_000.0
+}
+
+/// Inverts a 2x2 covariance [[a,b],[b,d]]; `None` when singular.
+pub fn invert_2x2_covariance(a: f64, b: f64, d: f64) -> Option<[[f64; 2]; 2]> {
+    let determinant = a * d - b * b;
+    if determinant.abs() < 1e-12 {
+        return None;
+    }
+    Some([
+        [d / determinant, -b / determinant],
+        [-b / determinant, a / determinant],
+    ])
+}
+
+fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    to_hex(&hasher.finalize())
+}
+
+/// Merkle root over revision hashes, byte-identical to the TypeScript engine.
+///
+/// Leaves are hashed as `leaf:<value>` and pairs as `node:<left>:<right>`;
+/// an odd node is paired with itself, and the empty tree is SHA-256("").
+pub fn merkle_root(leaves: &[String]) -> String {
+    if leaves.is_empty() {
+        return sha256_hex("");
+    }
+    let mut level: Vec<String> = leaves.iter().map(|leaf| sha256_hex(&format!("leaf:{}", leaf))).collect();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity((level.len() + 1) / 2);
+        let mut index = 0;
+        while index < level.len() {
+            let left = &level[index];
+            let right = level.get(index + 1).unwrap_or(left);
+            next.push(sha256_hex(&format!("node:{}:{}", left, right)));
+            index += 2;
+        }
+        level = next;
+    }
+    level.remove(0)
+}
+
 #[cfg(feature = "wasm")]
 mod wasm {
     use wasm_bindgen::prelude::*;
@@ -198,5 +264,33 @@ mod tests {
             KeystrokeSample { added_chars: 30, removed_chars: 0, elapsed_ms: 100 },
         ];
         assert!(score_anomaly(&erratic).cadence_anomaly);
+    }
+
+    #[test]
+    fn mahalanobis_matches_euclidean_under_identity_covariance() {
+        let identity = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        assert!((mahalanobis_distance(&[3.0, 4.0], &[0.0, 0.0], &identity) - 5.0).abs() < 1e-6);
+        assert_eq!(mahalanobis_distance(&[2.0, 2.0], &[2.0, 2.0], &identity), 0.0);
+        let inverse = invert_2x2_covariance(4.0, 1.0, 3.0).expect("non-singular");
+        let matrix: Vec<Vec<f64>> = inverse.iter().map(|row| row.to_vec()).collect();
+        assert!(mahalanobis_distance(&[1.0, 1.0], &[0.0, 0.0], &matrix) > 0.0);
+        assert!(invert_2x2_covariance(1.0, 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn merkle_root_is_deterministic_order_sensitive_and_tamper_evident() {
+        assert_eq!(merkle_root(&[]), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        let leaves = vec!["rev1".to_string(), "rev2".to_string(), "rev3".to_string()];
+        let first = merkle_root(&leaves);
+        assert_eq!(first, merkle_root(&leaves));
+        assert_ne!(
+            first,
+            merkle_root(&["rev2".to_string(), "rev1".to_string(), "rev3".to_string()])
+        );
+        assert_ne!(
+            first,
+            merkle_root(&["rev1".to_string(), "rev2".to_string(), "rev3-edited".to_string()])
+        );
+        assert_ne!(merkle_root(&["a".to_string()]), merkle_root(&["b".to_string()]));
     }
 }

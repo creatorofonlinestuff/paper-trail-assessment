@@ -883,6 +883,8 @@ export function Shell({
   demoMode,
   dualMode = false,
   onSwitchRole,
+  onSwitchAdmin,
+  adminPreview = false,
   onOpenChatbot,
   palette,
   onChangePalette,
@@ -897,6 +899,8 @@ export function Shell({
   demoMode: boolean;
   dualMode?: boolean;
   onSwitchRole?: () => void;
+  onSwitchAdmin?: () => void;
+  adminPreview?: boolean;
   onOpenChatbot?: () => void;
   palette?: string;
   onChangePalette?: (paletteId: string) => void;
@@ -1049,6 +1053,17 @@ export function Shell({
               <span className="sidebar-view-full">Student</span>
               <span className="sidebar-view-mini" aria-hidden="true">S</span>
             </button>
+            {onSwitchAdmin && (
+              <button
+                type="button"
+                className="sidebar-view-btn"
+                title={adminPreview ? 'Admin workspace (demo preview)' : 'Admin workspace'}
+                onClick={onSwitchAdmin}
+              >
+                <span className="sidebar-view-full">Admin</span>
+                <span className="sidebar-view-mini" aria-hidden="true">A</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="role-tag">
@@ -1151,10 +1166,34 @@ export function Shell({
           </div>
           <div className="topbar-right">
             {dualMode && onSwitchRole && (
-              <Button type="button" variant="mode-switch" onClick={onSwitchRole}>
-                <GraduationCap size={15} />
-                {role === 'teacher' ? 'Switch to Student view' : 'Switch to Teacher view'}
-              </Button>
+              <div className="workspace-role-switcher" role="group" aria-label="Switch workspace">
+                <button
+                  type="button"
+                  className={role === 'student' ? 'active' : ''}
+                  aria-pressed={role === 'student'}
+                  onClick={() => {
+                    if (role !== 'student') onSwitchRole();
+                  }}
+                >
+                  Student
+                </button>
+                <button
+                  type="button"
+                  className={role === 'teacher' ? 'active' : ''}
+                  aria-pressed={role === 'teacher'}
+                  onClick={() => {
+                    if (role !== 'teacher') onSwitchRole();
+                  }}
+                >
+                  Teacher
+                </button>
+                {onSwitchAdmin && (
+                  <button type="button" className="workspace-role-admin" onClick={onSwitchAdmin}>
+                    Admin
+                    {adminPreview && <em>Preview</em>}
+                  </button>
+                )}
+              </div>
             )}
             {onOpenChatbot && (
               <Button type="button" variant="secondary" className="topbar-ai-cta" onClick={onOpenChatbot}>

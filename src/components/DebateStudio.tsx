@@ -47,6 +47,7 @@ import {
 } from '../lib/debate/flowSheet';
 import { analyzeSpeech } from '../lib/debate/speechAnalytics';
 import { buildBallot, type SpeechScoreInput } from '../lib/debate/adjudication';
+import { aggregateRubricSubmissions } from '../lib/debate/rubricAggregator';
 
 const FLOW_KINDS: Array<{ value: FlowNodeKind; label: string }> = [
   { value: 'claim', label: 'Claim' },
@@ -105,6 +106,21 @@ export function DebateStudio() {
   const [durationSeconds, setDurationSeconds] = useState(420);
   const [scores, setScores] = useState<Record<string, { speaker: string; matter: number; manner: number; method: number }>>({});
   const [showBallot, setShowBallot] = useState(false);
+  const [goEngine, setGoEngine] = useState<'checking' | 'live' | 'fallback'>('checking');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 4000);
+    fetch('/api/go/rubric-aggregator', { signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => setGoEngine(payload?.engine === 'go' ? 'live' : 'fallback'))
+      .catch(() => setGoEngine('fallback'))
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, []);
 
   const speech = currentSpeech(round, format);
   const remaining = remainingSeconds(round, format);
@@ -204,6 +220,33 @@ export function DebateStudio() {
   const timerLabel = round.phase === 'prep' ? formatTimer(round.prepRemainingSeconds) : formatTimer(remaining);
   const timerTone = round.phase === 'prep' ? 'prep' : remaining <= 60 ? 'urgent' : remaining <= 180 ? 'warning' : 'normal';
 
+  const rubricAggregate = useMemo(() => {
+    const submissions = format.teams
+      .map((team) => ({
+        teamId: team.id,
+        scores: format.speeches
+          .filter((spec) => spec.teamId === team.id)
+          .flatMap((spec) => {
+            const entry = scores[spec.id];
+            if (!entry) return [];
+            return [
+              { criterion: 'Matter', marks: entry.matter, max: 40 },
+              { criterion: 'Manner', marks: entry.manner, max: 40 },
+              { criterion: 'Method', marks: entry.method, max: 20 },
+            ];
+          }),
+      }))
+      .filter((submission) => submission.scores.length > 0);
+    if (!submissions.length) return null;
+    return aggregateRubricSubmissions(submissions, {
+      bands: [
+        { grade: 'Below', minPct: 0, maxPct: 49 },
+        { grade: 'On track', minPct: 50, maxPct: 69 },
+        { grade: 'Strong', minPct: 70, maxPct: 100 },
+      ],
+    });
+  }, [scores, format]);
+
   return (
     <div className="page-stack debate-studio">
       <div className="page-heading">
@@ -217,6 +260,9 @@ export function DebateStudio() {
         </div>
         <span className="curriculum-chip">
           <Gavel size={13} /> Matter 40 · Manner 40 · Method 20
+        </span>
+        <span className={'curriculum-chip debate-engine-chip is-' + goEngine}>
+          Go engine: {goEngine === 'live' ? 'live' : goEngine === 'checking' ? 'checking…' : 'TS fallback'}
         </span>
       </div>
 
@@ -545,6 +591,30 @@ export function DebateStudio() {
                     </span>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {rubricAggregate && (
+              <div className="debate-aggregate">
+                <h3>Cohort aggregate</h3>
+                <div className="debate-aggregate-metrics">
+                  <span>Mean <strong>{rubricAggregate.meanPercentage}%</strong></span>
+                  <span>Median <strong>{rubricAggregate.medianPercentage}%</strong></span>
+                  <span>σ <strong>{rubricAggregate.stdDevPercentage}</strong></span>
+                  <span>p90 <strong>{rubricAggregate.percentiles.p90}%</strong></span>
+                </div>
+                <div className="debate-aggregate-ranking">
+                  {rubricAggregate.ranking.map((entry) => (
+                    <span key={entry.teamId}>
+                      {teamById(format, entry.teamId)?.shortName || entry.teamId}: <strong>{entry.percentage}%</strong> (#{entry.rank})
+                    </span>
+                  ))}
+                </div>
+                <p className="muted small-note">
+                  {goEngine === 'live'
+                    ? 'Go engine is live; this preview uses the parity-tested TypeScript fallback instantly.'
+                    : 'Go engine unavailable in this environment - TypeScript fallback used.'}
+                </p>
               </div>
             )}
           </section>

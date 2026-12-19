@@ -26164,3 +26164,44 @@ button:disabled {
   font: inherit;
   font-size: 13px;
 }
+
+.exam-topbar-integrity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ---------- Debate engine badges & aggregate ---------- */
+.debate-engine-chip.is-live { border-color: var(--green); color: var(--green-dark); }
+.debate-engine-chip.is-fallback { border-color: var(--warning); color: var(--warning); }
+.debate-aggregate {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-strong);
+  background: var(--soft);
+}
+.debate-aggregate h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.debate-aggregate-metrics,
+.debate-aggregate-ranking {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.debate-aggregate-metrics strong,
+.debate-aggregate-ranking strong { color: var(--ink); }
+.debate-aggregate-ranking { margin-top: 6px; }

@@ -18,6 +18,8 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 | `npm run test:lockdown:web` | Lockdown web-vault tests |
 | `npm run lockdown:test` | Java JUnit + web vault tests |
 | `npm run lockdown:run` | Build and launch the lockdown kiosk |
+| `go test ./...` | Go rubric aggregator tests (Go toolchain required) |
+| `cargo test --manifest-path rust-integrity/Cargo.toml` | Rust/Wasm integrity tests |
 | `vercel --prod --yes` | Deploy to https://paper-trail-assessment.vercel.app |
 
 ## Architecture
@@ -32,8 +34,14 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 - `src/lib/curriculum/` - framework meta-schema, aggregation, prompt compiler.
 - `src/lib/debate/` - formats (WSDC/BP/Public Forum), round engine, flow sheet,
   speech analytics, rubric adjudication, nuanced grading engine.
-- `python/ai_backend/` - deployed Python AI backend (`api/ai_integrations.py`).
+- `python/ai_backend/` - deployed Python AI backend (`api/ai_integrations.py`),
+  including the debate analyzer served by `api/py/debate_analyzer.py`.
 - `lockdown-app/` - Java kiosk + HTML/CSS/JS exam shell + AES-256 vaults.
+- `go/rubricaggregator/` - Go grade-distribution engine with the Vercel function
+  `api/go/rubric-aggregator.go` and the TypeScript parity fallback
+  `src/lib/debate/rubricAggregator.ts`.
+- `rust-integrity/` - Rust/Wasm answer-snapshot hash chain and paste-burst scoring,
+  with `src/lib/integrity/` as the always-available TypeScript fallback.
 
 ## API surface (main Node app)
 

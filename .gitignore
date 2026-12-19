@@ -21,3 +21,5 @@ lockdown-app/target/
 *.class
 __pycache__/
 *.pyc
+rust-integrity/target/
+rust-integrity/pkg/

@@ -1,0 +1,17 @@
+[package]
+name = "rust-integrity"
+version = "0.1.0"
+edition = "2021"
+description = "Tamper-evident hash chains and paste-burst scoring for exam integrity"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sha2 = "0.10"
+wasm-bindgen = { version = "0.2", optional = true }
+
+[features]
+default = []
+wasm = ["wasm-bindgen"]

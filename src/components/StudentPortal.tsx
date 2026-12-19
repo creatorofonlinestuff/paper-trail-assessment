@@ -98,6 +98,7 @@ import {
   resolveLockdownPolicy,
 } from '../lib/lockdownMode';
 import { resolveReturnedRevision, type ReturnedRevisionInfo } from '../lib/attemptReturn';
+import { useExamIntegrity } from '../hooks/useExamIntegrity';
 import { LockdownBar, LockdownOverlay } from './LockdownBar';
 import { TimerChip } from './TimerChip';
 import { AnimatedCheckBadge } from './AnimatedCheckBadge';
@@ -3334,6 +3335,13 @@ function ExamAttempt({
   );
   const [extraTime, setExtraTime] = useState(Number(attempt.extra_time_minutes || 0));
   const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const {
+    summary: integritySummary,
+    recordAnswerSnapshot,
+    recordInputSample,
+    recordPaste,
+    flushIntegrityReport,
+  } = useExamIntegrity({ attemptId: attempt.id, workspace, enabled: !ownerPreview });
   const [milestoneAnnouncement, setMilestoneAnnouncement] = useState<string>('');
   const prevTimerChipStateRef = useRef<TimerChipState | null>(null);
   const prevExtraTimeRef = useRef<number>(Number(attempt.extra_time_minutes || 0));
@@ -3570,6 +3578,19 @@ function ExamAttempt({
     };
   }, [answers, submitted]);
 
+  const lastIntegritySnapshotRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded.current || submitted) return;
+    const serialized = JSON.stringify(answersRef.current);
+    const previous = lastIntegritySnapshotRef.current;
+    if (previous != null) {
+      const delta = serialized.length - previous.length;
+      if (delta !== 0) recordInputSample(Math.max(0, delta), Math.max(0, -delta));
+    }
+    lastIntegritySnapshotRef.current = serialized;
+    recordAnswerSnapshot(serialized);
+  }, [answers, submitted, recordAnswerSnapshot, recordInputSample]);
+
   const flushTelemetryDirty = () => {
     telemetryDirtyRef.current.forEach((qId) => {
       if (!dirty.current.has(qId)) {
@@ -3605,6 +3626,7 @@ function ExamAttempt({
         telemetry: normalizeQuestionTelemetry(telemetryRef.current[questionId]),
       }));
       await saveDirtyRef.current?.();
+      await flushIntegrityReport();
       try {
         await workspace.submitAttempt(attempt.id, assessment?.delivery_mode === 'seb', ownerPreview, pendingItems);
         setSubmitted(true);
@@ -3929,6 +3951,8 @@ function ExamAttempt({
       workspace.logProctorEvent(attempt.id, { event_type: type, duration_seconds: 0, detail }).catch(() => {});
     };
     const onClipboardEvent = (e: ClipboardEvent) => {
+      const pastedChars = e.type === 'paste' ? String(e.clipboardData?.getData('text') || '').length : 0;
+      if (pastedChars > 0) recordPaste(pastedChars);
       if (!clipboardBlocked) return;
       e.preventDefault();
       setNotice('Copy, cut, and paste are disabled during this proctored exam.');
@@ -4603,6 +4627,15 @@ function ExamAttempt({
             <div className="exam-topbar-sync-status" title={syncState === 'saved' ? 'All responses backed up' : 'Syncing changes…'}>
               <span className={'sync-dot ' + (syncState === 'saved' ? 'is-saved' : 'is-syncing')} />
               <span>{syncState === 'saved' ? 'Saved' : 'Syncing'}</span>
+            </div>
+            <div
+              className="exam-topbar-integrity"
+              title="Tamper-evident hash chain over your answer snapshots, computed locally"
+            >
+              <ShieldCheck size={12} />
+              <span>
+                {integritySummary.engine === 'rust-wasm' ? 'Rust/Wasm' : 'TS'} integrity · {integritySummary.snapshots}
+              </span>
             </div>
             <div className="exam-topbar-progress-pill">
               {completed} / {gradableQuestions.length} answered

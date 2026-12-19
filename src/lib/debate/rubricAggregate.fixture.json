@@ -1,0 +1,143 @@
+{
+  "totalSubmissions": 4,
+  "meanPercentage": 69.5,
+  "medianPercentage": 71.5,
+  "stdDevPercentage": 11.41,
+  "percentiles": {
+    "p25": 64,
+    "p50": 71.5,
+    "p75": 77,
+    "p90": 80.6
+  },
+  "distribution": [
+    {
+      "label": "[0-10)",
+      "minPct": 0,
+      "maxPct": 10,
+      "count": 0
+    },
+    {
+      "label": "[10-20)",
+      "minPct": 10,
+      "maxPct": 20,
+      "count": 0
+    },
+    {
+      "label": "[20-30)",
+      "minPct": 20,
+      "maxPct": 30,
+      "count": 0
+    },
+    {
+      "label": "[30-40)",
+      "minPct": 30,
+      "maxPct": 40,
+      "count": 0
+    },
+    {
+      "label": "[40-50)",
+      "minPct": 40,
+      "maxPct": 50,
+      "count": 0
+    },
+    {
+      "label": "[50-60)",
+      "minPct": 50,
+      "maxPct": 60,
+      "count": 1
+    },
+    {
+      "label": "[60-70)",
+      "minPct": 60,
+      "maxPct": 70,
+      "count": 1
+    },
+    {
+      "label": "[70-80)",
+      "minPct": 70,
+      "maxPct": 80,
+      "count": 1
+    },
+    {
+      "label": "[80-90)",
+      "minPct": 80,
+      "maxPct": 90,
+      "count": 1
+    },
+    {
+      "label": "[90-100]",
+      "minPct": 90,
+      "maxPct": 100,
+      "count": 0
+    }
+  ],
+  "criteria": [
+    {
+      "criterion": "Matter",
+      "count": 4,
+      "average": 70.63,
+      "min": 50,
+      "max": 87.5
+    },
+    {
+      "criterion": "Manner",
+      "count": 4,
+      "average": 69.38,
+      "min": 55,
+      "max": 77.5
+    },
+    {
+      "criterion": "Method",
+      "count": 4,
+      "average": 67.5,
+      "min": 50,
+      "max": 85
+    }
+  ],
+  "ranking": [
+    {
+      "teamId": "cg",
+      "percentage": 83,
+      "rank": 1,
+      "percentile": 87.5
+    },
+    {
+      "teamId": "og",
+      "percentage": 75,
+      "rank": 2,
+      "percentile": 62.5
+    },
+    {
+      "teamId": "oo",
+      "percentage": 68,
+      "rank": 3,
+      "percentile": 37.5
+    },
+    {
+      "teamId": "co",
+      "percentage": 52,
+      "rank": 4,
+      "percentile": 12.5
+    }
+  ],
+  "bands": [
+    {
+      "grade": "1",
+      "minPct": 0,
+      "maxPct": 49,
+      "count": 0
+    },
+    {
+      "grade": "4",
+      "minPct": 50,
+      "maxPct": 69,
+      "count": 2
+    },
+    {
+      "grade": "7",
+      "minPct": 70,
+      "maxPct": 100,
+      "count": 2
+    }
+  ]
+}

@@ -579,6 +579,33 @@ export function findCatalogModel(modelId?: string | null): CatalogModelEntry | u
   return MODEL_CATALOG.find((m) => m.id === clean);
 }
 
+const CUSTOM_MODEL_PROVIDERS = new Set<Exclude<CatalogProviderId, 'local'>>([
+  'gemini',
+  'anthropic',
+  'openai',
+  'mistral',
+  'openrouter',
+  'groq',
+  'deepseek',
+]);
+
+/**
+ * Allows any provider-qualified model id ("openai:gpt-6-mini") without editing
+ * the catalog, so newly released models can be used immediately.
+ */
+export function parseCustomModelId(
+  modelId?: string | null,
+): { provider: Exclude<CatalogProviderId, 'local'>; modelId: string } | null {
+  const clean = String(modelId || '').trim();
+  const match = /^(gemini|anthropic|openai|mistral|openrouter|groq|deepseek)[:/]([A-Za-z0-9][A-Za-z0-9._:-]{1,100})$/.exec(
+    clean,
+  );
+  if (!match || RETIRED_MODEL_PATTERN.test(clean)) return null;
+  const provider = match[1] as Exclude<CatalogProviderId, 'local'>;
+  if (!CUSTOM_MODEL_PROVIDERS.has(provider)) return null;
+  return { provider, modelId: match[2] };
+}
+
 export function resolveModelForTask(params: {
   taskId: ManagedTaskId;
   policy: TaskRoutingPolicy;
@@ -617,6 +644,16 @@ export function resolveModelForTask(params: {
         reason: 'Selected for this session',
       };
     }
+    const custom = parseCustomModelId(params.sessionOverride.modelId);
+    if (custom && configuredSet.has(custom.provider)) {
+      return {
+        provider: custom.provider,
+        modelId: `${custom.provider}:${custom.modelId}`,
+        displayName: `Custom · ${custom.modelId}`,
+        usedFallback: false,
+        reason: 'Custom model for this session (verify your provider key has access)',
+      };
+    }
   }
 
   // 2. Teacher-configured specific model for this task
@@ -629,6 +666,16 @@ export function resolveModelForTask(params: {
         displayName: chosen.displayName,
         usedFallback: false,
         reason: `Task policy (${params.policy.label})`,
+      };
+    }
+    const custom = parseCustomModelId(params.policy.modelId);
+    if (custom && configuredSet.has(custom.provider)) {
+      return {
+        provider: custom.provider,
+        modelId: `${custom.provider}:${custom.modelId}`,
+        displayName: `Custom · ${custom.modelId}`,
+        usedFallback: false,
+        reason: `Task policy custom model (${params.policy.label})`,
       };
     }
   }

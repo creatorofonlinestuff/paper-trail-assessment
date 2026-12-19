@@ -1,4 +1,5 @@
 import { buildTrainingContextPrompt } from './trainingBankEngine.ts';
+import { createTextStimulus, type TextStimulusKind } from './stimulusWorkspace.ts';
 
 export interface CustomExamGenParams {
   mode: 'scratch' | 'variant' | 'weakness';
@@ -38,6 +39,8 @@ export interface GeneratedExamQuestion {
   explanation: string;
   source?: string;
   stimulus_text?: string;
+  stimulus_kind?: TextStimulusKind;
+  stimulus_title?: string;
   image_data_url?: string;
   media_caption?: string;
   needs_diagram?: boolean;
@@ -80,6 +83,76 @@ export function generateSvgDiagramSvg(topic: string, questionIndex: number): str
     return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect width="100%" height="100%" fill="%23141922"/><rect x="70" y="80" width="180" height="70" rx="6" fill="none" stroke="%23D49A3E" stroke-width="3"/><rect x="130" y="72" width="60" height="16" fill="%232D3748" stroke="%2368CFA0" stroke-width="2"/><text x="145" y="84" fill="%2368CFA0" font-family="monospace" font-size="11">R = 15Ω</text><text x="135" y="123" fill="%23F7F5F0" font-family="sans-serif" font-size="13">V = 24V</text></svg>`;
   }
   return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="100%" height="100%" fill="%231C2430"/><circle cx="160" cy="90" r="50" fill="none" stroke="%2368CFA0" stroke-width="3"/><text x="120" y="95" fill="%23F7F5F0" font-family="sans-serif" font-size="14">Diagram Q${questionIndex + 1}</text></svg>`;
+}
+
+const STIMULUS_ROTATION: TextStimulusKind[] = [
+  'passage',
+  'data_table',
+  'case_study',
+  'source_extract',
+  'graph_description',
+];
+
+const STIMULUS_LABELS: Record<TextStimulusKind, string> = {
+  passage: 'Reading passage',
+  data_table: 'Data table',
+  case_study: 'Case study',
+  source_extract: 'Source extract',
+  graph_description: 'Graph description',
+};
+
+function buildStimulusContent(kind: TextStimulusKind, subject: string, label: string, index: number): string {
+  const topic = subject || 'the topic';
+  if (kind === 'data_table') {
+    return [
+      `A class investigated ${topic} and recorded the following results for ${label}.`,
+      '',
+      '| Trial | Condition | Observation | Measured value |',
+      '| --- | --- | --- | --- |',
+      `| 1 | Control | Steady baseline | ${(index + 1) * 4}.0 |`,
+      `| 2 | Variable doubled | Faster response | ${(index + 1) * 7}.5 |`,
+      `| 3 | Variable halved | Slower response | ${(index + 1) * 2}.5 |`,
+      '',
+      'Identify the trend, explain the anomaly you can infer, and justify your reasoning with the data.',
+    ].join('\n');
+  }
+  if (kind === 'case_study') {
+    return [
+      `A local school is reviewing how it teaches ${topic}. A teacher collects work from three classes,`,
+      `notices that students do well on routine items but struggle when the context changes, and proposes`,
+      `a two-week intervention. Results improve for one class but not the other two.`,
+      '',
+      `Using your knowledge of ${topic}, explain the likely cause, evaluate the teacher's evidence, and`,
+      'recommend one improvement to the intervention.',
+    ].join('\n');
+  }
+  if (kind === 'source_extract') {
+    return [
+      `Source (adapted): "${topic} is often taught as a list of facts, but learners remember procedures`,
+      `better when they explain why each step works. In one review, classes that justified every step`,
+      `outperformed classes that only practised answers, especially on unfamiliar problems."`,
+      '',
+      'Compare the claim in the source with your own understanding, and identify one limitation of the evidence.',
+    ].join('\n');
+  }
+  if (kind === 'graph_description') {
+    return [
+      `The graph for ${label} plots a quantity against time. It rises steeply at first, flattens between`,
+      `the two marked points, and then falls slightly. The maximum occurs after roughly two-thirds of`,
+      `the recorded interval, and the final value is higher than the starting value.`,
+      '',
+      'Sketch the described shape, label the maximum, and explain what could cause the plateau.',
+    ].join('\n');
+  }
+  return [
+    `Read the following extract before answering ${label}.`,
+    '',
+    `When students meet ${topic} in a new context, they must decide which principles still apply.`,
+    `A careful answer names the principle, shows why it fits, and checks the units and assumptions.`,
+    `Weak answers often skip the justification even when the final value is right.`,
+    '',
+    'Summarize the extract in one sentence and use it to guide your answer.',
+  ].join('\n');
 }
 
 export function synthesizeCustomExamPaper(params: CustomExamGenParams): GeneratedCustomExam {
@@ -137,13 +210,17 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
       prompt = `Using rigorous induction or algebraic proof, establish the identity for variant scenario ${label}.`;
     }
 
-    const stimulusText =
+    const stimulusKind = STIMULUS_ROTATION[i % STIMULUS_ROTATION.length];
+    const stimulus =
       includeStimuli && qType !== 'multiple_choice'
-        ? `Study the following ${subj} scenario before answering ${label}:\n` +
-          `A student investigates ${subj.toLowerCase()} in a controlled setting and records observations under two conditions (A and B). ` +
-          `Condition B doubles the independent variable while all controlled variables stay fixed. ` +
-          `Use the data and principles of ${subj} to justify every step of your answer.`
-        : '';
+        ? createTextStimulus({
+            kind: stimulusKind,
+            title: `${STIMULUS_LABELS[stimulusKind]} · ${subj} ${label}`,
+            content: buildStimulusContent(stimulusKind, subj, label, i),
+            source: `${board} style stimulus`,
+          })
+        : null;
+    const stimulusText = stimulus ? `${stimulus.title}\n\n${stimulus.content}` : '';
 
     const shouldDiagram = includeDiagrams && (i % 2 === 0 || /graph|diagram|triangle|circuit|geometry/i.test(prompt));
     const attachTeacherImage = Boolean(teacherImage) && i === 0;
@@ -159,6 +236,7 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
       prompt,
       source: stimulusText || (attachTeacherCaption ? `${attachTeacherCaption}` : ''),
       ...(stimulusText ? { stimulus_text: stimulusText.slice(0, 280) } : {}),
+      ...(stimulus ? { stimulus_kind: stimulus.kind, stimulus_title: stimulus.title } : {}),
       marks,
       options,
       answer_key: origQ?.answer_key ? `Variant key: ${origQ.answer_key}` : `Step-by-step verified solution for ${label}.`,

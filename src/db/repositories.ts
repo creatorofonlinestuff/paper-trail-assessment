@@ -41,6 +41,12 @@ import {
   type RandomizationMode,
 } from '../lib/paperRandomizationEngine.ts';
 import { computeResponseDiffs } from '../lib/diffAuditEngine.ts';
+import {
+  answerChangedSinceReturn,
+  buildReturnReport,
+  clampReturnMinutes,
+  snapshotAnswers,
+} from '../lib/attemptReturn.ts';
 
 function generateShareCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -1502,6 +1508,15 @@ export async function submitAttempt(
 
     const respByQ = new Map(existingResponses.map((r) => [r.questionId, r]));
 
+    const prevReport =
+      attempt.aiReportJson && typeof attempt.aiReportJson === 'object'
+        ? (attempt.aiReportJson as Record<string, any>)
+        : null;
+    const hasPreReturn = Boolean(prevReport?.preReturnSnapshot);
+    const preReturnAnswers = hasPreReturn
+      ? (prevReport!.preReturnSnapshot?.answers as Record<string, string> | undefined)
+      : undefined;
+
     for (const q of visibleQuestions) {
       if (!isGradableQuestion({ question_type: q.questionType })) continue;
       const existing = respByQ.get(q.id);
@@ -1515,7 +1530,8 @@ export async function submitAttempt(
       if (!graded.autoGraded || graded.marksAwarded === null) continue;
 
       if (existing) {
-        if (existing.marksAwarded == null) {
+        const answerChanged = answerChangedSinceReturn(preReturnAnswers, q.id, existing.answerJson);
+        if (existing.marksAwarded == null || answerChanged) {
           await db
             .update(responses)
             .set({ marksAwarded: graded.marksAwarded })
@@ -1538,11 +1554,6 @@ export async function submitAttempt(
     }
 
     const submittedAt = new Date(isUntimed ? nowMs : Math.min(nowMs, deadlineMs));
-    const prevReport =
-      attempt.aiReportJson && typeof attempt.aiReportJson === 'object'
-        ? (attempt.aiReportJson as Record<string, any>)
-        : null;
-    const hasPreReturn = Boolean(prevReport?.preReturnSnapshot);
     const nextAiReport = hasPreReturn
       ? {
           ...prevReport,
@@ -3884,7 +3895,7 @@ export async function returnAttemptWithTimer(
   note = '',
 ) {
   try {
-    const cleanMinutes = safeFiniteInt(minutes, 15, 1, 240);
+    const cleanMinutes = clampReturnMinutes(minutes);
     const [joined] = await db
       .select({ attempt: attempts, assessment: assessments })
       .from(attempts)
@@ -3899,41 +3910,18 @@ export async function returnAttemptWithTimer(
       .from(responses)
       .where(eq(responses.attemptId, attempt.id));
 
-    const answersSnapshot: Record<string, string> = {};
-    for (const r of respRows) {
-      const val = r.answerJson;
-      answersSnapshot[r.questionId] =
-        typeof val === 'string'
-          ? val
-          : Array.isArray(val)
-            ? val.join(', ')
-            : val != null
-              ? JSON.stringify(val)
-              : '';
-    }
+    const answersSnapshot = snapshotAnswers(respRows);
 
-    const prevReport =
-      attempt.aiReportJson && typeof attempt.aiReportJson === 'object'
-        ? (attempt.aiReportJson as Record<string, any>)
-        : {};
-    const prevReturnCount = Number(prevReport.returnedCount || 0);
     const returnedAt = new Date().toISOString();
     const nextEndsAt = new Date(Date.now() + cleanMinutes * 60_000);
 
-    const nextReport = {
-      ...prevReport,
-      returnedCount: prevReturnCount + 1,
+    const nextReport = buildReturnReport(attempt.aiReportJson, {
+      minutes: cleanMinutes,
+      note,
+      answers: answersSnapshot,
       returnedAt,
-      returnedMinutes: cleanMinutes,
-      returnNote: String(note || '').slice(0, 500),
-      revisedAfterReturn: false,
-      preReturnSnapshot: {
-        savedAt: returnedAt,
-        returnedMinutes: cleanMinutes,
-        note: String(note || '').slice(0, 500),
-        answers: answersSnapshot,
-      },
-    };
+      endsAt: nextEndsAt.toISOString(),
+    });
 
     const [updated] = await db
       .update(attempts)

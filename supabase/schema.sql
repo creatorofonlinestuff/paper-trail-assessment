@@ -91,13 +91,23 @@ create table if not exists public.attempts (
   assessment_id uuid not null references public.assessments(id) on delete cascade,
   student_id uuid not null references public.profiles(id) on delete cascade,
   started_at timestamptz not null default now(),
+  joined_at timestamptz not null default now(),
   ends_at timestamptz not null,
   submitted_at timestamptz,
   status text not null default 'in_progress' check (status in ('in_progress','submitted')),
   extra_time_minutes integer not null default 0,
   question_ids uuid[],
   result_visibility_override text not null default 'inherit' check (result_visibility_override in ('inherit','published','hidden')),
-  published_at timestamptz
+  published_at timestamptz,
+  ai_report jsonb,
+  is_paused boolean not null default false,
+  paused_at timestamptz,
+  paused_remaining_seconds integer,
+  focus_loss_count integer not null default 0,
+  focus_loss_pardoned integer not null default 0,
+  focus_away_seconds integer not null default 0,
+  proctor_locked boolean not null default false,
+  unlocked_at timestamptz
 );
 
 create table if not exists public.responses (

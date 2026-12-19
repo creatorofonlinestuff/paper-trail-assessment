@@ -1,0 +1,3 @@
+# Python dependencies for the AI integration backend (api/ai_integrations.py).
+# Keep this list minimal: the function is deployed on every Vercel build.
+cryptography>=42.0.0

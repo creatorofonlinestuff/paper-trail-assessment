@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   MODEL_CATALOG,
   PROVIDER_GROUP_LABELS,
+  parseCustomModelId,
   type CatalogProviderId,
   type LiveCatalogModel,
   type ManagedTaskId,
@@ -69,6 +70,19 @@ export function SessionModelPicker({
       healthLabel: 'Working well',
     })),
   );
+  const [customDraft, setCustomDraft] = useState('');
+
+  const applyCustomModel = () => {
+    const parsed = parseCustomModelId(customDraft);
+    if (!parsed) return;
+    onChange({
+      kind: 'specific',
+      preset: 'recommended',
+      provider: parsed.provider,
+      modelId: `${parsed.provider}:${parsed.modelId}`,
+    });
+    setCustomDraft('');
+  };
 
   useEffect(() => {
     let alive = true;
@@ -143,12 +157,38 @@ export function SessionModelPicker({
         </select>
         {scopeHint && <span className="session-model-scope">{scopeHint}</span>}
       </div>
+      {!compact && (
+        <div className="session-model-custom">
+          <input
+            value={customDraft}
+            onChange={(event) => setCustomDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                applyCustomModel();
+              }
+            }}
+            placeholder="More models: provider:model-id (e.g. openai:gpt-6-mini)"
+            aria-label="Custom model id"
+          />
+          <button type="button" onClick={applyCustomModel} disabled={!parseCustomModelId(customDraft)}>
+            Use
+          </button>
+        </div>
+      )}
       {!compact && selectedModel && (
         <div className="session-model-note">
           <span>{selectedModel.summary}</span>
           {!selectedModel.configured && (
             <em> · Falls back automatically to an active provider until connected.</em>
           )}
+        </div>
+      )}
+      {!compact && value.kind === 'specific' && !selectedModel && (
+        <div className="session-model-note">
+          <span>
+            Custom model “{value.modelId}” will be used for this session once its provider is connected.
+          </span>
         </div>
       )}
     </div>

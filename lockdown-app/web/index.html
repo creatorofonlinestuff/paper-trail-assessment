@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Papertrail Lockdown</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">PT</span>
+      <div class="brand-copy">
+        <strong>Papertrail Lockdown</strong>
+        <small id="exam-meta">Securing session…</small>
+      </div>
+    </div>
+    <div class="timer" id="timer" role="timer" aria-live="polite">--:--</div>
+    <div class="topbar-status">
+      <span class="badge" id="lock-badge">Connecting…</span>
+      <button type="button" class="ghost" id="fullscreen-btn">Fullscreen</button>
+    </div>
+  </header>
+
+  <section class="return-banner" id="return-banner" hidden aria-live="polite">
+    <div>
+      <strong id="return-headline">Your teacher returned this paper</strong>
+      <span id="return-detail"></span>
+    </div>
+    <span class="banner-pill" id="return-pill">Revision</span>
+  </section>
+
+  <main class="shell">
+    <section class="paper" id="paper" aria-label="Exam paper">
+      <div class="paper-head">
+        <div>
+          <p class="eyebrow" id="paper-subject">GENERAL</p>
+          <h1 id="paper-title">Loading paper…</h1>
+        </div>
+        <span class="marks-pill" id="paper-marks">0 marks</span>
+      </div>
+      <div class="questions" id="questions"></div>
+    </section>
+
+    <aside class="side" aria-label="Paper controls">
+      <h2>Questions</h2>
+      <nav id="navigator" class="navigator"></nav>
+      <div class="side-block">
+        <h2>Save state</h2>
+        <p class="save-state" id="save-state">No changes yet</p>
+        <p class="hint">Answers are encrypted with AES-256-GCM before they touch disk.</p>
+      </div>
+      <button type="button" class="primary" id="submit-btn">Submit paper</button>
+      <p class="hint" id="return-hint">If your teacher returns this paper, a revision timer will appear here automatically.</p>
+    </aside>
+  </main>
+
+  <section class="receipt" id="receipt" hidden aria-live="polite">
+    <div class="receipt-card">
+      <p class="eyebrow">SUBMISSION RECORDED</p>
+      <h2>Paper submitted securely</h2>
+      <p>Your answers are sealed. Keep this window open: if your teacher returns the paper for revision, it reopens here with their custom timer.</p>
+      <p class="receipt-meta" id="receipt-meta"></p>
+    </div>
+  </section>
+
+  <div class="lock-overlay" id="lock-overlay" hidden>
+    <div class="lock-card">
+      <p class="eyebrow">LOCKDOWN</p>
+      <h2>Attempt locked</h2>
+      <p id="lock-reason">Too many focus exits were recorded. Ask your teacher to unlock this paper.</p>
+    </div>
+  </div>
+
+  <dialog id="submit-dialog">
+    <form method="dialog" class="dialog-body">
+      <h2>Submit this paper?</h2>
+      <p>You will not be able to change your answers unless your teacher returns the paper with a revision timer.</p>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="ghost">Keep working</button>
+        <button type="submit" value="submit" class="primary" id="confirm-submit">Submit</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

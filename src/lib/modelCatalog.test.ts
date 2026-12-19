@@ -6,6 +6,7 @@ import {
   RETIRED_MODEL_PATTERN,
   findCatalogModel,
   healthStateFromMetrics,
+  parseCustomModelId,
   resolveModelForTask,
 } from './modelCatalog.ts';
 
@@ -112,4 +113,46 @@ test('healthStateFromMetrics maps telemetry into calm plain-language states', ()
     healthStateFromMetrics({ configured: true, inCooldown: false, healthScore: 96, avgLatencyMs: 1200 }).state,
     'working_well',
   );
+});
+
+test('parseCustomModelId accepts any provider-qualified model and rejects bad ids', () => {
+  assert.deepEqual(parseCustomModelId('openai:gpt-6-mini'), { provider: 'openai', modelId: 'gpt-6-mini' });
+  assert.deepEqual(parseCustomModelId('mistral/mistral-large-3'), { provider: 'mistral', modelId: 'mistral-large-3' });
+  assert.deepEqual(parseCustomModelId('deepseek:deepseek-v4'), { provider: 'deepseek', modelId: 'deepseek-v4' });
+  assert.equal(parseCustomModelId('unknown:model'), null);
+  assert.equal(parseCustomModelId('openai'), null);
+  assert.equal(parseCustomModelId('openai:'), null);
+  assert.equal(parseCustomModelId('gemini:gemini-2.5-flash'), null);
+  assert.equal(parseCustomModelId(''), null);
+});
+
+test('resolveModelForTask honors custom session and policy models', () => {
+  const session = resolveModelForTask({
+    taskId: 'paper_creation',
+    policy: DEFAULT_TASK_POLICIES.paper_creation,
+    sessionOverride: { modelId: 'openai:gpt-6-mini' },
+    configuredProviders: ['gemini', 'openai'],
+    role: 'teacher',
+  });
+  assert.equal(session.provider, 'openai');
+  assert.equal(session.modelId, 'openai:gpt-6-mini');
+  assert.equal(session.usedFallback, false);
+
+  const policy = resolveModelForTask({
+    taskId: 'paper_creation',
+    policy: { ...DEFAULT_TASK_POLICIES.paper_creation, mode: 'specific', modelId: 'mistral:mistral-large-3' },
+    configuredProviders: ['gemini', 'mistral'],
+    role: 'teacher',
+  });
+  assert.equal(policy.provider, 'mistral');
+  assert.equal(policy.modelId, 'mistral:mistral-large-3');
+
+  const unconfigured = resolveModelForTask({
+    taskId: 'paper_creation',
+    policy: DEFAULT_TASK_POLICIES.paper_creation,
+    sessionOverride: { modelId: 'groq:llama-5-70b' },
+    configuredProviders: ['gemini'],
+    role: 'teacher',
+  });
+  assert.notEqual(unconfigured.modelId, 'groq:llama-5-70b');
 });

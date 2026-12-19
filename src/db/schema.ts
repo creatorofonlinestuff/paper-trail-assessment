@@ -10,6 +10,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -352,8 +353,263 @@ export const studyArtifacts = pgTable('study_artifacts', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
-export const subjectsRelations = relations(subjects, ({ many }) => ({
-  criteria: many(criteria),
+/*
+ * Curriculum meta-schema: frameworks are data, not code.
+ * A framework has immutable versions; each version owns a competency tree.
+ * Raw telemetry is append-only so any board rule can be re-applied later.
+ */
+
+export const curriculumFrameworks = pgTable(
+  'curriculum_frameworks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ownerUid: text('owner_uid'),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    isExperimental: boolean('is_experimental').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('curriculum_frameworks_slug_idx').on(table.slug)],
+);
+
+export const frameworkVersions = pgTable(
+  'framework_versions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    frameworkId: uuid('framework_id')
+      .references(() => curriculumFrameworks.id, { onDelete: 'cascade' })
+      .notNull(),
+    version: text('version').notNull(),
+    status: text('status').notNull().default('draft'),
+    terminologyMap: jsonb('terminology_map').$type<Record<string, string>>().notNull().default({}),
+    scaleConfig: jsonb('scale_config').$type<Record<string, any>>().notNull().default({}),
+    aggregationRules: jsonb('aggregation_rules').$type<Record<string, any>>().notNull().default({}),
+    aiPedagogicalDirective: text('ai_pedagogical_directive').notNull().default(''),
+    createdByUid: text('created_by_uid'),
+    publishedAt: timestamp('published_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('framework_versions_framework_version_idx').on(table.frameworkId, table.version)],
+);
+
+export const competencyNodes = pgTable(
+  'competency_nodes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    versionId: uuid('version_id')
+      .references(() => frameworkVersions.id, { onDelete: 'cascade' })
+      .notNull(),
+    parentId: uuid('parent_id').references((): AnyPgColumn => competencyNodes.id, { onDelete: 'cascade' }),
+    code: text('code').notNull(),
+    title: text('title').notNull(),
+    depthLevel: integer('depth_level').notNull().default(0),
+    sortOrder: integer('sort_order').notNull().default(0),
+    rubricDescriptors: jsonb('rubric_descriptors').$type<Record<string, string>>().notNull().default({}),
+    weightMultiplier: doublePrecision('weight_multiplier').notNull().default(1),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('competency_nodes_version_code_idx').on(table.versionId, table.code)],
+);
+
+export const questionCompetencyMap = pgTable(
+  'question_competency_map',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    questionId: uuid('question_id')
+      .references(() => questions.id, { onDelete: 'cascade' })
+      .notNull(),
+    nodeId: uuid('node_id')
+      .references(() => competencyNodes.id, { onDelete: 'cascade' })
+      .notNull(),
+    weight: doublePrecision('weight').notNull().default(1),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('question_competency_map_question_node_idx').on(table.questionId, table.nodeId)],
+);
+
+export const assessmentTelemetry = pgTable('assessment_telemetry', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  attemptId: uuid('attempt_id')
+    .references(() => attempts.id, { onDelete: 'cascade' })
+    .notNull(),
+  questionId: uuid('question_id')
+    .references(() => questions.id, { onDelete: 'cascade' })
+    .notNull(),
+  studentUid: text('student_uid').notNull(),
+  nodeId: uuid('node_id').references(() => competencyNodes.id, { onDelete: 'set null' }),
+  rawScore: doublePrecision('raw_score').notNull(),
+  maxScore: doublePrecision('max_score').notNull(),
+  source: text('source').notNull().default('ai_grading'),
+  aiJustification: jsonb('ai_justification').$type<Record<string, any> | null>(),
+  supersedesId: uuid('supersedes_id'),
+  voidedAt: timestamp('voided_at'),
+  recordedAt: timestamp('recorded_at').defaultNow().notNull(),
+});
+
+export const curriculumFrameworksRelations = relations(curriculumFrameworks, ({ many }) => ({
+  versions: many(frameworkVersions),
+}));
+
+export const frameworkVersionsRelations = relations(frameworkVersions, ({ one, many }) => ({
+  framework: one(curriculumFrameworks, {
+    fields: [frameworkVersions.frameworkId],
+    references: [curriculumFrameworks.id],
+  }),
+  nodes: many(competencyNodes),
+}));
+
+export const competencyNodesRelations = relations(competencyNodes, ({ one, many }) => ({
+  version: one(frameworkVersions, {
+    fields: [competencyNodes.versionId],
+    references: [frameworkVersions.id],
+  }),
+  parent: one(competencyNodes, {
+    fields: [competencyNodes.parentId],
+    references: [competencyNodes.id],
+    relationName: 'competency_node_parent',
+  }),
+  children: many(competencyNodes, { relationName: 'competency_node_parent' }),
+}));
+
+export const debateRounds = pgTable('debate_rounds', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  formatId: text('format_id').notNull().default('bp'),
+  motion: text('motion').notNull().default(''),
+  status: text('status').notNull().default('prep'),
+  prepEndsAt: timestamp('prep_ends_at'),
+  currentSpeechIndex: integer('current_speech_index').notNull().default(0),
+  stateJson: jsonb('state_json').$type<Record<string, any>>().notNull().default({}),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const debateSpeeches = pgTable(
+  'debate_speeches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roundId: uuid('round_id')
+      .references(() => debateRounds.id, { onDelete: 'cascade' })
+      .notNull(),
+    speechKey: text('speech_key').notNull(),
+    speakerName: text('speaker_name').notNull().default(''),
+    teamId: text('team_id').notNull().default(''),
+    startedAt: timestamp('started_at'),
+    endedAt: timestamp('ended_at'),
+    durationSeconds: integer('duration_seconds').notNull().default(0),
+    transcript: text('transcript').notNull().default(''),
+    poiAccepted: integer('poi_accepted').notNull().default(0),
+    poiDeclined: integer('poi_declined').notNull().default(0),
+    analyticsJson: jsonb('analytics_json').$type<Record<string, any>>().notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('debate_speeches_round_speech_idx').on(table.roundId, table.speechKey)],
+);
+
+export const debateFlowNodes = pgTable('debate_flow_nodes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  roundId: uuid('round_id')
+    .references(() => debateRounds.id, { onDelete: 'cascade' })
+    .notNull(),
+  speechKey: text('speech_key').notNull().default(''),
+  speechOrder: integer('speech_order').notNull().default(0),
+  teamId: text('team_id').notNull().default(''),
+  side: text('side').notNull().default('proposition'),
+  kind: text('kind').notNull().default('claim'),
+  text: text('text').notNull().default(''),
+  parentId: uuid('parent_id'),
+  targetId: uuid('target_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const debateBallots = pgTable('debate_ballots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  roundId: uuid('round_id')
+    .references(() => debateRounds.id, { onDelete: 'cascade' })
+    .notNull(),
+  judgeUid: text('judge_uid').notNull().default(''),
+  scoresJson: jsonb('scores_json').$type<Record<string, any>[]>().notNull().default([]),
+  verdictJson: jsonb('verdict_json').$type<Record<string, any>>().notNull().default({}),
+  winnerTeamId: text('winner_team_id'),
+  publishedAt: timestamp('published_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+/*
+ * Guest access firewall: persistent guest identities, hashed device signals
+ * (never raw IPs/fingerprints) and appeal records.
+ */
+
+export const guestIdentities = pgTable('guest_identities', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  guestUid: text('guest_uid').notNull().unique(),
+  linkedUid: text('linked_uid'),
+  email: text('email'),
+  status: text('status').notNull().default('active'),
+  restrictionReason: text('restriction_reason').notNull().default(''),
+  restrictedAt: timestamp('restricted_at'),
+  temporaryPassUntil: timestamp('temporary_pass_until'),
+  lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const guestDeviceSignals = pgTable(
+  'guest_device_signals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    guestUid: text('guest_uid').notNull(),
+    ipHash: text('ip_hash').notNull(),
+    deviceHash: text('device_hash').notNull(),
+    requestCount: integer('request_count').notNull().default(1),
+    firstSeenAt: timestamp('first_seen_at').defaultNow().notNull(),
+    lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('guest_device_signals_guest_ip_device_idx').on(table.guestUid, table.ipHash, table.deviceHash)],
+);
+
+export const guestAppeals = pgTable('guest_appeals', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  guestUid: text('guest_uid').notNull(),
+  appealText: text('appeal_text').notNull(),
+  status: text('status').notNull().default('decided'),
+  approved: boolean('approved'),
+  confidence: doublePrecision('confidence'),
+  reason: text('reason').notNull().default(''),
+  temporaryPassHours: integer('temporary_pass_hours'),
+  decisionJson: jsonb('decision_json').$type<Record<string, any>>(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  reviewedAt: timestamp('reviewed_at'),
+});
+
+/*
+ * Hierarchical RBAC: per-user role assignments and an append-only audit trail.
+ * The owner is designated by environment, not by these rows.
+ */
+
+export const userRoleAssignments = pgTable('user_role_assignments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userUid: text('user_uid').notNull().unique(),
+  email: text('email').notNull().default(''),
+  role: text('role').notNull().default('member'),
+  permissionsJson: jsonb('permissions_json').$type<string[]>().notNull().default([]),
+  grantedBy: text('granted_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const adminAuditLogs = pgTable('admin_audit_logs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  actorUid: text('actor_uid').notNull(),
+  actorRole: text('actor_role').notNull().default('member'),
+  targetUid: text('target_uid').notNull().default(''),
+  action: text('action').notNull(),
+  detailJson: jsonb('detail_json').$type<Record<string, any>>().notNull().default({}),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const subjectsRelations = relations(subjects, ({ many }) => ({  criteria: many(criteria),
   assessments: many(assessments),
 }));
 

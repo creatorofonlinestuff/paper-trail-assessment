@@ -31,6 +31,7 @@ import {
   Lock,
   Maximize,
   MessageSquare,
+  Mic,
   Minimize,
   Plus,
   Printer,
@@ -96,6 +97,7 @@ import {
   computeLockdownStatus,
   resolveLockdownPolicy,
 } from '../lib/lockdownMode';
+import { resolveReturnedRevision, type ReturnedRevisionInfo } from '../lib/attemptReturn';
 import { LockdownBar, LockdownOverlay } from './LockdownBar';
 import { TimerChip } from './TimerChip';
 import { AnimatedCheckBadge } from './AnimatedCheckBadge';
@@ -197,6 +199,7 @@ import {
   Toggle,
 } from './UI';
 import { AnalyticsPanel } from './AnalyticsPanel';
+import { DebateStudio } from './DebateStudio';
 import { Builder } from './Builder';
 import { FunctionPlotter } from './FunctionPlotter';
 import { GeoGebraPanel } from './GeoGebraPanel';
@@ -259,7 +262,7 @@ export function StudentPortal({
   const sebViewport = useSebViewport();
   const allowedTabs = inSeb
     ? ['home']
-    : ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
+    : ['home', 'enter', 'attempts', 'peer', 'resources', 'study', 'debate', 'analytics', 'account', ...(teacherMode ? [] : ['practice'])];
   const [tab, setTab] = useState(() => {
     const saved = readLocalJson(activeTabKey(profile.id));
     return allowedTabs.includes(saved) ? saved : 'home';
@@ -270,6 +273,7 @@ export function StudentPortal({
   });
   const [activeAttempt, setActiveAttempt] = useState<any>(null);
   const [attemptSubmitted, setAttemptSubmitted] = useState(false);
+  const [returnedRevision, setReturnedRevision] = useState<ReturnedRevisionInfo | null>(null);
   const [examOpen, setExamOpen] = useState(false);
   const [resultsAttempt, setResultsAttempt] = useState<any>(null);
   const [restoring, setRestoring] = useState(true);
@@ -349,6 +353,39 @@ export function StudentPortal({
     writeLocalJson(activeTabKey(profile.id), tab);
   }, [profile.id, tab]);
 
+  // While a submitted paper is on screen, keep watching for a teacher return so
+  // the custom revision timer appears without a page reload.
+  useEffect(() => {
+    if (!attemptSubmitted || !activeAttempt?.id) {
+      setReturnedRevision(null);
+      return;
+    }
+    let alive = true;
+    const check = async () => {
+      try {
+        const data = await workspace.getAttemptStatus(activeAttempt.id);
+        if (!alive || !data) return;
+        const info = resolveReturnedRevision({
+          attemptStatus: data.status,
+          endsAt: data.ends_at,
+          report: (data as any).ai_report || null,
+        });
+        setReturnedRevision(info.active ? info : null);
+        if (info.active) {
+          setActiveAttempt((prev: any) =>
+            prev ? { ...prev, status: data.status, ends_at: data.ends_at, is_paused: data.is_paused } : prev,
+          );
+        }
+      } catch {}
+    };
+    check();
+    const watcherId = setInterval(check, 5000);
+    return () => {
+      alive = false;
+      clearInterval(watcherId);
+    };
+  }, [attemptSubmitted, activeAttempt?.id, workspace]);
+
   const openAttempt = (attempt: any) => {
     const resumableAttempt = { ...attempt, student_id: attempt.student_id || profile.id };
     const scopedId = resumableAttempt.assessment_id || resumableAttempt.assessment?.id || resumableAttempt.id;
@@ -413,6 +450,7 @@ export function StudentPortal({
     ['peer', 'Peer review', UserCheck],
     ['resources', 'Resource Library', FolderOpen],
     ['study', 'Study lab', Brain],
+    ['debate', 'Debate Lab', Mic],
     ['analytics', 'Analytics', BarChart3],
     ['practice', 'Peer practice', Users],
     ['account', 'Account', Settings2],
@@ -458,6 +496,23 @@ export function StudentPortal({
           </div>
         ) : attemptSubmitted ? (
           <div className="seb-only-center">
+            {returnedRevision && (
+              <section className="resume-banner return-revision-banner" style={{ marginBottom: 16 }}>
+                <div>
+                  <strong>{returnedRevision.headline}</strong>
+                  <span>{returnedRevision.detail}</span>
+                </div>
+                <Button
+                  onClick={() => {
+                    setReturnedRevision(null);
+                    setAttemptSubmitted(false);
+                    setExamOpen(true);
+                  }}
+                >
+                  Resume revision <ArrowRight size={15} />
+                </Button>
+              </section>
+            )}
             <section className="seb-receipt-card" aria-label="Examination submission receipt">
               <div className="seb-receipt-icon">
                 <CheckCircle2 size={28} />
@@ -761,6 +816,11 @@ export function StudentPortal({
               {visitedTabs.has('analytics') && (
                 <div className="student-kept-page" hidden={tab !== 'analytics'}>
                   <AnalyticsPanel workspace={workspace} role="student" />
+                </div>
+              )}
+              {visitedTabs.has('debate') && (
+                <div className="student-kept-page" hidden={tab !== 'debate'}>
+                  <DebateStudio />
                 </div>
               )}
               {visitedTabs.has('account') && (
@@ -3613,12 +3673,36 @@ function ExamAttempt({
   }, [timerState.state, extraTime, busy, submitted]);
 
   useEffect(() => {
-    if (submitted || busy) return;
-    const intervalMs = proctorLocked || isPaused ? 2000 : 4000;
+    if (busy) return;
+    const intervalMs = submitted ? 6000 : proctorLocked || isPaused ? 2000 : 4000;
     const pollId = setInterval(async () => {
       try {
         const data = await workspace.getAttemptStatus(attempt.id);
         if (data) {
+          if (submitted) {
+            if (data.status === 'in_progress') {
+              const info = resolveReturnedRevision({
+                attemptStatus: data.status,
+                endsAt: data.ends_at,
+                report: (data as any).ai_report || null,
+              });
+              setEndsAt(data.ends_at);
+              setIsPaused(Boolean(data.is_paused));
+              setPausedRemainingSeconds(
+                data.paused_remaining_seconds != null ? Number(data.paused_remaining_seconds) : null,
+              );
+              setTimeUpModalOpen(false);
+              timeUpShownRef.current = false;
+              firedAlertsRef.current.clear();
+              setNotice(
+                info.detail
+                  ? `Your teacher returned this paper for revision: ${info.detail}`
+                  : 'Your teacher returned this paper for revision. Your revision timer is running.',
+              );
+              setSubmitted(false);
+            }
+            return;
+          }
           if (data.server_now) {
             setServerOffsetMs(computeServerClockOffsetMs(data.server_now, Date.now()));
           }

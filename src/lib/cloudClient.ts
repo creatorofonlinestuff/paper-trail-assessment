@@ -18,6 +18,7 @@ import { collectSubjectDescendantIds } from './subjectHierarchy';
 import { applyPaperRandomization, type RandomizationMode } from './paperRandomizationEngine';
 import { decodeProfilePalettePayload, encodeCompactCustomPaletteForProfile } from './themePersistenceEngine';
 import { computeResponseDiffs } from './diffAuditEngine';
+import { buildReturnReport, clampReturnMinutes, snapshotAnswers } from './attemptReturn';
 import { deriveSessionEnvelopeKey, openExamPayload } from './secureExamEnvelope';
 import { clearQueueEncryption, configureQueueEncryption } from './offlineQueueCrypto';
 import { clearSyncQueueStorage, hydrateSyncQueue } from './syncQueueEngine';
@@ -1552,7 +1553,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       }
       const { data, error } = await demoOrLegacySb
         .from('attempts')
-        .select('id,assessment_id,student_id,started_at,ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds')
+        .select('id,assessment_id,student_id,started_at,ends_at,status,extra_time_minutes,question_ids,focus_loss_count,focus_loss_pardoned,unlocked_at,focus_away_seconds,proctor_locked,is_paused,paused_at,paused_remaining_seconds,ai_report')
         .eq('id', attemptId)
         .maybeSingle();
       if (error) throw error;
@@ -2341,7 +2342,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
     },
 
     async returnAttemptWithTimer(attemptId: string, minutes = 15, note = '') {
-      const cleanMins = Math.max(1, Math.min(240, Math.round(Number(minutes) || 15)));
+      const cleanMins = clampReturnMinutes(minutes);
       if (isCloud) {
         const res = await cloudFetch<{ attempt: any }>(`/api/cloud/attempts/${attemptId}/return-with-timer`, {
           method: 'POST',
@@ -2352,34 +2353,15 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       const { data: att } = await demoOrLegacySb.from('attempts').select('*').eq('id', attemptId).maybeSingle();
       if (!att) throw new Error('Attempt not found.');
       const { data: respRows } = await demoOrLegacySb.from('responses').select('*').eq('attempt_id', attemptId);
-      const snapshotAnswers: Record<string, string> = {};
-      for (const r of respRows || []) {
-        snapshotAnswers[String(r.question_id)] =
-          typeof r.answer === 'string'
-            ? r.answer
-            : Array.isArray(r.answer)
-              ? r.answer.join(', ')
-              : r.answer != null
-                ? JSON.stringify(r.answer)
-                : '';
-      }
       const returnedAt = new Date().toISOString();
       const endsAt = new Date(Date.now() + cleanMins * 60_000).toISOString();
-      const prevReport = att.ai_report && typeof att.ai_report === 'object' ? att.ai_report : {};
-      const nextReport = {
-        ...prevReport,
+      const nextReport = buildReturnReport(att.ai_report, {
+        minutes: cleanMins,
+        note,
+        answers: snapshotAnswers(respRows || []),
         returnedAt,
-        returnedMinutes: cleanMins,
-        returnedCount: Number(prevReport.returnedCount || 0) + 1,
-        returnNote: String(note || ''),
-        revisedAfterReturn: false,
-        preReturnSnapshot: {
-          savedAt: returnedAt,
-          returnedMinutes: cleanMins,
-          note: String(note || ''),
-          answers: snapshotAnswers,
-        },
-      };
+        endsAt,
+      });
       const patch = {
         status: 'in_progress',
         submitted_at: null,
@@ -2452,6 +2434,41 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         was_revised_after_return: Boolean(report.revisedAfterReturn || diffs.some((d) => d.changed)),
         diffs,
       };
+    },
+
+    async getMyRbacSummary(): Promise<{ actor: any }> {
+      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+      return cloudFetch('/api/admin/roles/me');
+    },
+
+    async listAdminUsers(search = ''): Promise<{ actor: any; users: any[] }> {
+      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+      return cloudFetch(`/api/admin/roles?search=${encodeURIComponent(search)}`);
+    },
+
+    async assignUserRole(input: {
+      userUid: string;
+      role: string;
+      permissions?: string[];
+      email?: string;
+    }): Promise<{ assignment: any }> {
+      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+      return cloudFetch('/api/admin/roles/assign', { method: 'POST', body: JSON.stringify(input) });
+    },
+
+    async listAdminAuditLogs(): Promise<{ logs: any[] }> {
+      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+      return cloudFetch('/api/admin/audit-logs');
+    },
+
+    async listAdminAppeals(): Promise<{ appeals: any[] }> {
+      if (!isCloud) throw new Error('Admin tools require the cloud workspace.');
+      return cloudFetch('/api/admin/appeals');
+    },
+
+    async overrideAdminAppeal(input: { appealId: string; approved: boolean; note?: string }): Promise<any> {
+      if (!isCloud) throw new Error('Admin tools require the cloud workspace.');
+      return cloudFetch('/api/admin/appeals/override', { method: 'POST', body: JSON.stringify(input) });
     },
   };
 }

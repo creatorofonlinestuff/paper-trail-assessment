@@ -1465,6 +1465,8 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
   });
 
   app.get('/api/ai/models', (_req, res) => {
+    // Provider health changes slowly; cache briefly at the edge to save invocations.
+    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
     res.json({
       ok: true,
       ...getLiveModelCatalog(),

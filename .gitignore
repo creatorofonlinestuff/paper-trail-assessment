@@ -16,3 +16,8 @@ coverage/
 .vercel/
 .data/
 paper-trail-assessment/
+lockdown-app/.toolchain/
+lockdown-app/target/
+*.class
+__pycache__/
+*.pyc

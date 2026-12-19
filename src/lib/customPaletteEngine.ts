@@ -38,6 +38,8 @@ export interface PaletteTasteProfile {
   preferredHueFamily: string;
   recentHexSwatches: string[];
   likedPaletteIds: string[];
+  dislikedPaletteIds?: string[];
+  averageDwellMs?: number;
   updatedAt: number;
 }
 
@@ -559,6 +561,9 @@ export interface TasteSignalEvent {
   swatches: string[];
   mode: 'dark' | 'light';
   liked?: boolean;
+  disliked?: boolean;
+  /** Time the user spent with this palette; reinforces implicit preference. */
+  dwellMs?: number;
 }
 
 /**
@@ -589,11 +594,22 @@ export function computePaletteTasteProfile(events: TasteSignalEvent[]): PaletteT
   let swatchCount = 0;
   const recentHex: string[] = [];
   const likedSet = new Set<string>();
+  const dislikedSet = new Set<string>();
+  let dwellSum = 0;
+  let dwellCount = 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     const recency = 0.7 + (i / Math.max(1, events.length)) * 0.6;
-    const weight = (ev.liked ? 1.8 : 1.0) * recency;
+    const dwellBoost = Math.min(1.2, Math.max(0, Number(ev.dwellMs) || 0) / 20_000);
+    const weight = ev.disliked ? 0 : ((ev.liked ? 1.8 : 1.0) + dwellBoost) * recency;
+    if (ev.disliked) {
+      dislikedSet.add(ev.paletteId);
+    }
+    if (ev.dwellMs && ev.dwellMs > 0) {
+      dwellSum += ev.dwellMs;
+      dwellCount += 1;
+    }
     totalWeight += weight;
     if (ev.mode === 'dark') darkWeight += weight;
     if (ev.liked) likedSet.add(ev.paletteId);
@@ -631,6 +647,8 @@ export function computePaletteTasteProfile(events: TasteSignalEvent[]): PaletteT
     preferredHueFamily: hueFamilyName(avgHue, averageSaturation),
     recentHexSwatches: recentHex.slice(0, 12),
     likedPaletteIds: Array.from(likedSet),
+    dislikedPaletteIds: Array.from(dislikedSet),
+    averageDwellMs: dwellCount ? Math.round(dwellSum / dwellCount) : 0,
     updatedAt: Date.now(),
   };
 }

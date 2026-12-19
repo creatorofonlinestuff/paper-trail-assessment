@@ -15,6 +15,8 @@ import {
   Sliders,
   Sparkles,
   Star,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Unlock,
   Upload,
@@ -27,6 +29,7 @@ import {
   normalizeHex,
   paletteTasteStorageKey,
 } from '../lib/customPaletteEngine';
+import { auditPaletteContrast } from '../lib/paletteIntelligence';
 import {
   clearPersistedActiveTheme,
   deleteSavedPalette,
@@ -187,6 +190,60 @@ export function CustomPaletteStudio({
     [presetEvents, tasteEvents],
   );
   const tasteProfile = useMemo(() => computePaletteTasteProfile(combinedEvents), [combinedEvents]);
+
+  const contrastIssues = useMemo(
+    () =>
+      auditPaletteContrast({
+        canvas: activePreview.canvas,
+        surface: activePreview.surface,
+        ink: activePreview.text,
+        muted: activePreview.mutedText,
+        action: activePreview.primary,
+        onAction: activePreview.onPrimary,
+      }),
+    [activePreview],
+  );
+
+  const previewDwellRef = useRef<number>(Date.now());
+  useEffect(() => {
+    previewDwellRef.current = Date.now();
+    const viewed = activePreview;
+    return () => {
+      const dwellMs = Date.now() - previewDwellRef.current;
+      if (dwellMs < 1500) return;
+      setTasteEvents((prev) => [
+        ...prev.slice(-39),
+        {
+          paletteId: viewed.id,
+          swatches: [viewed.canvas, viewed.surface, viewed.primary, viewed.accent],
+          mode: viewed.mode === 'light' ? 'light' : 'dark',
+          dwellMs,
+        },
+      ]);
+    };
+    // Only a change of palette starts a new dwell window.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePreview.id]);
+
+  const recordPaletteFeedback = (liked: boolean) => {
+    setTasteEvents((prev) => [
+      ...prev.slice(-39),
+      {
+        paletteId: activePreview.id,
+        swatches: [activePreview.canvas, activePreview.surface, activePreview.primary, activePreview.accent],
+        mode: activePreview.mode === 'light' ? 'light' : 'dark',
+        liked,
+        disliked: !liked,
+      },
+    ]);
+    setNotice(
+      liked
+        ? `Noted: you like "${activePreview.name}". Suggestions adapt to it.`
+        : `Noted: you dislike "${activePreview.name}". Suggestions will steer away.`,
+    );
+    setNoticeTone('success');
+  };
+
 
   const getLockedMap = (base: SemanticPalette): Partial<Record<SemanticRoleKey, string>> => {
     const map: Partial<Record<SemanticRoleKey, string>> = {};
@@ -1149,6 +1206,25 @@ export function CustomPaletteStudio({
           </div>
         )}
 
+        {contrastIssues.length > 0 && (
+          <div className="palette-contrast-strip" role="status" aria-label="Readability check">
+            <div>
+              <strong>Text flow check</strong>
+              <ul>
+                {contrastIssues.slice(0, 3).map((issue) => (
+                  <li key={issue.pair} className={issue.severity === 'fail' ? 'is-fail' : 'is-warn'}>
+                    {issue.pair}: {issue.ratio}:1{' '}
+                    {issue.severity === 'fail' ? `(needs ${issue.required}:1)` : '(close to the limit)'}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <Button type="button" variant="secondary" onClick={() => setActivePreview(solveSemanticContrast(activePreview))}>
+              <ShieldCheck size={14} /> Fix text flow
+            </Button>
+          </div>
+        )}
+
         <div className="palette-action-footer">
           <div className="folder-upload-actions">
             <Button
@@ -1157,6 +1233,12 @@ export function CustomPaletteStudio({
               onClick={() => setActivePreview(solveSemanticContrast(activePreview))}
             >
               <ShieldCheck size={14} /> Auto-fix contrast
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => recordPaletteFeedback(true)}>
+              <ThumbsUp size={14} /> Like
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => recordPaletteFeedback(false)}>
+              <ThumbsDown size={14} /> Dislike
             </Button>
             <Button type="button" variant="secondary" onClick={() => regenerateLocal()}>
               <RefreshCw size={14} /> Regenerate unlocked

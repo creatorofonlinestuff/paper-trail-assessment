@@ -12,15 +12,17 @@ import {
   FileDown,
   FilePlus2,
   GraduationCap,
-  Layers,
-  LayoutDashboard,
-  Link2,
-  Plus,
+    Layers,
+    LayoutDashboard,
+    Link2,
+    Mic,
+    Plus,
   Printer,
   Save,
   Search,
-  Settings2,
-  SlidersHorizontal,
+    Settings2,
+    ShieldCheck,
+    SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
@@ -114,6 +116,9 @@ import { MathText } from './MathText';
 import { AccountSettings } from './AccountSettings';
 import { BulkExportModal } from './BulkExportModal';
 import { SubjectManager } from './SubjectManager';
+import { CurriculumBoardStudio } from './CurriculumBoardStudio';
+import { DebateStudio } from './DebateStudio';
+import { AdminRolesPanel } from './AdminRolesPanel';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
 import { LibraryImportCenter } from './LibraryImportCenter';
 import { GradingDiscrepancyModal } from './GradingDiscrepancyModal';
@@ -210,6 +215,20 @@ export function TeacherPortal({
   useEffect(() => {
     load();
   }, [load]);
+
+  const [adminRole, setAdminRole] = useState<'member' | 'sub_admin' | 'admin' | 'owner'>('member');
+  useEffect(() => {
+    let alive = true;
+    workspace
+      .getMyRbacSummary()
+      .then((summary) => {
+        if (alive) setAdminRole((summary?.actor?.role as typeof adminRole) || 'member');
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [workspace]);
 
   useEffect(() => {
     if (chatbotDraft && chatbotDraft.nonce > lastDraftNonceRef.current) {
@@ -318,6 +337,11 @@ export function TeacherPortal({
     ['import', 'Import Center', Upload],
     ['studio', 'AI Studio', Sparkles],
     ['subjects', 'Subject Manager', BookOpen],
+    ['curriculum', 'Curriculum Boards', GraduationCap],
+    ['debate', 'Debate Lab', Mic],
+    ...(adminRole !== 'member'
+      ? ([['admin_roles', 'Admin & Roles', ShieldCheck]] as Array<[string, string, React.ComponentType<{ size?: number }>]>)
+      : []),
     ['submissions', 'Submissions', Users],
     ['analytics', 'Analytics', BarChart3],
     ['ai_settings', 'AI Settings', SlidersHorizontal],
@@ -641,6 +665,9 @@ export function TeacherPortal({
               onOpenAiStudio={() => setTab('studio')}
             />
           )}
+          {tab === 'curriculum' && <CurriculumBoardStudio />}
+          {tab === 'debate' && <DebateStudio />}
+          {tab === 'admin_roles' && <AdminRolesPanel workspace={workspace} />}
           {tab === 'submissions' && (
             <SubmissionsPanel
               workspace={workspace}

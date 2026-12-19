@@ -243,7 +243,15 @@ export async function ensureDatabaseSchema(): Promise<void> {
           )
           AND to_regclass('public.resource_folders') IS NOT NULL
           AND to_regclass('public.academic_resources') IS NOT NULL
-          AND to_regclass('public.study_artifacts') IS NOT NULL AS ready;
+          AND to_regclass('public.study_artifacts') IS NOT NULL
+          AND to_regclass('public.curriculum_frameworks') IS NOT NULL
+          AND to_regclass('public.assessment_telemetry') IS NOT NULL
+          AND to_regclass('public.debate_rounds') IS NOT NULL
+          AND to_regclass('public.debate_ballots') IS NOT NULL
+          AND to_regclass('public.guest_identities') IS NOT NULL
+          AND to_regclass('public.guest_appeals') IS NOT NULL
+          AND to_regclass('public.user_role_assignments') IS NOT NULL
+          AND to_regclass('public.admin_audit_logs') IS NOT NULL AS ready;
       `);
       if (checkRes.rows[0]?.ready) {
         return;
@@ -545,6 +553,175 @@ export async function ensureDatabaseSchema(): Promise<void> {
           content_json JSONB NOT NULL DEFAULT '{}'::jsonb,
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `CREATE TABLE IF NOT EXISTS curriculum_frameworks (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT,
+          slug TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          is_experimental BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS framework_versions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          framework_id UUID NOT NULL REFERENCES curriculum_frameworks(id) ON DELETE CASCADE,
+          version TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'draft',
+          terminology_map JSONB NOT NULL DEFAULT '{}'::jsonb,
+          scale_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+          aggregation_rules JSONB NOT NULL DEFAULT '{}'::jsonb,
+          ai_pedagogical_directive TEXT NOT NULL DEFAULT '',
+          created_by_uid TEXT,
+          published_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (framework_id, version)
+        );`,
+        `CREATE TABLE IF NOT EXISTS competency_nodes (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          version_id UUID NOT NULL REFERENCES framework_versions(id) ON DELETE CASCADE,
+          parent_id UUID REFERENCES competency_nodes(id) ON DELETE CASCADE,
+          code TEXT NOT NULL,
+          title TEXT NOT NULL,
+          depth_level INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          rubric_descriptors JSONB NOT NULL DEFAULT '{}'::jsonb,
+          weight_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (version_id, code)
+        );`,
+        `CREATE TABLE IF NOT EXISTS question_competency_map (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          question_id UUID NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+          node_id UUID NOT NULL REFERENCES competency_nodes(id) ON DELETE CASCADE,
+          weight DOUBLE PRECISION NOT NULL DEFAULT 1,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (question_id, node_id)
+        );`,
+        `CREATE TABLE IF NOT EXISTS assessment_telemetry (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          attempt_id UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+          question_id UUID NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+          student_uid TEXT NOT NULL,
+          node_id UUID REFERENCES competency_nodes(id) ON DELETE SET NULL,
+          raw_score DOUBLE PRECISION NOT NULL,
+          max_score DOUBLE PRECISION NOT NULL,
+          source TEXT NOT NULL DEFAULT 'ai_grading',
+          ai_justification JSONB,
+          supersedes_id UUID,
+          voided_at TIMESTAMP,
+          recorded_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS assessment_telemetry_attempt_idx ON assessment_telemetry(attempt_id, recorded_at);`,
+        `CREATE TABLE IF NOT EXISTS debate_rounds (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          format_id TEXT NOT NULL DEFAULT 'bp',
+          motion TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'prep',
+          prep_ends_at TIMESTAMP,
+          current_speech_index INTEGER NOT NULL DEFAULT 0,
+          state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS debate_speeches (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          round_id UUID NOT NULL REFERENCES debate_rounds(id) ON DELETE CASCADE,
+          speech_key TEXT NOT NULL,
+          speaker_name TEXT NOT NULL DEFAULT '',
+          team_id TEXT NOT NULL DEFAULT '',
+          started_at TIMESTAMP,
+          ended_at TIMESTAMP,
+          duration_seconds INTEGER NOT NULL DEFAULT 0,
+          transcript TEXT NOT NULL DEFAULT '',
+          poi_accepted INTEGER NOT NULL DEFAULT 0,
+          poi_declined INTEGER NOT NULL DEFAULT 0,
+          analytics_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (round_id, speech_key)
+        );`,
+        `CREATE TABLE IF NOT EXISTS debate_flow_nodes (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          round_id UUID NOT NULL REFERENCES debate_rounds(id) ON DELETE CASCADE,
+          speech_key TEXT NOT NULL DEFAULT '',
+          speech_order INTEGER NOT NULL DEFAULT 0,
+          team_id TEXT NOT NULL DEFAULT '',
+          side TEXT NOT NULL DEFAULT 'proposition',
+          kind TEXT NOT NULL DEFAULT 'claim',
+          text TEXT NOT NULL DEFAULT '',
+          parent_id UUID,
+          target_id UUID,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS debate_ballots (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          round_id UUID NOT NULL REFERENCES debate_rounds(id) ON DELETE CASCADE,
+          judge_uid TEXT NOT NULL DEFAULT '',
+          scores_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          verdict_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          winner_team_id TEXT,
+          published_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS guest_identities (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          guest_uid TEXT NOT NULL UNIQUE,
+          linked_uid TEXT,
+          email TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          restriction_reason TEXT NOT NULL DEFAULT '',
+          restricted_at TIMESTAMP,
+          temporary_pass_until TIMESTAMP,
+          last_seen_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS guest_device_signals (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          guest_uid TEXT NOT NULL,
+          ip_hash TEXT NOT NULL,
+          device_hash TEXT NOT NULL,
+          request_count INTEGER NOT NULL DEFAULT 1,
+          first_seen_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          last_seen_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (guest_uid, ip_hash, device_hash)
+        );`,
+        `CREATE INDEX IF NOT EXISTS guest_device_signals_ip_idx ON guest_device_signals(ip_hash);`,
+        `CREATE INDEX IF NOT EXISTS guest_device_signals_device_idx ON guest_device_signals(device_hash);`,
+        `CREATE TABLE IF NOT EXISTS guest_appeals (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          guest_uid TEXT NOT NULL,
+          appeal_text TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'decided',
+          approved BOOLEAN,
+          confidence DOUBLE PRECISION,
+          reason TEXT NOT NULL DEFAULT '',
+          temporary_pass_hours INTEGER,
+          decision_json JSONB,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          reviewed_at TIMESTAMP
+        );`,
+        `CREATE INDEX IF NOT EXISTS guest_appeals_guest_created_idx ON guest_appeals(guest_uid, created_at);`,
+        `CREATE TABLE IF NOT EXISTS user_role_assignments (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          user_uid TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL DEFAULT '',
+          role TEXT NOT NULL DEFAULT 'member',
+          permissions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          granted_by TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS admin_audit_logs (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          actor_uid TEXT NOT NULL,
+          actor_role TEXT NOT NULL DEFAULT 'member',
+          target_uid TEXT NOT NULL DEFAULT '',
+          action TEXT NOT NULL,
+          detail_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON admin_audit_logs(created_at);`,
       ];
 
       const adminPool =

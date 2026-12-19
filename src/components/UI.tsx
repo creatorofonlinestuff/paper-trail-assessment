@@ -1182,7 +1182,9 @@ export function Shell({
           </div>
         </header>
         <div className="page-content">
-          {(active === 'overview' || active === 'home') && <TimeGreetingBanner name={profile.display_name} />}
+          {(active === 'overview' || active === 'home') && (
+            <TimeGreetingBanner name={profile.display_name} role={role} userId={profile.id} />
+          )}
           {children}
         </div>
       </main>

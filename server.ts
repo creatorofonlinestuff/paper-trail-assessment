@@ -113,6 +113,17 @@ import {
   verifyYouTubeVideo,
 } from './src/server/youtubeService.ts';
 import { buildPrepCoachSystemPrompt, sanitizePrepCoachReply } from './src/lib/prepCoachEngine.ts';
+import { debateGradingRequestSchema, validateContract } from './src/lib/contracts/apiContracts.ts';
+import { buildDebateGradingPrompt, gradeDebateSubmission } from './src/lib/debate/gradingEngine.ts';
+import { TokenBucket, createDiagramService } from './src/server/diagramService.ts';
+import { GuestAccessService } from './src/server/guestService.ts';
+import { DrizzleGuestStore } from './src/db/guestRepositories.ts';
+import { verifyGuestCookie } from './src/lib/guestAccess.ts';
+import { loadRbacActor, requirePermission, requireRole, type RbacRequest } from './src/middleware/rbac.ts';
+import { appendAdminAuditLog, listRoleAssignments } from './src/db/rbacRepositories.ts';
+import { buildAuditEntry, hasPermission } from './src/lib/rbac.ts';
+import { AdminService } from './src/server/adminService.ts';
+import { DrizzleAdminStore } from './src/db/adminRepositories.ts';
 import {
   generateSvgDiagramSvg,
   synthesizeCustomExamPaper,
@@ -7364,6 +7375,261 @@ async function startServer() {
 
   /* ---------- Advanced Assessment Intelligence APIs (item QA, differentiation, collusion, translation, rubrics, study plans) ---------- */
   registerAdvancedAiRoutes(app);
+
+  /* ---------- Platform resilience & debate reasoning ---------- */
+
+  app.get('/api/platform/resilience', (_req, res) => {
+    // Static capability summary: let Vercel's CDN answer repeated reads.
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    res.json({
+      ok: true,
+      authTiers: ['primary_provider', 'cached_jwks', 'offline_session'],
+      databaseTiers: ['primary_postgres', 'encrypted_local_snapshot'],
+      aiPipeline: ['strict_contract', 'ethical_review', 'reasoning_router', 'teacher_review'],
+      backendPaperAccess: 'full',
+      coachPaperAccess: 'teacher_controlled',
+    });
+  });
+
+  app.post('/api/ai/debate-grade', requireAuth, (req: AuthedRequest, res) => {
+    const validation = validateContract(debateGradingRequestSchema, req.body);
+    if (!validation.ok) {
+      res.status(400).json({ error: 'Invalid debate grading payload.', issues: validation.issues });
+      return;
+    }
+    const grading = gradeDebateSubmission(validation.data);
+    res.json({
+      ok: true,
+      grading,
+      prompt: buildDebateGradingPrompt(validation.data),
+      modelRouting: grading.modelRouting,
+      teacherReviewRequired: true,
+    });
+  });
+
+  /* ---------- Scalable diagram generation ---------- */
+
+  const diagramService = createDiagramService();
+  const diagramBuckets = new Map<string, TokenBucket>();
+  const diagramBucketFor = (uid: string) => {
+    let bucket = diagramBuckets.get(uid);
+    if (!bucket) {
+      bucket = new TokenBucket({ capacity: 40, refillPerSecond: 0.5 });
+      diagramBuckets.set(uid, bucket);
+    }
+    return bucket;
+  };
+
+  app.post('/api/diagrams/generate', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const body = req.body || {};
+      const specs = Array.isArray(body.specs) ? body.specs : body.spec ? [body.spec] : null;
+      if (!specs) {
+        res.status(400).json({ error: 'Send { spec } or { specs: [...] }.' });
+        return;
+      }
+      const bucket = diagramBucketFor(req.uid!);
+      if (!bucket.tryConsume(Math.max(1, Math.min(20, specs.length)))) {
+        res.status(429).json({ error: 'Too many diagram requests. Try again shortly.' });
+        return;
+      }
+      res.json(await diagramService.generateBatch(specs));
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || 'Could not generate diagrams.' });
+    }
+  });
+
+  /* ---------- Guest access firewall & appeals ---------- */
+
+  const guestService = new GuestAccessService({
+    store: new DrizzleGuestStore(),
+    aiReview: async (prompt) => {
+      const response = await completeJsonWithFallback<Record<string, unknown>>({
+        task: 'general_reasoning',
+        prompt,
+        systemPrompt: 'You are a fair school appeal reviewer. Return strict JSON only.',
+        temperature: 0,
+        maxTokens: 400,
+      });
+      return response.data;
+    },
+  });
+
+  const readGuestCookie = (header: string | undefined): string | null => {
+    if (!header) return null;
+    for (const part of header.split(';')) {
+      const [key, ...rest] = part.trim().split('=');
+      if (key === 'pt_guest') return rest.join('=');
+    }
+    return null;
+  };
+  const verifyGuest = async (header: string | undefined): Promise<string | null> => {
+    const token = readGuestCookie(header);
+    if (!token) return null;
+    const result = await verifyGuestCookie(token, guestService.cookieSecret);
+    return result.ok ? result.guestUid : null;
+  };
+
+  app.post('/api/guest/session', async (req, res) => {
+    try {
+      const result = await guestService.startSession({
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        guestUidFromCookie: (await verifyGuest(req.headers.cookie)) || undefined,
+        guestUidFromClient: typeof req.body?.guestUid === 'string' ? req.body.guestUid : undefined,
+        deviceFingerprint:
+          typeof req.body?.deviceFingerprint === 'string' ? req.body.deviceFingerprint : undefined,
+      });
+      res.setHeader('Set-Cookie', result.cookieHeader);
+      const { matchedGuestUids: _matched, ...safeDecision } = result.decision;
+      res.status(result.statusCode).json({ ...result, decision: safeDecision });
+    } catch {
+      res.status(500).json({ error: 'Could not open a guest session.' });
+    }
+  });
+
+  app.get('/api/guest/status', async (req, res) => {
+    try {
+      const guestUid =
+        (await verifyGuest(req.headers.cookie)) ||
+        (typeof req.query.guestUid === 'string' ? req.query.guestUid : '');
+      if (!guestUid) {
+        res.status(400).json({ error: 'No guest session found.' });
+        return;
+      }
+      const result = await guestService.getStatus(guestUid);
+      res.status(result.statusCode).json(result);
+    } catch {
+      res.status(500).json({ error: 'Could not read the guest session.' });
+    }
+  });
+
+  app.post('/api/guest/appeal', async (req, res) => {
+    try {
+      const guestUid =
+        (await verifyGuest(req.headers.cookie)) ||
+        (typeof req.body?.guestUid === 'string' ? req.body.guestUid : '');
+      if (!guestUid) {
+        res.status(400).json({ error: 'A guest session is required.' });
+        return;
+      }
+      const result = await guestService.submitAppeal({
+        guestUid,
+        appealText: String(req.body?.appealText || req.body?.reason || ''),
+      });
+      res.status(result.statusCode).json(result);
+    } catch {
+      res.status(500).json({ error: 'Could not review the appeal.' });
+    }
+  });
+
+  /* ---------- RBAC & admin management ---------- */
+
+  app.get('/api/admin/roles/me', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      res.json({ actor: await loadRbacActor(req) });
+    } catch {
+      res.status(500).json({ error: 'Could not load your role.' });
+    }
+  });
+
+  app.get('/api/admin/roles', requireAuth, requireRole('sub_admin'), async (req: RbacRequest, res) => {
+    const actor = req.rbacActor!;
+    if (actor.role === 'sub_admin' && !hasPermission(actor, 'can_view_audit_logs')) {
+      res.status(403).json({ error: 'Forbidden: no permission to view the admin panel.' });
+      return;
+    }
+    try {
+      const search = typeof req.query.search === 'string' ? req.query.search : '';
+      res.json({ actor, users: await listRoleAssignments(search) });
+    } catch {
+      res.status(500).json({ error: 'Could not list users.' });
+    }
+  });
+
+  const adminService = new AdminService(new DrizzleAdminStore());
+
+  app.post('/api/admin/roles/assign', requireAuth, requireRole('admin'), async (req: RbacRequest, res) => {
+    try {
+      const result = await adminService.assignRole(req.rbacActor!, req.body || {});
+      res.status(result.statusCode).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Could not update the role.' });
+    }
+  });
+
+  app.get('/api/admin/appeals', requireAuth, requirePermission('can_review_appeals'), async (req: RbacRequest, res) => {
+    try {
+      const result = await adminService.listAppeals(req.rbacActor!);
+      res.status(result.statusCode).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Could not load appeals.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/appeals/override',
+    requireAuth,
+    requirePermission('can_review_appeals'),
+    async (req: RbacRequest, res) => {
+      try {
+        const result = await adminService.overrideAppeal(req.rbacActor!, {
+          appealId: String(req.body?.appealId || ''),
+          approved: req.body?.approved,
+          note: req.body?.note,
+        });
+        res.status(result.statusCode).json(result.body);
+      } catch {
+        res.status(500).json({ error: 'Could not override the appeal.' });
+      }
+    },
+  );
+
+  app.get('/api/admin/audit-logs', requireAuth, requirePermission('can_view_audit_logs'), async (req: RbacRequest, res) => {
+    try {
+      const result = await adminService.listAudit(req.rbacActor!, {
+        action: typeof req.query.action === 'string' ? req.query.action : undefined,
+        actorUid: typeof req.query.actorUid === 'string' ? req.query.actorUid : undefined,
+      });
+      res.status(result.statusCode).json(result.body);
+    } catch {
+      res.status(500).json({ error: 'Could not load audit logs.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/guests/:guestUid/restriction',
+    requireAuth,
+    requirePermission('can_restrict_or_unban_users'),
+    async (req: RbacRequest, res) => {
+      const guestUid = String(req.params.guestUid || '');
+      const status = req.body?.status === 'restricted' ? 'restricted' : 'active';
+      const reason = String(req.body?.reason || '').slice(0, 300);
+      try {
+        const guestStore = new DrizzleGuestStore();
+        const identity = await guestStore.getIdentity(guestUid);
+        if (!identity) {
+          res.status(404).json({ error: 'Guest not found.' });
+          return;
+        }
+        await guestStore.updateIdentity(guestUid, {
+          status,
+          restrictionReason: status === 'restricted' ? reason : '',
+          temporaryPassUntilMs: status === 'restricted' ? identity.temporaryPassUntilMs : null,
+        });
+        await appendAdminAuditLog(
+          buildAuditEntry({
+            actor: { uid: req.rbacActor!.uid, role: req.rbacActor!.role },
+            targetUid: guestUid,
+            action: status === 'restricted' ? 'guest_restricted' : 'guest_unrestricted',
+            detail: { reason },
+          }),
+        );
+        res.json({ ok: true, guestUid, status });
+      } catch {
+        res.status(500).json({ error: 'Could not update the guest restriction.' });
+      }
+    },
+  );
 
   /* ---------- Unmatched API JSON Fallback & Static SPA / Vite Middleware ---------- */
 

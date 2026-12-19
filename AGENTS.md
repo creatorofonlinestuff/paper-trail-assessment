@@ -1,0 +1,71 @@
+# Papertrail Assessment - Project AGENTS.md
+
+## What this repo is
+
+React 19 + Vite frontend with an Express API (`server.ts`), Drizzle/PostgreSQL data
+layer, a Python AI backend on Vercel, and a Java-based PaperTrail Lockdown kiosk.
+AI is a co-pilot: teachers approve every generated paper, grade and return.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Express + Vite dev server (`tsx server.ts`) |
+| `npm run build` | Production Vite build |
+| `npm run lint` | `tsc --noEmit` (must be clean) |
+| `npm test` | Full TypeScript test suite (`tsx --test "src/**/*.test.ts"`) |
+| `npm run test:python` | Python AI backend tests (unittest) |
+| `npm run test:lockdown:web` | Lockdown web-vault tests |
+| `npm run lockdown:test` | Java JUnit + web vault tests |
+| `npm run lockdown:run` | Build and launch the lockdown kiosk |
+| `vercel --prod --yes` | Deploy to https://paper-trail-assessment.vercel.app |
+
+## Architecture
+
+- `docs/ARCHITECTURE_FAILOVER.md` - layers, Vercel topology, auth/DB failover.
+- `docs/API_CONTRACTS.md` - strict JSON payloads and error shapes.
+- `src/lib/contracts/apiContracts.ts` - Zod contracts; validate with `validateContract`.
+- `src/lib/resilience/` - auth failover (primary -> cached JWKS -> offline session),
+  database failover (primary -> encrypted snapshot -> reconciliation), circuit breaker.
+- `src/lib/aiPaperAccessPolicy.ts` - backend always sees the paper; the AI coach is
+  teacher-gated (`full` / `objectives_only` / `none`).
+- `src/lib/curriculum/` - framework meta-schema, aggregation, prompt compiler.
+- `src/lib/debate/` - formats (WSDC/BP/Public Forum), round engine, flow sheet,
+  speech analytics, rubric adjudication, nuanced grading engine.
+- `python/ai_backend/` - deployed Python AI backend (`api/ai_integrations.py`).
+- `lockdown-app/` - Java kiosk + HTML/CSS/JS exam shell + AES-256 vaults.
+
+## API surface (main Node app)
+
+- `/api/cloud/*` - workspace, attempts, return-with-timer, revision diff, analytics.
+- `/api/exam/*` - SEB-verified exam bundle delivery.
+- `/api/seb/*` - SEB config, launch tickets, redeem.
+- `/api/ai/debate-grade` - authenticated debate grading (contract-validated).
+- `/api/platform/resilience` - failover tiers and paper-access policy summary.
+- Python function: `/api/ai_integrations` (`?action=health|review|requests|best-fit|stats`).
+
+## Environment variable names
+
+`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`,
+`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `YOUTUBE_API_KEY`,
+`APP_URL`, `SESSION_SECRET`, `ADMIN_EMAILS`, `SEB_BROWSER_EXAM_KEY`,
+`POSTGRES_URL` / `DATABASE_URL`, Supabase keys (`SUPABASE_URL`,
+`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `VITE_SUPABASE_URL`,
+`VITE_SUPABASE_PUBLISHABLE_KEY`), `PT_AI_LOG_SECRET`, `PT_AI_LOG_ADMIN_TOKEN`,
+`PT_LOCKDOWN_SECRET`, `PT_TEACHER_KEY`, `DEBATE_REASONING_MODELS`.
+
+Never commit values. Add them with `vercel env add <NAME> production`.
+
+## Conventions
+
+- No comments unless they explain non-obvious intent.
+- Pure, deterministic engines in `src/lib/*` with colocated `*.test.ts`.
+- React components in `src/components`, PascalCase; UI primitives from `./UI`.
+- Database changes: update `src/db/schema.ts` AND the DDL in `src/db/index.ts`.
+- Respect teacher sovereignty and paper-access policy in every AI feature.
+
+## Current open work
+
+- Unique per-student variants, custom stakes and the teacher approval queue.
+- Wiring auth/DB failover into every route.
+- Parent/coordinator portals and the criterion gradebook.

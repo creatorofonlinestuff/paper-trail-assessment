@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Clock3, Moon, Sun, Sunrise, Sunset } from 'lucide-react';
-import { formatClockBadge, resolveTimeGreeting, timeOfDayIconKey } from '../lib/timeGreeting';
+import { buildPersonalizedGreeting, formatClockBadge } from '../lib/timeGreeting';
+import { activeAttemptKey, readLocalJson } from '../lib/storageUtils';
 
 const GREETING_ICONS = {
   sunrise: Sunrise,
@@ -10,14 +11,23 @@ const GREETING_ICONS = {
 } as const;
 
 /**
- * Hydration-safe greeting banner.
+ * Hydration-safe, phase-aware greeting banner.
  *
- * `now` starts as null so the very first render (server or client) is identical;
- * the real clock is only read inside useEffect after mount. That keeps SSR and
- * client markup in sync even when the server timezone differs from the browser.
+ * `now` starts as null so the first render is identical on server and client;
+ * the clock is only read inside useEffect. The banner also picks up an open
+ * attempt from local storage so the greeting reflects the app's actual state.
  */
-export function TimeGreetingBanner({ name }: { name?: string }) {
+export function TimeGreetingBanner({
+  name,
+  role,
+  userId,
+}: {
+  name?: string;
+  role?: 'teacher' | 'student';
+  userId?: string;
+}) {
   const [now, setNow] = useState<Date | null>(null);
+  const [hasActivePaper, setHasActivePaper] = useState(false);
 
   useEffect(() => {
     const tick = () => setNow(new Date());
@@ -26,24 +36,49 @@ export function TimeGreetingBanner({ name }: { name?: string }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const greeting = now ? resolveTimeGreeting(now.getHours(), now.getMinutes()) : null;
-  const Icon = GREETING_ICONS[timeOfDayIconKey(greeting || 'Good morning')];
-  const firstName = String(name || '').trim().split(/\s+/)[0] || '';
+  useEffect(() => {
+    if (!userId) return;
+    const check = () => setHasActivePaper(Boolean(readLocalJson(activeAttemptKey(userId))));
+    check();
+    const timer = window.setInterval(check, 15_000);
+    return () => window.clearInterval(timer);
+  }, [userId]);
+
+  const greeting = now
+    ? buildPersonalizedGreeting({
+        name,
+        role,
+        hasActivePaper,
+        hour: now.getHours(),
+        minute: now.getMinutes(),
+      })
+    : null;
+  const Icon = GREETING_ICONS[greeting?.iconKey || 'sunrise'];
   const clockText = now ? formatClockBadge(now) : '--:--:--';
+  const progressPercent = Math.round((greeting?.dayProgress ?? 0) * 100);
 
   return (
-    <section className="dashboard-greeting" aria-label="Time-of-day greeting">
+    <section
+      className={`dashboard-greeting greeting-accent-${greeting?.accent || 'day'}`}
+      aria-label="Time-of-day greeting"
+    >
       <div className="dashboard-greeting-copy">
         <span className="dashboard-greeting-icon" aria-hidden="true">
           <Icon size={17} />
         </span>
-        <div>
-          <strong>
-            {greeting || 'Welcome back'}
-            {greeting && firstName ? `, ${firstName}` : ''}
-          </strong>
+        <div className="dashboard-greeting-body">
+          <div className="dashboard-greeting-line">
+            <strong>{greeting?.fullSalutation || 'Welcome back'}</strong>
+            {greeting && <span className="dashboard-greeting-phase">{greeting.phaseLabel}</span>}
+          </div>
           <span className="dashboard-greeting-sub">
-            {greeting ? 'Here is where your day of teaching and learning picks up.' : 'Your workspace is ready.'}
+            {greeting ? greeting.headline : 'Your workspace is ready.'}
+          </span>
+          <span className="dashboard-greeting-context">
+            {greeting ? greeting.subline : 'Here is where your day of teaching and learning picks up.'}
+          </span>
+          <span className="dashboard-day-arc" aria-hidden="true" title={`${progressPercent}% of the day`}>
+            <span className="dashboard-day-arc-fill" style={{ width: `${progressPercent}%` }} />
           </span>
         </div>
       </div>

@@ -99,6 +99,7 @@ import {
 } from '../lib/lockdownMode';
 import { resolveReturnedRevision, type ReturnedRevisionInfo } from '../lib/attemptReturn';
 import { useExamIntegrity } from '../hooks/useExamIntegrity';
+import { defaultExamDraftStore, type ExamDraft } from '../lib/storage/examDraftStore';
 import { LockdownBar, LockdownOverlay } from './LockdownBar';
 import { TimerChip } from './TimerChip';
 import { AnimatedCheckBadge } from './AnimatedCheckBadge';
@@ -328,12 +329,14 @@ export function StudentPortal({
             .submitAttempt(storedAttemptId, false, Boolean(storedAttempt?.ownerPreview))
             .catch(() => {});
           removeLocalValue(attemptDraftKey(storedAttemptId));
+          defaultExamDraftStore().clear(storedAttemptId);
           removeLocalValue(activeAttemptKey(profile.id, data?.assessment_id || targetAssessmentKey));
           if (!targetAssessmentKey) removeLocalValue(activeAttemptKey(profile.id));
           setAttemptsVersion((v) => v + 1);
         } else {
           console.info('[StudentPortal] Clearing completed/stale cached attempt:', storedAttemptId, data?.status);
           removeLocalValue(attemptDraftKey(storedAttemptId));
+          defaultExamDraftStore().clear(storedAttemptId);
           removeLocalValue(activeAttemptKey(profile.id, data?.assessment_id || targetAssessmentKey));
           if (!targetAssessmentKey) removeLocalValue(activeAttemptKey(profile.id));
         }
@@ -2828,7 +2831,7 @@ function StudentHome({
                   <span>
                     {displayPreview.focus_lock_enabled !== false
                       ? `Leaving the exam window is recorded and locks after ${displayPreview.max_focus_warnings ?? 3} exits until unlocked by your teacher.`
-                      : 'Focus telemetry is monitored during your session.'}{' '}
+                      : 'Focus activity is monitored during your session.'}{' '}
                     {displayPreview.block_clipboard !== false ? 'Copy/paste and developer shortcuts are disabled.' : ''}
                   </span>
                   {displayPreview.delivery_mode === 'seb' && !workspace.isDemo && sebConfigPath && (
@@ -3376,7 +3379,9 @@ function ExamAttempt({
   const saveDirtyRef = useRef<(() => Promise<boolean>) | null>(null);
   const persistDraftRef = useRef<((qId?: string) => void) | null>(null);
   const examScreenRef = useRef<HTMLDivElement | null>(null);
-  const scrollTopRef = useRef(Number(readLocalJson(attemptDraftKey(attempt.id))?.scrollTop || 0));
+  const examDraftStoreRef = useRef(defaultExamDraftStore());
+  const initialSavedDraftRef = useRef<ExamDraft | null>(examDraftStoreRef.current.read(attempt.id));
+  const scrollTopRef = useRef(Number(initialSavedDraftRef.current?.scrollTop || 0));
   const loaded = useRef(false);
   const timeUpShownRef = useRef(false);
   const firedAlertsRef = useRef<Set<number>>(new Set());
@@ -3406,7 +3411,7 @@ function ExamAttempt({
       .getExamBundle(attempt.id, attempt, ownerPreview)
       .then((bundle) => {
         if (!alive) return;
-        const savedDraft = readLocalJson(attemptDraftKey(attempt.id));
+        const savedDraft = initialSavedDraftRef.current;
         setAssessment(bundle.assessment);
         const attemptQuestions = bundle.questions || [];
         setQuestions(attemptQuestions);
@@ -3469,7 +3474,7 @@ function ExamAttempt({
           });
         }
         setSubmitted(bundle.attempt?.status === 'submitted' || attempt.status === 'submitted');
-        writeLocalJson(attemptDraftKey(attempt.id), {
+        examDraftStoreRef.current.write(attempt.id, {
           currentQuestionId: savedDraft?.currentQuestionId || attemptQuestions[0]?.id || null,
           answers: nextAnswers,
           pendingQuestionIds: pendingIds,
@@ -3502,14 +3507,14 @@ function ExamAttempt({
   }, [attempt, workspace, ownerPreview]);
 
   const persistDraft = (currentQuestionId = questions[current]?.id) => {
-    const stored = writeLocalJson(attemptDraftKey(attempt.id), {
+    const stored = examDraftStoreRef.current.write(attempt.id, {
       currentQuestionId: currentQuestionId || null,
       answers: answersRef.current,
       pendingQuestionIds: Array.from(dirty.current),
       scrollTop: scrollTopRef.current,
       updatedAt: new Date().toISOString(),
     });
-    if (!stored) setNotice('This browser could not store a local recovery copy. Keep this page open while you work.');
+    if (!stored.ok) setNotice('This browser could not store a local recovery copy. Keep this page open while you work.');
   };
   persistDraftRef.current = persistDraft;
 
@@ -3634,6 +3639,7 @@ function ExamAttempt({
         dirty.current.clear();
         telemetryDirtyRef.current.clear();
         removeLocalValue(attemptDraftKey(attempt.id));
+        examDraftStoreRef.current.clear(attempt.id);
         const scopedAssessmentId = assessment?.id || attempt.assessment_id;
         if (scopedAssessmentId) {
           removeLocalValue(activeAttemptKey(studentId || attempt.student_id, scopedAssessmentId));
@@ -4630,7 +4636,7 @@ function ExamAttempt({
             </div>
             <div
               className="exam-topbar-integrity"
-              title="Tamper-evident hash chain over your answer snapshots, computed locally"
+              title="A private edit history that is checked for tampering, computed on your device"
             >
               <ShieldCheck size={12} />
               <span>
@@ -4977,7 +4983,7 @@ function ExamAttempt({
                   ? 'Papertrail lockdown'
                   : assessment?.delivery_mode === 'external'
                     ? 'Custom lockdown app'
-                    : 'Browser mode · telemetry on'}
+                    : 'Browser mode · activity checks on'}
             </span>
             {!workspace.isDemo && (
               <span className="lockdown-status-badge tone-success">

@@ -3270,7 +3270,7 @@ export function Builder({
         {activeCell === 'questions' && !lockQuestions && questions.length <= 2 && !String(questions[0]?.prompt || '').trim() && (
           <div className="studio-quickstart-strip">
             <span>
-              <strong>Step 1:</strong> Type your paper title above &amp; add questions (or ask AI Architect on the right)
+              <strong>Step 1:</strong> Type your paper title above &amp; add questions (or ask Build Paper on the right)
             </span>
             <span>
               <strong>Step 2:</strong> Use Math / Table / Diagram tools or click <strong>Math &amp; Table Guide</strong> above
@@ -3285,7 +3285,7 @@ export function Builder({
           <div className="blank-rescue-bar" role="region" aria-label="Quick start assistant">
             <div>
               <strong>Not sure where to start?</strong>
-              <span> Load a ready-made 3-item section template or let the AI Architect draft from your topic.</span>
+              <span> Load a ready-made 3-item section template or let Build Paper draft from your topic.</span>
             </div>
             <div className="blank-rescue-actions">
               <Button type="button" variant="secondary" onClick={applyStarterTemplate}>
@@ -3301,7 +3301,7 @@ export function Builder({
                   setTimeout(() => importTextareaRef.current?.focus(), 60);
                 }}
               >
-                <Sparkles size={14} /> Open AI Architect
+                <Sparkles size={14} /> Open Build Paper
               </Button>
               <button
                 type="button"
@@ -3351,9 +3351,9 @@ export function Builder({
                     type="button"
                     variant="quiet"
                     onClick={() => setScriberOpen((o) => !o)}
-                    title="Toggle AI Scriber panel"
+                    title="Toggle Write With AI panel"
                   >
-                    <Sparkles size={14} /> {scriberOpen ? 'Hide AI' : 'AI Scribe'}
+                    <Sparkles size={14} /> {scriberOpen ? 'Hide' : 'Write With AI'}
                   </Button>
                 </div>
               </div>
@@ -3557,12 +3557,12 @@ export function Builder({
               </div>
 
               {rigorReport.gradableCount > 0 && (
-                <div className="builder-rigor-strip" aria-label="Paper rigor calibration summary">
+                <div className="builder-rigor-strip" aria-label="Paper difficulty summary">
                   <span>
-                    <strong>Rigor Calibration:</strong> {rigorReport.rigorScore}/100 ({rigorReport.tierLabel})
+                    <strong>Difficulty Balance:</strong> {rigorReport.rigorScore}/100 ({rigorReport.tierLabel})
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>Higher-order marks: {rigorReport.higherOrderShare}%</span>
+                  <span aria-hidden="true">A�</span>
+                  <span>Deep Thinking %: {rigorReport.higherOrderShare}%</span>
                   <span aria-hidden="true">·</span>
                   <span>Markschemes: {rigorReport.markschemeCoverage}%</span>
                   <span aria-hidden="true">·</span>
@@ -5973,7 +5973,7 @@ export function Builder({
                         setForm({ ...form, delivery_mode: next === 'custom' ? 'external' : next });
                       }}
                     >
-                      <option value="browser">Normal mode (standard browser + anti-cheat telemetry)</option>
+                        <option value="browser">Normal mode (standard browser + activity checks)</option>
                       <option value="focus">Papertrail Lockdown (full screen + focus + shortcut guard)</option>
                       <option value="seb">Safe Exam Browser (SEB kiosk + cryptographic verification)</option>
                       <option value="custom">Custom Lockdown App (app signature + signed handshake)</option>

@@ -118,6 +118,7 @@ import { BulkExportModal } from './BulkExportModal';
 import { SubjectManager } from './SubjectManager';
 import { CurriculumBoardStudio } from './CurriculumBoardStudio';
 import { DebateStudio } from './DebateStudio';
+import { LangLitStudio } from './LangLitStudio';
 import { AdminRolesPanel } from './AdminRolesPanel';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
 import { LibraryImportCenter } from './LibraryImportCenter';
@@ -339,6 +340,7 @@ export function TeacherPortal({
     ['subjects', 'Subject Manager', BookOpen],
     ['curriculum', 'Curriculum Boards', GraduationCap],
     ['debate', 'Debate Lab', Mic],
+    ['langlit', 'Lang & Lit', BookOpen],
     ...(adminRole !== 'member'
       ? ([['admin_roles', 'Admin & Roles', ShieldCheck]] as Array<[string, string, React.ComponentType<{ size?: number }>]>)
       : []),
@@ -667,6 +669,7 @@ export function TeacherPortal({
           )}
           {tab === 'curriculum' && <CurriculumBoardStudio />}
           {tab === 'debate' && <DebateStudio />}
+          {tab === 'langlit' && <LangLitStudio />}
           {tab === 'admin_roles' && <AdminRolesPanel workspace={workspace} />}
           {tab === 'submissions' && (
             <SubmissionsPanel

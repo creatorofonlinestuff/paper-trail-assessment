@@ -1067,7 +1067,7 @@ export function AnalyticsPanel({
         <div className="adaptive-diagnosis-head">
           <div>
             <span className="adaptive-kicker">
-              Current Profile · {showingSampleCohort ? 'Calibration sample (grade papers to replace with live telemetry)' : 'Live workspace telemetry'}
+              Current Profile · {showingSampleCohort ? 'Calibration sample (grade papers to replace with live activity)' : 'Live workspace activity'}
             </span>
             <h2>{adaptive.quadrant.label}</h2>
             <p>{adaptive.quadrant.summary}</p>

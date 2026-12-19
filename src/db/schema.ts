@@ -622,6 +622,14 @@ export const securityVaults = pgTable('security_vaults', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const joinCodeRedemptions = pgTable('join_code_redemptions', {
+  code: text('code').primaryKey(),
+  signature: text('signature').notNull().default(''),
+  consumedBy: text('consumed_by').notNull().default(''),
+  expiresAt: timestamp('expires_at'),
+  usedAt: timestamp('used_at').defaultNow().notNull(),
+});
+
 export const subjectsRelations = relations(subjects, ({ many }) => ({  criteria: many(criteria),
   assessments: many(assessments),
 }));

@@ -144,6 +144,8 @@ import {
   listSecurityVaults,
   toSummary,
 } from './src/db/securityVaultRepositories.ts';
+import { consumeJoinCode } from './src/lib/security/joinCodeConsumption.ts';
+import { DrizzleJoinCodeRedemptionStore } from './src/db/joinCodeRepositories.ts';
 import {
   generateSvgDiagramSvg,
   synthesizeCustomExamPaper,
@@ -7814,6 +7816,21 @@ async function startServer() {
       res.status(removed ? 200 : 404).json(removed ? { ok: true } : { error: 'Locked exam not found.' });
     } catch {
       res.status(500).json({ error: 'Could not delete the vault.' });
+    }
+  });
+
+  const joinCodeStore = new DrizzleJoinCodeRedemptionStore();
+  app.post('/api/security/join-codes/consume', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const result = await consumeJoinCode({
+        store: joinCodeStore,
+        token: String(req.body?.token || ''),
+        secret: securitySigningSecret,
+        consumedBy: req.uid!,
+      });
+      res.status(result.statusCode).json(result);
+    } catch {
+      res.status(500).json({ error: 'Could not redeem the join code.' });
     }
   });
 

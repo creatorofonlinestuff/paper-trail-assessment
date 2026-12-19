@@ -252,7 +252,8 @@ export async function ensureDatabaseSchema(): Promise<void> {
           AND to_regclass('public.guest_appeals') IS NOT NULL
           AND to_regclass('public.user_role_assignments') IS NOT NULL
           AND to_regclass('public.admin_audit_logs') IS NOT NULL
-          AND to_regclass('public.security_vaults') IS NOT NULL AS ready;
+          AND to_regclass('public.security_vaults') IS NOT NULL
+          AND to_regclass('public.join_code_redemptions') IS NOT NULL AS ready;
       `);
       if (checkRes.rows[0]?.ready) {
         return;
@@ -734,6 +735,13 @@ export async function ensureDatabaseSchema(): Promise<void> {
           not_after TIMESTAMP,
           created_at TIMESTAMP NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE TABLE IF NOT EXISTS join_code_redemptions (
+          code TEXT PRIMARY KEY,
+          signature TEXT NOT NULL DEFAULT '',
+          consumed_by TEXT NOT NULL DEFAULT '',
+          expires_at TIMESTAMP,
+          used_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
       ];
 

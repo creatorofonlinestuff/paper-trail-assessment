@@ -255,7 +255,7 @@ export function DebateStudio() {
           <h1>Debate Lab</h1>
           <p>
             Format-enforced round engine with protected time, POI mechanics, structured flowing,
-            speech analytics and rubric adjudication.
+            speech analytics and a rubric-based grading guide.
           </p>
         </div>
         <span className="curriculum-chip">
@@ -535,7 +535,7 @@ export function DebateStudio() {
           <section className="section-card">
             <div className="section-heading">
               <div>
-                <h2>Rubric adjudication</h2>
+                <h2>Grading guide</h2>
                 <p>Score each speaker on Matter 40 / Manner 40 / Method 20.</p>
               </div>
               <Button type="button" onClick={() => setShowBallot(true)}>

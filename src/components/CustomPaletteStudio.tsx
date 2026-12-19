@@ -384,6 +384,30 @@ export function CustomPaletteStudio({
     setNoticeTone('success');
   };
 
+  const handleEditSaved = (item: PersistedCustomTheme) => {
+    setActivePreview(
+      solveSemanticContrast({
+        ...activePreview,
+        id: item.id,
+        name: item.name,
+        subtitle: item.subtitle || 'Editing a saved palette',
+        mode: item.mode === 'light' ? 'light' : 'dark',
+        source: 'manual',
+        canvas: item.canvas,
+        surface: item.surface,
+        primary: item.primary || item.accent,
+        secondary: item.secondary || activePreview.secondary,
+        accent: item.accent,
+        text: item.ink,
+        success: item.success || activePreview.success,
+        warning: item.warning || activePreview.warning,
+        error: item.error || activePreview.error,
+      }),
+    );
+    setNotice(`Editing "${item.name}". Tweak colours or rename it, then Apply to workspace to update it in place.`);
+    setNoticeTone('success');
+  };
+
   const handleApplySaved = (item: PersistedCustomTheme) => {
     const legacyDef: CustomPaletteDefinition = {
       id: item.id,
@@ -1225,6 +1249,17 @@ export function CustomPaletteStudio({
           </div>
         )}
 
+        <div className="palette-name-editor">
+          <label htmlFor="palette-name-input">Palette name</label>
+          <input
+            id="palette-name-input"
+            value={activePreview.name}
+            maxLength={64}
+            onChange={(event) => setActivePreview({ ...activePreview, name: event.target.value })}
+          />
+          <span className="muted small-note">Renaming here updates the dropdown when you apply.</span>
+        </div>
+
         <div className="palette-action-footer">
           <div className="folder-upload-actions">
             <Button
@@ -1307,6 +1342,9 @@ export function CustomPaletteStudio({
                   {item.mode} · {new Date(item.updatedAt).toLocaleDateString()}
                 </span>
                 <div className="saved-palette-actions">
+                  <button type="button" onClick={() => handleEditSaved(item)}>
+                    Edit
+                  </button>
                   <button type="button" onClick={() => handleApplySaved(item)}>
                     Use
                   </button>

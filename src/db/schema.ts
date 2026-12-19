@@ -609,6 +609,19 @@ export const adminAuditLogs = pgTable('admin_audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const securityVaults = pgTable('security_vaults', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  assessmentId: text('assessment_id'),
+  label: text('label').notNull().default(''),
+  envelopeJson: jsonb('envelope_json').$type<Record<string, any>>().notNull(),
+  passwordHash: text('password_hash').notNull(),
+  notBefore: timestamp('not_before'),
+  notAfter: timestamp('not_after'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const subjectsRelations = relations(subjects, ({ many }) => ({  criteria: many(criteria),
   assessments: many(assessments),
 }));

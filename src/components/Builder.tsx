@@ -188,6 +188,7 @@ import { TeksAlignmentChecker, type TeksAlignmentBlueprintState } from './TeksAl
 import { type CopyPaperDraftPayload } from './CopyPaperModal';
 import { QuickTimerPicker, type UndoTimingSnapshot } from './QuickTimerPicker';
 import { YouTubeMediaPicker } from './YouTubeMediaPicker';
+import { SecurityVaultDrawer } from './SecurityVaultDrawer';
 import { generateSvgDiagramSvg } from '../lib/customExamGeneratorEngine';
 import { type ResponseDiffItem } from '../lib/diffAuditEngine';
 import {
@@ -5601,6 +5602,11 @@ export function Builder({
         {/* CELL 2: SETTINGS, CODE ACCESS & SAFE EXAM BROWSER LOCKDOWN */}
         {activeCell === 'settings' && (
           <div className="studio-cell-2">
+            <SecurityVaultDrawer
+              workspace={workspace}
+              assessmentId={(form as any).id}
+              assessmentTitle={form.title}
+            />
             <section className="section-card">
               <div className="section-heading">
                 <div>

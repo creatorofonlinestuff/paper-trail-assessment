@@ -34,6 +34,9 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 - `src/lib/curriculum/` - framework meta-schema, aggregation, prompt compiler.
 - `src/lib/debate/` - formats (WSDC/BP/Public Forum), round engine, flow sheet,
   speech analytics, rubric adjudication, nuanced grading engine.
+- `src/lib/security/` - CSPRNG credential generator, AES-256-GCM exam vault,
+  PBKDF2-SHA512 password verifiers.
+- `src/lib/storage/safeLocalStore.ts` - versioned, self-healing localStorage.
 - `python/ai_backend/` - deployed Python AI backend (`api/ai_integrations.py`),
   including the debate analyzer served by `api/py/debate_analyzer.py`.
 - `lockdown-app/` - Java kiosk + HTML/CSS/JS exam shell + AES-256 vaults.
@@ -50,6 +53,7 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 - `/api/seb/*` - SEB config, launch tickets, redeem.
 - `/api/ai/debate-grade` - authenticated debate grading (contract-validated).
 - `/api/platform/resilience` - failover tiers and paper-access policy summary.
+- `/api/security/*` - credential generation, encrypted exam vault lock/unlock.
 - Python function: `/api/ai_integrations` (`?action=health|review|requests|best-fit|stats`).
 
 ## Environment variable names

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import http from 'http';
 import fs from 'fs';
@@ -124,6 +125,25 @@ import { appendAdminAuditLog, listRoleAssignments } from './src/db/rbacRepositor
 import { buildAuditEntry, hasPermission } from './src/lib/rbac.ts';
 import { AdminService } from './src/server/adminService.ts';
 import { DrizzleAdminStore } from './src/db/adminRepositories.ts';
+import {
+  generateExamPassword,
+  generatePassphrase,
+  generateStudentPinBatch,
+} from './src/lib/security/credentialGenerator.ts';
+import {
+  VaultError,
+  decryptVaultPayload,
+  encryptVaultPayload,
+  hashPassword,
+  verifyPassword,
+} from './src/lib/security/passwordVault.ts';
+import {
+  createSecurityVault,
+  deleteSecurityVault,
+  getSecurityVault,
+  listSecurityVaults,
+  toSummary,
+} from './src/db/securityVaultRepositories.ts';
 import {
   generateSvgDiagramSvg,
   synthesizeCustomExamPaper,
@@ -7630,6 +7650,172 @@ async function startServer() {
       }
     },
   );
+
+  /* ---------- Security: credential generation & encrypted exam vault ---------- */
+
+  const securitySigningSecret =
+    process.env.PT_JOIN_CODE_SECRET ||
+    process.env.SESSION_SECRET ||
+    crypto
+      .createHash('sha256')
+      .update(`papertrail-join-code:${process.env.VERCEL_URL || 'local'}:${process.env.K_SERVICE || ''}`)
+      .digest('hex');
+  const securityBuckets = new Map<string, TokenBucket>();
+  const securityBucketFor = (uid: string) => {
+    let bucket = securityBuckets.get(uid);
+    if (!bucket) {
+      bucket = new TokenBucket({ capacity: 30, refillPerSecond: 0.5 });
+      securityBuckets.set(uid, bucket);
+    }
+    return bucket;
+  };
+
+  app.post('/api/security/generate-password', requireAuth, (req: AuthedRequest, res) => {
+    if (!securityBucketFor(req.uid!).tryConsume()) {
+      res.status(429).json({ error: 'Too many security requests. Try again shortly.' });
+      return;
+    }
+    const mode = String(req.body?.mode || 'password');
+    try {
+      if (mode === 'passphrase') {
+        res.json({
+          ok: true,
+          mode,
+          ...generatePassphrase({
+            words: Number(req.body?.words) || 5,
+            separator: typeof req.body?.separator === 'string' ? req.body.separator : '-',
+            capitalize: Boolean(req.body?.capitalize),
+            injectNumber: req.body?.injectNumber !== false,
+          }),
+        });
+        return;
+      }
+      if (mode === 'join_codes') {
+        const batch = generateStudentPinBatch({
+          count: Number(req.body?.count) || 10,
+          secret: securitySigningSecret,
+          prefix: typeof req.body?.prefix === 'string' ? req.body.prefix : 'PT',
+          expiresAtMs: Number(req.body?.expiresAtMs) || undefined,
+          segments: Number(req.body?.segments) || 2,
+          segmentLength: Number(req.body?.segmentLength) || 4,
+        });
+        res.json({
+          ok: true,
+          mode,
+          expiresAtMs: batch.expiresAtMs,
+          codes: batch.codes.map((entry) => ({
+            code: entry.code,
+            token: entry.token,
+            expiresAtMs: entry.expiresAtMs,
+          })),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        mode: 'password',
+        ...generateExamPassword({
+          length: Number(req.body?.length) || 24,
+          includeUppercase: req.body?.includeUppercase !== false,
+          includeLowercase: req.body?.includeLowercase !== false,
+          includeNumbers: req.body?.includeNumbers !== false,
+          includeSymbols: req.body?.includeSymbols !== false,
+          excludeAmbiguous: Boolean(req.body?.excludeAmbiguous),
+        }),
+      });
+    } catch {
+      res.status(400).json({ error: 'Could not generate credentials with those options.' });
+    }
+  });
+
+  app.post('/api/security/vault/lock', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const rawPayload = req.body?.payload;
+      const payload =
+        typeof rawPayload === 'string' ? rawPayload : rawPayload && typeof rawPayload === 'object' ? rawPayload : null;
+      if (payload == null) {
+        res.status(400).json({ error: 'A paper or answer-key payload is required.' });
+        return;
+      }
+      if (JSON.stringify(payload).length > 2_000_000) {
+        res.status(413).json({ error: 'The vault payload is too large.' });
+        return;
+      }
+      const generated = !req.body?.password;
+      const password = generated
+        ? generateExamPassword({ length: 24, excludeAmbiguous: true }).password
+        : String(req.body.password);
+      if (password.length < 12 || password.length > 200) {
+        res.status(400).json({ error: 'Vault passwords must be 12-200 characters.' });
+        return;
+      }
+      const notBeforeMs = Number(req.body?.notBeforeMs) || 0;
+      const notAfterMs = req.body?.notAfterMs == null ? null : Number(req.body.notAfterMs);
+      if (notAfterMs != null && notAfterMs <= notBeforeMs) {
+        res.status(400).json({ error: 'The unlock window is invalid.' });
+        return;
+      }
+      const aad = `vault:${req.uid}:${String(req.body?.assessmentId || req.body?.label || 'general').slice(0, 200)}`;
+      const envelope = encryptVaultPayload(payload, password, { aad, notBeforeMs, notAfterMs });
+      const record = await createSecurityVault({
+        ownerUid: req.uid!,
+        assessmentId: req.body?.assessmentId,
+        label: req.body?.label,
+        envelope,
+        passwordHash: hashPassword(password),
+        notBeforeMs,
+        notAfterMs,
+      });
+      res.status(201).json({ ok: true, vault: toSummary(record), generatedPassword: generated ? password : undefined });
+    } catch {
+      res.status(500).json({ error: 'Could not lock the exam vault.' });
+    }
+  });
+
+  app.get('/api/security/vaults', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      res.json({ vaults: (await listSecurityVaults(req.uid!)).map(toSummary) });
+    } catch {
+      res.status(500).json({ error: 'Could not list your locked exams.' });
+    }
+  });
+
+  app.post('/api/security/vault/unlock', requireAuth, async (req: AuthedRequest, res) => {
+    const vaultId = String(req.body?.vaultId || '');
+    const password = String(req.body?.password || '');
+    if (!vaultId || !password) {
+      res.status(400).json({ error: 'vaultId and password are required.' });
+      return;
+    }
+    try {
+      const record = await getSecurityVault(req.uid!, vaultId);
+      if (!record) {
+        res.status(404).json({ error: 'Locked exam not found.' });
+        return;
+      }
+      if (!verifyPassword(password, record.passwordHash)) {
+        res.status(403).json({ error: 'Wrong password.', code: 'wrong-password' });
+        return;
+      }
+      const payload = decryptVaultPayload(record.envelope, password, { aad: record.envelope.aad });
+      res.json({ ok: true, vault: toSummary(record), payload });
+    } catch (error: any) {
+      if (error instanceof VaultError) {
+        res.status(error.statusCode).json({ error: error.message, code: error.code });
+        return;
+      }
+      res.status(500).json({ error: 'Could not unlock the vault.' });
+    }
+  });
+
+  app.delete('/api/security/vault/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const removed = await deleteSecurityVault(req.uid!, req.params.id);
+      res.status(removed ? 200 : 404).json(removed ? { ok: true } : { error: 'Locked exam not found.' });
+    } catch {
+      res.status(500).json({ error: 'Could not delete the vault.' });
+    }
+  });
 
   /* ---------- Unmatched API JSON Fallback & Static SPA / Vite Middleware ---------- */
 

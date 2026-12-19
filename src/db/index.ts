@@ -251,7 +251,8 @@ export async function ensureDatabaseSchema(): Promise<void> {
           AND to_regclass('public.guest_identities') IS NOT NULL
           AND to_regclass('public.guest_appeals') IS NOT NULL
           AND to_regclass('public.user_role_assignments') IS NOT NULL
-          AND to_regclass('public.admin_audit_logs') IS NOT NULL AS ready;
+          AND to_regclass('public.admin_audit_logs') IS NOT NULL
+          AND to_regclass('public.security_vaults') IS NOT NULL AS ready;
       `);
       if (checkRes.rows[0]?.ready) {
         return;
@@ -722,6 +723,18 @@ export async function ensureDatabaseSchema(): Promise<void> {
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
         `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON admin_audit_logs(created_at);`,
+        `CREATE TABLE IF NOT EXISTS security_vaults (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          assessment_id TEXT,
+          label TEXT NOT NULL DEFAULT '',
+          envelope_json JSONB NOT NULL,
+          password_hash TEXT NOT NULL,
+          not_before TIMESTAMP,
+          not_after TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
       ];
 
       const adminPool =

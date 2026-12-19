@@ -2470,6 +2470,41 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       if (!isCloud) throw new Error('Admin tools require the cloud workspace.');
       return cloudFetch('/api/admin/appeals/override', { method: 'POST', body: JSON.stringify(input) });
     },
+
+    async generateSecureCredential(input: {
+      mode?: 'password' | 'passphrase' | 'join_codes';
+      [key: string]: unknown;
+    }): Promise<any> {
+      if (!isCloud) throw new Error('Secure credential generation requires the cloud workspace.');
+      return cloudFetch('/api/security/generate-password', { method: 'POST', body: JSON.stringify(input) });
+    },
+
+    async lockSecurityVault(input: {
+      payload: unknown;
+      password?: string;
+      label?: string;
+      assessmentId?: string;
+      notBeforeMs?: number;
+      notAfterMs?: number | null;
+    }): Promise<any> {
+      if (!isCloud) throw new Error('The exam vault requires the cloud workspace.');
+      return cloudFetch('/api/security/vault/lock', { method: 'POST', body: JSON.stringify(input) });
+    },
+
+    async listSecurityVaults(): Promise<{ vaults: any[] }> {
+      if (!isCloud) throw new Error('The exam vault requires the cloud workspace.');
+      return cloudFetch('/api/security/vaults');
+    },
+
+    async unlockSecurityVault(input: { vaultId: string; password: string }): Promise<any> {
+      if (!isCloud) throw new Error('The exam vault requires the cloud workspace.');
+      return cloudFetch('/api/security/vault/unlock', { method: 'POST', body: JSON.stringify(input) });
+    },
+
+    async deleteSecurityVault(vaultId: string): Promise<{ ok: boolean }> {
+      if (!isCloud) throw new Error('The exam vault requires the cloud workspace.');
+      return cloudFetch(`/api/security/vault/${encodeURIComponent(vaultId)}`, { method: 'DELETE' });
+    },
   };
 }
 

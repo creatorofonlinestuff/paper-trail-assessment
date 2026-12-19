@@ -69,11 +69,21 @@ export interface LangLitMarkingStrand {
   levels: LangLitLevel[];
 }
 
+export interface LangLitQuestionScheme {
+  questionId: string;
+  lineRange: LineRange | null;
+  marks: number;
+  bands: Array<{ band: string; marks: string; descriptor: string }>;
+  indicativeContent: string[];
+  commonErrors: string[];
+}
+
 export interface LangLitMarkingGuide {
   strands: LangLitMarkingStrand[];
   totalMarks: number;
   exemplarThesis: string;
   exemplarEvidence: string[];
+  questionSchemes: LangLitQuestionScheme[];
 }
 
 export interface LangLitPaper {

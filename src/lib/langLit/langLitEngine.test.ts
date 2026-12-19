@@ -51,6 +51,13 @@ test('every text type generates a valid line-numbered paper with a full marking 
     assert.ok(paper.markingGuide.strands.every((strand) => strand.levels.length === 4));
     assert.ok(paper.markingGuide.exemplarThesis.length > 40);
     assert.ok(paper.markingGuide.exemplarEvidence.length >= 3);
+    assert.equal(paper.markingGuide.questionSchemes.length, paper.questions.length);
+    for (const scheme of paper.markingGuide.questionSchemes) {
+      assert.ok(scheme.bands.length >= 3);
+      assert.ok(scheme.bands.every((band) => band.descriptor.length > 40));
+      assert.ok(scheme.indicativeContent.length >= 3);
+      assert.ok(scheme.commonErrors.length >= 3);
+    }
     assert.equal(
       paper.markingGuide.totalMarks,
       paper.questions.reduce((sum, question) => sum + question.marks, 0),

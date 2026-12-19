@@ -372,9 +372,50 @@ export function buildMarkingGuide(stimulus: LangLitStimulus, questions: LangLitQ
     return text.split(/\s+/).slice(0, 8).join(' ');
   };
 
+  const questionSchemes = (questions || []).map((question) => {
+    const top = question.marks;
+    const mid = Math.max(1, Math.ceil(top * 0.6));
+    const low = Math.max(1, Math.ceil(top * 0.3));
+    return {
+      questionId: question.id,
+      lineRange: question.lineRange,
+      marks: question.marks,
+      bands: [
+        {
+          band: 'Top',
+          marks: `${top}–${Math.max(mid + 1, top)}`,
+          descriptor: `Precise, line-specific analysis of ${question.techniqueFocus}; explains the effect on the reader and links it to a thematic tension.`,
+        },
+        {
+          band: 'Middle',
+          marks: `${low}–${mid}`,
+          descriptor: `Identifies ${question.techniqueFocus} with some evidence; effect is partly explained but stays close to summary.`,
+        },
+        {
+          band: 'Low',
+          marks: `0–${Math.max(0, low - 1)}`,
+          descriptor: 'Retells content or names a technique without supporting evidence from the cited lines.',
+        },
+      ],
+      indicativeContent: [
+        `Names ${question.techniqueFocus} with a precise example from ${citeLines(question.lineRange)}.`,
+        'Explains the reader effect (not just what happens) using a verb such as suggests, positions, unsettles or reveals.',
+        'Connects the choice to a wider tension or idea in the text.',
+        question.lineRange ? `Uses at least one embedded quotation from ${citeLines(question.lineRange)}.` : 'Refers to specific moments in the text.',
+      ],
+      commonErrors: [
+        'Retelling the passage instead of analyzing it.',
+        'Naming a technique without explaining its effect.',
+        'Citing lines that are outside the stated range.',
+        'Ignoring the second half of the question.',
+      ],
+    };
+  });
+
   return {
     strands,
     totalMarks: questions.reduce((sum, question) => sum + question.marks, 0),
+    questionSchemes,
     exemplarThesis:
       `Although "${stimulus.title}" appears to ${stimulus.textType === 'poetry' ? 'record a single moment' : 'describe an ordinary scene'}, ` +
       `its ${questions[0]?.techniqueFocus || 'handling of language'} reveals a deeper tension between what is said and what is withheld - ` +
@@ -446,6 +487,14 @@ export function validateLangLitPaper(paper: LangLitPaper): string[] {
   }
   if (!String(guide?.exemplarThesis || '').trim()) issues.push('The marking guide needs an exemplar thesis.');
   if ((guide?.exemplarEvidence || []).length < 3) issues.push('The marking guide needs exemplar evidence bullets.');
+  if ((guide?.questionSchemes || []).length !== (paper.questions || []).length) {
+    issues.push('Every question needs its own detailed mark scheme.');
+  }
+  for (const scheme of guide?.questionSchemes || []) {
+    if (scheme.bands.length < 3) issues.push(`Question ${scheme.questionId} needs at least three mark bands.`);
+    if (scheme.indicativeContent.length < 2) issues.push(`Question ${scheme.questionId} needs indicative content.`);
+    if (!scheme.commonErrors.length) issues.push(`Question ${scheme.questionId} needs common errors.`);
+  }
   if (guide && guide.totalMarks !== (paper.questions || []).reduce((sum, q) => sum + q.marks, 0)) {
     issues.push('Marking guide total does not match the question marks.');
   }
@@ -550,7 +599,8 @@ export function buildLangLitPaperPrompt(request: LangLitRequest): string {
     '   Each question must test authorial technique -> reader effect -> thematic tension, not recall.',
     '2. A marking guide with four strands: Understanding & Interpretation, Analysis & Evaluation of Authorial Choices, Focus & Organization, Language & Register.',
     '   Give level descriptors (7-8, 5-6, 3-4, 1-2) for every strand.',
-    '3. An exemplar high-band thesis and 3-5 evidence bullets with line references.',
+    '3. For EVERY question, a detailed mark scheme: three mark bands with descriptors, at least three indicative-content points, and common errors.',
+    '4. An exemplar high-band thesis and 3-5 evidence bullets with line references.',
     '',
     'Return STRICT JSON:',
     '{"title":"...","textType":"...","focus":"...","stimulus":{"title":"...","author":"...","context":"...","lines":["..."]},"questions":[{"id":"llq_1","kind":"guiding","prompt":"...","lineRange":{"start":1,"end":6},"strand":"analysis_evaluation","marks":6,"techniqueFocus":"..."}],"markingGuide":{"strands":[{"strand":"understanding_interpretation","label":"...","maxLevel":8,"levels":[{"level":"7-8","descriptor":"..."}]}],"exemplarThesis":"...","exemplarEvidence":["..."]}}',

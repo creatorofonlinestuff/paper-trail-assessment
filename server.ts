@@ -5608,6 +5608,7 @@ async function startServer() {
         })),
         peer_reviews: (data.peerReviews || []).map(toPeerReviewDto),
         proctoring_events: (data.proctoringEvents || []).map(toProctorEventDto),
+        warnings: data.warnings || [],
       });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load grading matrix.' });

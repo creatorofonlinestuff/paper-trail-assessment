@@ -1419,6 +1419,8 @@ function SubmissionsPanel({
     attempts: any[];
     responses: any[];
     peer_reviews?: any[];
+    proctoring_events?: any[];
+    warnings?: string[];
   } | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -1431,8 +1433,12 @@ function SubmissionsPanel({
     try {
       const data = await workspace.getAssessmentMatrix(selectedId);
       setMatrixData(data);
-    } catch (error) {
-      onNotice(messageOf(error), 'error');
+    } catch (error: any) {
+      const hint =
+        error?.errorKind === 'schema_validation'
+          ? ' The database schema may be behind the latest deployment - redeploy or run the schema upgrade.'
+          : '';
+      onNotice(`${messageOf(error)}${hint}`, 'error');
     } finally {
       setLoading(false);
     }
@@ -1479,7 +1485,13 @@ function SubmissionsPanel({
         ) : !assessment ? (
           <Empty title="Select a paper" text="Submissions will appear here after students enter a code and submit." />
         ) : matrixData && matrixData.attempts.some((a: any) => a.status !== 'joined') ? (
-          <ErrorBoundary scope="grading-matrix">
+          <>
+            {(matrixData.warnings || []).length > 0 && (
+              <Notice tone="info">
+                Partial load: {(matrixData.warnings || []).join(' ')} Marks and grading are unaffected.
+              </Notice>
+            )}
+            <ErrorBoundary scope="grading-matrix">
             <GradingMatrix
               workspace={workspace}
               assessment={matrixData.assessment || assessment}
@@ -1492,7 +1504,8 @@ function SubmissionsPanel({
               onReload={loadMatrix}
               onNotice={onNotice}
             />
-          </ErrorBoundary>
+            </ErrorBoundary>
+          </>
         ) : matrixData && matrixData.attempts.length ? (
           <Empty
             title="Waiting for students to start"

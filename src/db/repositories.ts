@@ -2032,6 +2032,16 @@ export async function getStudentAttemptDiagnostics(studentUid: string, attemptId
 /* ---------- Teacher Submissions, Horizontal Matrix, Extra Time & Grading ---------- */
 
 export async function getTeacherAssessmentMatrix(ownerUid: string, assessmentId: string) {
+  const warnings: string[] = [];
+  const safeLoad = async <T>(label: string, task: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await task();
+    } catch (error: any) {
+      warnings.push(`${label} could not be loaded; the rest of the matrix is still available.`);
+      console.error(`Matrix ${label} failed:`, { code: error?.code, message: String(error?.message || '').slice(0, 240) });
+      return fallback;
+    }
+  };
   try {
     const [paper] = await db
       .select()
@@ -2040,26 +2050,37 @@ export async function getTeacherAssessmentMatrix(ownerUid: string, assessmentId:
       .limit(1);
     if (!paper) return null;
 
+    // Core rows: if these fail there is nothing honest to show.
     const [qRows, attemptRows] = await Promise.all([
       db.select().from(questions).where(eq(questions.assessmentId, assessmentId)).orderBy(asc(questions.position)),
       db.select().from(attempts).where(eq(attempts.assessmentId, assessmentId)).orderBy(desc(attempts.joinedAt)),
     ]);
 
     const attemptIds = attemptRows.map((a) => a.id);
-    const [respRows, peerRows, proctorRows] = attemptIds.length
-      ? await Promise.all([
-          db.select().from(responses).where(inArray(responses.attemptId, attemptIds)),
-          db.select().from(peerReviews).where(inArray(peerReviews.attemptId, attemptIds)),
-          db
-            .select()
-            .from(proctoringEvents)
-            .where(inArray(proctoringEvents.attemptId, attemptIds))
-            .orderBy(desc(proctoringEvents.createdAt)),
-        ])
-      : [[], [], []];
+    // Optional evidence: a missing peer/proctoring table or a drifted column
+    // must never take the whole grading matrix down.
+    const respRows = attemptIds.length
+      ? await safeLoad('responses', () => db.select().from(responses).where(inArray(responses.attemptId, attemptIds)), [] as any[])
+      : [];
+    const peerRows = attemptIds.length
+      ? await safeLoad('peer reviews', () => db.select().from(peerReviews).where(inArray(peerReviews.attemptId, attemptIds)), [] as any[])
+      : [];
+    const proctorRows = attemptIds.length
+      ? await safeLoad(
+          'proctoring events',
+          () =>
+            db
+              .select()
+              .from(proctoringEvents)
+              .where(inArray(proctoringEvents.attemptId, attemptIds))
+              .orderBy(desc(proctoringEvents.createdAt)),
+          [] as any[],
+        )
+      : [];
 
-    const subjCriteria = paper.subjectId
-      ? await db.select().from(criteria).where(eq(criteria.subjectId, paper.subjectId))
+    const subjectId = paper.subjectId;
+    const subjCriteria = subjectId
+      ? await safeLoad('criteria', () => db.select().from(criteria).where(eq(criteria.subjectId, subjectId)), [] as any[])
       : [];
 
     return {
@@ -2070,6 +2091,7 @@ export async function getTeacherAssessmentMatrix(ownerUid: string, assessmentId:
       responses: respRows,
       peerReviews: peerRows,
       proctoringEvents: proctorRows,
+      warnings,
     };
   } catch (error) {
     throw wrapDbError('load grading matrix', error);

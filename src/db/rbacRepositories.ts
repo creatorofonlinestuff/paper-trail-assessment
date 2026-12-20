@@ -1,6 +1,6 @@
 /** Drizzle persistence for RBAC assignments and the admin audit trail. */
 
-import { desc, eq, ilike, or } from 'drizzle-orm';
+import { desc, eq, ilike, inArray, or } from 'drizzle-orm';
 import { db } from './index.ts';
 import { adminAuditLogs, userRoleAssignments, users } from './schema.ts';
 import { normalizePermissions, normalizeRole, type RoleAssignment } from '../lib/rbac.ts';
@@ -68,8 +68,17 @@ export interface AdminUserRow {
   updatedAtMs: number | null;
 }
 
-export async function listRoleAssignments(search = '', limit = 40): Promise<AdminUserRow[]> {
-  const term = String(search || '').trim().slice(0, 120);
+/** True when at least one admin/owner assignment exists (bootstrap gate). */
+export async function hasAnyAdminAssignment(): Promise<boolean> {
+  const rows = await db
+    .select({ userUid: userRoleAssignments.userUid })
+    .from(userRoleAssignments)
+    .where(inArray(userRoleAssignments.role, ['admin', 'owner']))
+    .limit(1);
+  return rows.length > 0;
+}
+
+export async function listRoleAssignments(search = '', limit = 40): Promise<AdminUserRow[]> {  const term = String(search || '').trim().slice(0, 120);
   const pattern = `%${term.replace(/[%_\\]/g, '\\$&')}%`;
   const where = term
     ? or(

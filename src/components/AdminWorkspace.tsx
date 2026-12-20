@@ -833,6 +833,65 @@ function InsightsSection({ analytics }: { analytics: any }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Admin bootstrap                                                     */
+/* ------------------------------------------------------------------ */
+
+function ClaimAdminCard({ workspace, onClaimed }: { workspace: WorkspaceClient; onClaimed: () => void }) {
+  const [setupKey, setSetupKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+
+  const claim = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await workspace.bootstrapAdminRole({ setupKey: setupKey.trim() || undefined });
+      setMessage({ tone: 'success', text: 'Admin access granted. Loading the workspace…' });
+      onClaimed();
+    } catch (error: any) {
+      setMessage({ tone: 'error', text: error?.message || 'Could not claim admin access.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="admin-ws-section">
+      <Empty
+        title="Admin access required"
+        text="Only the owner, admins and sub-admins with permission can open this workspace."
+      />
+      <article className="admin-ws-card">
+        <h3>
+          <ShieldCheck size={15} /> Claim initial admin access
+        </h3>
+        <p className="muted small-note">
+          On a fresh workspace the first signed-in account can claim admin directly. Once an admin exists, enter the
+          workspace setup key (ADMIN_BOOTSTRAP_SECRET) or ask an admin to grant you a role. Setting OWNER_EMAIL to your
+          address also elevates you automatically on sign-in.
+        </p>
+        <div className="admin-ws-unlock">
+          <label>
+            <span>Workspace setup key (only if an admin already exists)</span>
+            <input
+              type="password"
+              value={setupKey}
+              onChange={(event) => setSetupKey(event.target.value)}
+              placeholder="Setup key"
+              autoComplete="off"
+            />
+          </label>
+          <Button type="button" disabled={busy} onClick={() => void claim()}>
+            {busy ? 'Claiming…' : 'Claim admin access'}
+          </Button>
+        </div>
+        {message && <Notice tone={message.tone}>{message.text}</Notice>}
+      </article>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Workspace shell                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -1032,10 +1091,7 @@ export function AdminWorkspace({
       )}
 
       {!canSeeAdmin ? (
-        <Empty
-          title="Admin access required"
-          text="Only the owner, admins and sub-admins with permission can open this workspace."
-        />
+        <ClaimAdminCard workspace={workspace} onClaimed={() => void loadReal(search)} />
       ) : (
         <>
           <nav className="admin-ws-tabs" aria-label="Admin sections">

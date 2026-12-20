@@ -2456,8 +2456,12 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return cloudFetch('/api/admin/roles/assign', { method: 'POST', body: JSON.stringify(input) });
     },
 
-    async listAdminAuditLogs(): Promise<{ logs: any[] }> {
-      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+    async bootstrapAdminRole(input: { setupKey?: string } = {}): Promise<any> {
+      if (!isCloud) throw new Error('Admin bootstrap requires the cloud workspace.');
+      return cloudFetch('/api/admin/roles/bootstrap', { method: 'POST', body: JSON.stringify(input) });
+    },
+
+    async listAdminAuditLogs(): Promise<{ logs: any[] }> {      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
       return cloudFetch('/api/admin/audit-logs');
     },
 

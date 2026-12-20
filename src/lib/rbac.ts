@@ -197,9 +197,7 @@ export function canCreateMultipleAccounts(actor: RbacActor | null | undefined): 
 export interface AuditActor {
   uid: string;
   role: AppRole;
-}
-
-export function buildAuditEntry(input: {
+}export function buildAuditEntry(input: {
   actor: AuditActor;
   targetUid: string;
   action: string;
@@ -213,5 +211,40 @@ export function buildAuditEntry(input: {
     action: String(input.action || 'unknown').slice(0, 120),
     detail: input.detail || {},
     createdAtMs: input.nowMs ?? Date.now(),
+  };
+}
+
+export interface AdminBootstrapDecision {
+  allowed: boolean;
+  reason: string;
+}
+
+/**
+ * First-admin bootstrap. A signed-in account may claim admin when:
+ * - it presents the configured setup key (ADMIN_BOOTSTRAP_SECRET), or
+ * - no admin/owner assignment exists yet (fresh workspace).
+ * Owner emails from OWNER_EMAIL are already elevated by resolveActor.
+ */
+export function canClaimInitialAdmin(input: {
+  actor: { uid: string } | null | undefined;
+  existingAdminCount: number;
+  providedSecret?: string;
+  expectedSecret?: string;
+}): AdminBootstrapDecision {
+  if (!input.actor?.uid) return { allowed: false, reason: 'Sign in first.' };
+  const expected = String(input.expectedSecret || '').trim();
+  const provided = String(input.providedSecret || '').trim();
+  if (expected) {
+    if (provided !== expected) {
+      return { allowed: false, reason: 'Enter the workspace setup key to claim admin access.' };
+    }
+    return { allowed: true, reason: 'Setup key verified.' };
+  }
+  if (input.existingAdminCount <= 0) {
+    return { allowed: true, reason: 'You are the first admin on this workspace.' };
+  }
+  return {
+    allowed: false,
+    reason: 'An admin already exists. Ask an admin to grant your role from People & roles.',
   };
 }

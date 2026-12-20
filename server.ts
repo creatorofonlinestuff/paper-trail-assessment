@@ -121,8 +121,8 @@ import { GuestAccessService } from './src/server/guestService.ts';
 import { DrizzleGuestStore } from './src/db/guestRepositories.ts';
 import { verifyGuestCookie } from './src/lib/guestAccess.ts';
 import { loadRbacActor, requirePermission, requireRole, type RbacRequest } from './src/middleware/rbac.ts';
-import { appendAdminAuditLog, listRoleAssignments } from './src/db/rbacRepositories.ts';
-import { buildAuditEntry, hasPermission } from './src/lib/rbac.ts';
+import { appendAdminAuditLog, hasAnyAdminAssignment, listRoleAssignments, upsertRoleAssignment } from './src/db/rbacRepositories.ts';
+import { buildAuditEntry, canClaimInitialAdmin, hasPermission } from './src/lib/rbac.ts';
 import { AdminService } from './src/server/adminService.ts';
 import { DrizzleAdminStore } from './src/db/adminRepositories.ts';
 import {
@@ -7569,6 +7569,39 @@ async function startServer() {
   });
 
   const adminService = new AdminService(new DrizzleAdminStore());
+
+  app.post('/api/admin/roles/bootstrap', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const existing = await hasAnyAdminAssignment();
+      const decision = canClaimInitialAdmin({
+        actor: req.uid ? { uid: req.uid } : null,
+        existingAdminCount: existing ? 1 : 0,
+        providedSecret: String(req.body?.setupKey || ''),
+        expectedSecret: process.env.ADMIN_BOOTSTRAP_SECRET,
+      });
+      if (!decision.allowed) {
+        res.status(403).json({ error: decision.reason });
+        return;
+      }
+      const assignment = await upsertRoleAssignment({
+        userUid: req.uid!,
+        email: req.email,
+        role: 'admin',
+        permissions: [],
+      });
+      await appendAdminAuditLog(
+        buildAuditEntry({
+          actor: { uid: req.uid!, role: 'admin' },
+          targetUid: req.uid!,
+          action: 'admin_bootstrap_claimed',
+          detail: { reason: decision.reason },
+        }),
+      );
+      res.json({ ok: true, actor: { uid: req.uid, email: req.email, role: 'admin' }, assignment });
+    } catch {
+      res.status(500).json({ error: 'Could not claim admin access.' });
+    }
+  });
 
   app.post('/api/admin/roles/assign', requireAuth, requireRole('admin'), async (req: RbacRequest, res) => {
     try {

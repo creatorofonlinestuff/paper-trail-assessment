@@ -4,6 +4,7 @@ import {
   SUB_ADMIN_PERMISSIONS,
   assignableRoles,
   buildAuditEntry,
+  canClaimInitialAdmin,
   canCreateMultipleAccounts,
   canManageRole,
   hasPermission,
@@ -109,4 +110,16 @@ test('audit entries capture actor, target, action and time', () => {
   assert.equal(entry.action, 'role_changed');
   assert.deepEqual(entry.detail, { from: 'member', to: 'sub_admin' });
   assert.equal(entry.createdAtMs, 1234);
+});
+
+test('first-admin bootstrap: the first account may claim, later ones need the setup key', () => {
+  assert.equal(canClaimInitialAdmin({ actor: null, existingAdminCount: 0 }).allowed, false);
+  assert.equal(canClaimInitialAdmin({ actor: { uid: 'u1' }, existingAdminCount: 0 }).allowed, true);
+  const blocked = canClaimInitialAdmin({ actor: { uid: 'u2' }, existingAdminCount: 1 });
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.reason, /already exists/);
+
+  assert.equal(canClaimInitialAdmin({ actor: { uid: 'u2' }, existingAdminCount: 1, providedSecret: 'wrong', expectedSecret: 's3cret' }).allowed, false);
+  assert.equal(canClaimInitialAdmin({ actor: { uid: 'u2' }, existingAdminCount: 1, providedSecret: 's3cret', expectedSecret: 's3cret' }).allowed, true);
+  assert.equal(canClaimInitialAdmin({ actor: { uid: 'u2' }, existingAdminCount: 0, providedSecret: 'x', expectedSecret: 's3cret' }).allowed, false);
 });

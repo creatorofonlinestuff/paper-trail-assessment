@@ -97,6 +97,16 @@ update the matching section above too.
 - Launch resilience: `safeLocalStore.ts` mirrors a `::backup` slot; `workspaceSnapshot.ts` restores the
   last-known-good profile when `getMe` fails. Corrupt derived caches opt out with `restoreFromBackup: false`.
 - Dev visual harness: `/?preview=next-tier` with `npm run dev` (guarded by `import.meta.env.DEV`).
+- Owner recognition: `parseOwnerPolicy` reads `ADMIN_OWNER_EMAILS` (trimmed, case-insensitive, comma-separated)
+  then falls back to `ADMIN_EMAILS`; `/api/admin/roles/bootstrap` grants `owner` to a matching signed-in email.
+  Verify: `npx tsx --test src/lib/rbac.test.ts`.
+- Stimulus Studio: `src/lib/stimuli/stimulusStudio.ts` (structured stimuli, CSV/JSON tables, one-go prompt,
+  subject-aware saved prompt/structure library). UI: `StimulusStudio.tsx`, Diagram Studio: `DiagramStudio.tsx`.
+  Verify: `npx tsx --test src/lib/stimuli/stimulusStudio.test.ts`.
+- Deterministic diagrams: `src/lib/diagrams/technicalDiagram.ts` (spec -> escaped inline SVG: axes, free body,
+  incline, conical pendulum, circuit, geometry). Verify: `npx tsx --test src/lib/diagrams/technicalDiagram.test.ts`.
+- Database degradation: `/api/health` reports `database: ready|degraded`; `databaseConfigSummary()` names redacted
+  env vars without values. `PORT` is env-driven. Verify: `npx tsx --test src/db/databaseConfig.test.ts`.
 
 ## Current open work
 

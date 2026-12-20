@@ -107,6 +107,9 @@ update the matching section above too.
   incline, conical pendulum, circuit, geometry). Verify: `npx tsx --test src/lib/diagrams/technicalDiagram.test.ts`.
 - Database degradation: `/api/health` reports `database: ready|degraded`; `databaseConfigSummary()` names redacted
   env vars without values. `PORT` is env-driven. Verify: `npx tsx --test src/db/databaseConfig.test.ts`.
+- Test version history + IT sync: `src/lib/versions/testVersionHistory.ts` (SHA-256 Merkle DAG, Rabin chunks,
+  immutable restore, delta outbox merge/ack), UI `VersionHistoryDrawer.tsx`, wired into `Builder.tsx`.
+  Verify: `npx tsx --test src/lib/versions/testVersionHistory.test.ts`.
 
 ## Current open work
 

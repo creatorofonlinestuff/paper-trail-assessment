@@ -4563,6 +4563,8 @@ function ExamAttempt({
     }
     return Array.isArray(answer) ? answer.length > 0 : answer != null && String(answer).trim() !== '';
   }).length;
+  const flaggedCount = gradableQuestions.filter((item) => answers[item.id]?.flagged).length;
+  const remainingCount = Math.max(0, gradableQuestions.length - completed);
   const textScale =
     displayPrefs.textSize === 'extra-large'
       ? 2
@@ -4670,8 +4672,23 @@ function ExamAttempt({
                 {integritySummary.engine === 'rust-wasm' ? 'Rust/Wasm' : 'TS'} integrity · {integritySummary.snapshots}
               </span>
             </div>
-            <div className="exam-topbar-progress-pill">
-              {completed} / {gradableQuestions.length} answered
+            <div
+              className="exam-progress-strip"
+              role="group"
+              aria-label={`${completed} answered, ${flaggedCount} flagged, ${remainingCount} remaining`}
+            >
+              <span className="exam-progress-seg is-answered">
+                <strong>{completed}</strong>
+                <span>Answered</span>
+              </span>
+              <span className="exam-progress-seg is-flagged">
+                <strong>{flaggedCount}</strong>
+                <span>Flagged</span>
+              </span>
+              <span className="exam-progress-seg is-remaining">
+                <strong>{remainingCount}</strong>
+                <span>Remaining</span>
+              </span>
             </div>
           </div>
           <div className="exam-topbar-right">
@@ -4824,7 +4841,7 @@ function ExamAttempt({
             <div>
               <kbd>←</kbd>
               <kbd>→</kbd>
-              <span>Move between questions</span>
+              <span>Move between questions (Alt + ← / → works too)</span>
             </div>
             <div>
               <kbd>F</kbd>
@@ -4999,9 +5016,17 @@ function ExamAttempt({
           <div className="exam-waiting-icon" aria-hidden="true" style={{ marginBottom: 16, color: 'var(--action)' }}>
             <Clock3 size={36} />
           </div>
+          <div className="exam-waiting-eyebrow">
+            {assessment?.subject || 'Papertrail Assessment'}
+            <span>·</span>
+            {assessment?.grade || 'Standard'}
+            <span>·</span>
+            {assessment?.duration_minutes ? `${assessment.duration_minutes} minutes` : 'Untimed'}
+          </div>
           <h1>{assessment?.title || 'Assessment Waiting Room'}</h1>
-          <p className="muted" style={{ marginBottom: 20 }}>
-            {assessment?.subject || 'Papertrail Assessment'} &middot; {assessment?.grade || 'Standard'} &middot; {assessment?.duration_minutes ? `${assessment.duration_minutes} minutes` : 'Untimed'} &middot; {questions.length} questions ({examTotalMarks} marks)
+          <p className="muted exam-waiting-meta">
+            {questions.length} questions &middot; {examTotalMarks} marks &middot;{' '}
+            {assessment?.code ? `Paper ${assessment.code}` : 'Papertrail Assessment'}
           </p>
           {assessment?.instructions && (
             <div className="test-joined-instructions" style={{ marginBottom: 20, textAlign: 'left' }}>
@@ -5012,10 +5037,18 @@ function ExamAttempt({
           <div className="rules-box">
             <strong>Exam Rules &amp; Integrity Checklist</strong>
             <ul>
-              <li>Do not switch browser tabs or minimize the window during the exam.</li>
-              <li>All responses are automatically saved in real-time as you type.</li>
-              <li>The countdown timer is already running; Start Exam opens the questions.</li>
-              <li>Click Submit Exam when you have completed all questions.</li>
+              <li>
+                <Lock size={14} /> Do not switch browser tabs or minimize the window during the exam.
+              </li>
+              <li>
+                <CheckCircle2 size={14} /> All responses are automatically saved in real-time as you type.
+              </li>
+              <li>
+                <Clock3 size={14} /> The countdown timer is already running; Start Exam opens the questions.
+              </li>
+              <li>
+                <ClipboardList size={14} /> Click Submit Exam when you have completed all questions.
+              </li>
             </ul>
           </div>
           <div className="lockdown-status-row" style={{ justifyContent: 'center' }}>
@@ -5053,6 +5086,17 @@ function ExamAttempt({
               <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'var(--mono-font)' }}>
                 {formatCountdownHms(seconds)}
               </div>
+            </div>
+            <div className="exam-rail-legend" aria-hidden="true">
+              <span>
+                <i className="rail-dot is-current" /> Current
+              </span>
+              <span>
+                <i className="rail-dot is-answered" /> Answered
+              </span>
+              <span>
+                <i className="rail-dot is-flagged" /> Flagged
+              </span>
             </div>
             <div className="exam-sidebar-nav-list" aria-label="Question Navigator">
               {navFlatQuestions.map((navQ) => {
@@ -5397,6 +5441,11 @@ function ExamAttempt({
                 <ExamHighlighter storageKey={highlightStorageKey}>{stimulusBlock}</ExamHighlighter>
               ) : null;
 
+              const currentAnswerText = answerText(answers[question.id]?.answer);
+              const currentWordCount = currentAnswerText.trim()
+                ? currentAnswerText.trim().split(/\s+/).length
+                : 0;
+
               const answerWorkspaceBlock = (
                 <div className="exam-response-column">
                   <div className="exam-prompt-heading">
@@ -5476,6 +5525,25 @@ function ExamAttempt({
                       onChange={(value) => setAnswer(question.id, value)}
                     />
                   </div>
+                  <div className="writing-sheet-status">
+                    <span className="writing-sheet-count">
+                      {currentWordCount} {currentWordCount === 1 ? 'word' : 'words'} · {currentAnswerText.length}{' '}
+                      {currentAnswerText.length === 1 ? 'character' : 'characters'}
+                    </span>
+                    <span
+                      className={
+                        'writing-sheet-save ' + (syncState === 'saved' ? 'is-saved' : 'is-saving')
+                      }
+                      title={
+                        syncState === 'saved'
+                          ? 'Your response is stored on this device and synced to Papertrail'
+                          : 'Saving your response…'
+                      }
+                    >
+                      <span className="sync-dot" />
+                      {syncState === 'saved' ? 'Saved locally · Synced' : 'Saving…'}
+                    </span>
+                  </div>
                   <div className="exam-question-actions-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
                     <button
                       type="button"
@@ -5517,6 +5585,42 @@ function ExamAttempt({
                       {isSubpart ? 'SUBPART' : 'QUESTION'} {question.label || current + 1}
                     </span>
                     <span>{question.marks} marks</span>
+                    <details className="rubric-scoring-details">
+                      <summary>
+                        <HelpCircle size={13} /> How this is calculated
+                      </summary>
+                      <div className="rubric-scoring-popover">
+                        <strong>
+                          {question.marks} mark{Number(question.marks) === 1 ? '' : 's'} available
+                        </strong>
+                        {Array.isArray(question.criteria) && question.criteria.length > 0 ? (
+                          <ul>
+                            {question.criteria.map((criterion: any, criterionIdx: number) => (
+                              <li key={criterionIdx}>
+                                <span>
+                                  {criterion?.name ||
+                                    criterion?.criterion ||
+                                    criterion?.title ||
+                                    `Criterion ${criterionIdx + 1}`}
+                                </span>
+                                <em>
+                                  {criterion?.max_points ??
+                                    criterion?.points ??
+                                    criterion?.maxMarks ??
+                                    ''}
+                                </em>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p>
+                            Marks follow the examiner&apos;s marking scheme: method, accuracy and
+                            communication. Partial credit is awarded for correct working even when
+                            the final answer is wrong.
+                          </p>
+                        )}
+                      </div>
+                    </details>
                     <SpeechButton
                       text={[effectiveSource, question.prompt].filter(Boolean).join('. ')}
                       rate={ttsRate}

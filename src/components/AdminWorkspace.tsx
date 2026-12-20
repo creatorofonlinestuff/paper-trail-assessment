@@ -20,14 +20,7 @@ import {
   type RbacActor,
   type SubAdminPermission,
 } from '../lib/rbac';
-import {
-  burrowsDelta,
-  cronbachAlpha,
-  distractorEfficiency,
-  eapAbility,
-  merkleRoot,
-  stylometricDriftAdvisory,
-} from '../lib/psychometrics/assessmentModels';
+import { burrowsDelta, merkleRoot, stylometricDriftAdvisory } from '../lib/psychometrics/assessmentModels';
 import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/safeLocalStore';
 import { Button, Empty, Field, Notice } from './UI';
 
@@ -75,21 +68,13 @@ export interface VaultRecord {
   createdAtMs: number;
 }
 
-export interface JoinCodeRecord {
-  code: string;
-  assessmentTitle: string;
-  redeemed: number;
-  maxRedemptions: number;
-  expiresAtMs: number;
-}
-
 export interface OutboxEntry {
   id: string;
   kind: string;
   target: string;
   detail: Record<string, unknown>;
   createdAtMs: number;
-  status: 'pending' | 'applied' | 'demo';
+  status: 'pending' | 'applied';
 }
 
 export interface VaultPolicy {
@@ -98,112 +83,11 @@ export interface VaultPolicy {
   rotateDays: number;
 }
 
-interface AdminDemoState {
-  people: AdminPerson[];
-  appeals: AppealRecord[];
-  audit: AuditRecord[];
-  vaults: VaultRecord[];
-  joinCodes: JoinCodeRecord[];
-  policy: VaultPolicy;
-}
-
-const DEMO_KEY = 'papertrail:admin-demo:v1';
 const OUTBOX_KEY = 'papertrail:admin-outbox:v1';
-const DEMO_SCHEMA = 1;
+const POLICY_KEY = 'papertrail:vault-policy:v1';
 const OUTBOX_SCHEMA = 1;
-
-const DEMO_ACTOR: RbacActor = {
-  uid: 'demo-admin',
-  email: 'demo@papertrail.school',
-  role: 'owner',
-  permissions: [...SUB_ADMIN_PERMISSIONS],
-  isOwner: true,
-};
-
+const POLICY_SCHEMA = 1;
 const DEFAULT_POLICY: VaultPolicy = { minLength: 14, requireSymbols: true, rotateDays: 90 };
-
-function defaultDemoState(nowMs = Date.now()): AdminDemoState {
-  return {
-    people: [
-      { userUid: 'u_amara', email: 'amara@papertrail.school', displayName: 'Amara Osei', username: 'amara', role: 'owner', permissions: [], updatedAtMs: null },
-      { userUid: 'u_jonas', email: 'jonas@papertrail.school', displayName: 'Jonas Reed', username: null, role: 'admin', permissions: [], updatedAtMs: nowMs - 86_400_000 },
-      { userUid: 'u_priya', email: 'priya@papertrail.school', displayName: 'Priya Nair', username: 'priya', role: 'sub_admin', permissions: ['can_review_appeals', 'can_view_audit_logs'], updatedAtMs: nowMs - 3_600_000 },
-      { userUid: 'u_theo', email: 'theo@papertrail.school', displayName: 'Theo Marsh', username: null, role: 'member', permissions: [], updatedAtMs: null },
-      { userUid: 'u_lena', email: 'lena@papertrail.school', displayName: 'Lena Fischer', username: 'lena', role: 'member', permissions: [], updatedAtMs: null },
-    ],
-    appeals: [
-      {
-        id: 'appeal_demo_1',
-        guestUid: 'guest_9f2a',
-        appealText:
-          'The code was entered correctly but the timer locked my screen while I was restarting the browser. I lost 12 minutes of my essay. Please let me finish the section.',
-        approved: false,
-        confidence: 0.87,
-        reason: 'Session overlap detected from two networks.',
-        status: 'decided',
-        temporaryPassHours: null,
-        createdAtMs: nowMs - 5_400_000,
-        guestStatus: 'restricted',
-        revisions: ['Essay draft at 09:12', 'Essay draft at 09:26', 'Essay draft at 09:41 — browser restarted'],
-      },
-      {
-        id: 'appeal_demo_2',
-        guestUid: 'guest_41bc',
-        appealText:
-          'I share the school laptop with my brother and his account was signed in from yesterday. I did not open the exam twice on purpose.',
-        approved: null,
-        confidence: 0.62,
-        reason: 'Same device fingerprint used by two accounts.',
-        status: 'pending',
-        temporaryPassHours: 4,
-        createdAtMs: nowMs - 1_800_000,
-        guestStatus: 'restricted',
-        revisions: ['Attempt 1 joined', 'Attempt 2 joined from same device'],
-      },
-      {
-        id: 'appeal_demo_3',
-        guestUid: 'guest_77de',
-        appealText:
-          'Pasting was disabled, but my accessibility keyboard inserts text in one block. That is why the paste warning appeared.',
-        approved: true,
-        confidence: 0.44,
-        reason: 'Large single insert detected.',
-        status: 'overridden',
-        temporaryPassHours: null,
-        createdAtMs: nowMs - 172_800_000,
-        guestStatus: 'active',
-        revisions: ['Answer 2 typed with assistive keyboard'],
-      },
-    ],
-    audit: [
-      { id: 'audit_demo_1', actorUid: 'demo-admin', actorRole: 'owner', targetUid: 'u_priya', action: 'role_changed', detail: { to: 'sub_admin' }, createdAtMs: nowMs - 7_200_000 },
-      { id: 'audit_demo_2', actorUid: 'demo-admin', actorRole: 'owner', targetUid: 'guest_77de', action: 'appeal_overridden', detail: { approved: true }, createdAtMs: nowMs - 3_600_000 },
-    ],
-    vaults: [
-      { id: 'vault_demo_1', label: 'Biology Midterm A', assessmentId: 'assess_bio_a', algorithm: 'AES-256-GCM', createdAtMs: nowMs - 86_400_000 },
-      { id: 'vault_demo_2', label: 'History Paper 2', assessmentId: 'assess_hist_2', algorithm: 'AES-256-GCM', createdAtMs: nowMs - 604_800_000 },
-    ],
-    joinCodes: [
-      { code: 'PT-7K2M-QD9X', assessmentTitle: 'Biology Midterm A', redeemed: 18, maxRedemptions: 28, expiresAtMs: nowMs + 3_600_000 },
-      { code: 'PT-3WNH-8LRA', assessmentTitle: 'History Paper 2', redeemed: 27, maxRedemptions: 30, expiresAtMs: nowMs + 900_000 },
-      { code: 'PT-5BCE-PTU4', assessmentTitle: 'Math Checkpoint', redeemed: 0, maxRedemptions: 15, expiresAtMs: nowMs - 600_000 },
-    ],
-    policy: DEFAULT_POLICY,
-  };
-}
-
-function readDemoState(): AdminDemoState {
-  const fallback = defaultDemoState();
-  const stored = readSafeJson<AdminDemoState | null>(defaultSafeStorage(), DEMO_KEY, {
-    schemaVersion: DEMO_SCHEMA,
-    fallback: null,
-  });
-  return stored.data && stored.data.people ? stored.data : fallback;
-}
-
-function writeDemoState(state: AdminDemoState): boolean {
-  return writeSafeJson(defaultSafeStorage(), DEMO_KEY, state, DEMO_SCHEMA).ok;
-}
 
 function readOutbox(): OutboxEntry[] {
   return readSafeJson<OutboxEntry[]>(defaultSafeStorage(), OUTBOX_KEY, {
@@ -214,6 +98,14 @@ function readOutbox(): OutboxEntry[] {
 
 function writeOutbox(entries: OutboxEntry[]): boolean {
   return writeSafeJson(defaultSafeStorage(), OUTBOX_KEY, entries.slice(0, 50), OUTBOX_SCHEMA).ok;
+}
+
+function readPolicy(): VaultPolicy {
+  const stored = readSafeJson<VaultPolicy | null>(defaultSafeStorage(), POLICY_KEY, {
+    schemaVersion: POLICY_SCHEMA,
+    fallback: null,
+  }).data;
+  return stored && typeof stored.minLength === 'number' ? stored : DEFAULT_POLICY;
 }
 
 function roleLabel(role: AppRole): string {
@@ -609,7 +501,6 @@ function AppealsSection({
 
 function VaultSection({
   vaults,
-  joinCodes,
   policy,
   onPolicyChange,
   onUnlock,
@@ -617,7 +508,6 @@ function VaultSection({
   unlockMessage,
 }: {
   vaults: VaultRecord[];
-  joinCodes: JoinCodeRecord[];
   policy: VaultPolicy;
   onPolicyChange: (next: VaultPolicy) => void;
   onUnlock: (vaultId: string, password: string) => void;
@@ -627,12 +517,16 @@ function VaultSection({
   const [vaultId, setVaultId] = useState(vaults[0]?.id || '');
   const [password, setPassword] = useState('');
 
+  useEffect(() => {
+    if (!vaults.some((vault) => vault.id === vaultId)) setVaultId(vaults[0]?.id || '');
+  }, [vaults, vaultId]);
+
   return (
     <section className="admin-ws-section">
       <div className="admin-ws-section-head">
         <div>
           <h2>Exam vault &amp; access</h2>
-          <p>Password-locked papers, single-use join codes and the emergency unlock controls.</p>
+          <p>Password-locked papers, the emergency unlock controls and your password policy.</p>
         </div>
       </div>
 
@@ -658,39 +552,10 @@ function VaultSection({
               ))}
             </ul>
           )}
-        </article>
-
-        <article className="admin-ws-card">
-          <h3>
-            <KeyRound size={15} /> Active join codes
-          </h3>
-          {joinCodes.length === 0 ? (
-            <p className="muted small-note">
-              No join codes are tracked locally. Codes are minted per assessment and redemptions are recorded
-              server-side in the join-code ledger.
-            </p>
-          ) : (
-            <ul className="admin-ws-vault-list">
-              {joinCodes.map((code) => {
-                const expired = code.expiresAtMs < Date.now();
-                const exhausted = code.redeemed >= code.maxRedemptions;
-                return (
-                  <li key={code.code}>
-                    <div>
-                      <strong className="admin-ws-code">{code.code}</strong>
-                      <span className="muted small-note">
-                        {code.assessmentTitle} · {code.redeemed}/{code.maxRedemptions} used ·{' '}
-                        {expired ? 'expired' : `expires ${new Date(code.expiresAtMs).toLocaleTimeString()}`}
-                      </span>
-                    </div>
-                    <span className={`admin-role-pill ${expired || exhausted ? 'role-member' : 'role-admin'}`}>
-                      {expired ? 'expired' : exhausted ? 'used up' : 'active'}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          <p className="muted small-note">
+            Join codes are minted per assessment; single-use redemptions are recorded server-side in the join-code
+            ledger.
+          </p>
         </article>
 
         <article className="admin-ws-card">
@@ -787,21 +652,6 @@ interface HealthChip {
   detail: string;
 }
 
-const SAMPLE_RESPONSE_MATRIX = [
-  [3, 2, 1, 2],
-  [2, 2, 1, 1],
-  [3, 3, 2, 2],
-  [1, 1, 0, 1],
-  [2, 3, 2, 2],
-  [3, 2, 2, 3],
-];
-const SAMPLE_EAP = [
-  { correct: true, b: -0.8 },
-  { correct: true, b: 0.1 },
-  { correct: false, b: 0.6 },
-  { correct: true, b: 1.2 },
-];
-
 function probeEndpoint(url: string): Promise<boolean> {
   if (typeof fetch !== 'function') return Promise.resolve(false);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -814,7 +664,7 @@ function probeEndpoint(url: string): Promise<boolean> {
     });
 }
 
-function InsightsSection({ analytics, demo }: { analytics: any; demo: boolean }) {
+function InsightsSection({ analytics }: { analytics: any }) {
   const [chips, setChips] = useState<HealthChip[]>([
     { id: 'ts', label: 'TypeScript', state: 'online', detail: 'Local engine active' },
     { id: 'go', label: 'Go', state: 'checking', detail: 'Checking /api/go/psychometrics' },
@@ -865,13 +715,6 @@ function InsightsSection({ analytics, demo }: { analytics: any; demo: boolean })
     return { mean: Math.round(mean), sd: Math.round(Math.sqrt(variance)) };
   }, [distribution]);
 
-  const reliability = useMemo(() => cronbachAlpha(SAMPLE_RESPONSE_MATRIX), []);
-  const ability = useMemo(() => eapAbility(SAMPLE_EAP), []);
-  const distractors = useMemo(
-    () => distractorEfficiency({ keyCount: 20, distractorCounts: { A: 10, B: 10, C: 10 } }),
-    [],
-  );
-
   return (
     <section className="admin-ws-section">
       <div className="admin-ws-section-head">
@@ -891,49 +734,7 @@ function InsightsSection({ analytics, demo }: { analytics: any; demo: boolean })
         ))}
       </div>
 
-      {demo ? (
-        <div className="admin-ws-insight-grid">
-          <p className="admin-ws-demo-caption">
-            Sample cohort - these cards demonstrate the assessment models inside the demo preview. Real workspaces
-            show only your own submitted data.
-          </p>
-          <article className="admin-ws-card">
-            <h3>Test consistency</h3>
-            <p className="admin-ws-metric">{Math.round(reliability.alpha * 100)}%</p>
-            <p className="muted small-note">
-              How well the questions agree with each other across the sample cohort ({reliability.interpretation}).
-            </p>
-            <details>
-              <summary>How this is calculated</summary>
-              <code>alpha = K/(K-1) × (1 − Σ item variance / total variance)</code>
-            </details>
-          </article>
-
-          <article className="admin-ws-card">
-            <h3>Typical ability estimate</h3>
-            <p className="admin-ws-metric">{ability.theta.toFixed(2)}</p>
-            <p className="muted small-note">
-              Where the average student sits, with a 95% range of {ability.ci95[0].toFixed(2)} to {ability.ci95[1].toFixed(2)}.
-            </p>
-            <details>
-              <summary>How this is calculated</summary>
-              <code>EAP posterior mean over a standard-normal prior (81 quadrature points)</code>
-            </details>
-          </article>
-
-          <article className="admin-ws-card">
-            <h3>Answer-choice spread</h3>
-            <p className="admin-ws-metric">{Math.round(distractors.efficiency * 100)}%</p>
-            <p className="muted small-note">
-              How evenly wrong answers attract students. Low spread means one trap is doing all the work.
-            </p>
-            <details>
-              <summary>How this is calculated</summary>
-              <code>H = −Σ p ln p, normalized by ln(K−1)</code>
-            </details>
-          </article>
-        </div>
-      ) : !analytics ? (
+      {!analytics ? (
         <Empty
           title="No class analytics yet"
           text="Once students submit graded work, real insights appear here - nothing is estimated or filled in."
@@ -1037,27 +838,22 @@ function InsightsSection({ analytics, demo }: { analytics: any; demo: boolean })
 
 export function AdminWorkspace({
   workspace,
-  demo = false,
-  onExitDemo,
   initialSection = 'people',
 }: {
   workspace: WorkspaceClient;
-  demo?: boolean;
-  onExitDemo?: () => void;
   initialSection?: AdminSection;
 }) {
   const [section, setSection] = useState<AdminSection>(initialSection);
-  const [actor, setActor] = useState<RbacActor | null>(demo ? DEMO_ACTOR : null);
+  const [actor, setActor] = useState<RbacActor | null>(null);
   const [people, setPeople] = useState<AdminPerson[]>([]);
   const [appeals, setAppeals] = useState<AppealRecord[]>([]);
   const [audit, setAudit] = useState<AuditRecord[]>([]);
   const [vaults, setVaults] = useState<VaultRecord[]>([]);
-  const [joinCodes, setJoinCodes] = useState<JoinCodeRecord[]>([]);
-  const [policy, setPolicy] = useState<VaultPolicy>(DEFAULT_POLICY);
   const [analytics, setAnalytics] = useState<any>(null);
+  const [policy, setPolicy] = useState<VaultPolicy>(() => readPolicy());
   const [outbox, setOutbox] = useState<OutboxEntry[]>(() => readOutbox());
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(!demo);
+  const [loading, setLoading] = useState(true);
   const [savingUid, setSavingUid] = useState('');
   const [appealBusyId, setAppealBusyId] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
@@ -1067,18 +863,6 @@ export function AdminWorkspace({
   const persistOutbox = useCallback((entries: OutboxEntry[]) => {
     setOutbox(entries);
     writeOutbox(entries);
-  }, []);
-
-  const loadDemo = useCallback(() => {
-    const state = readDemoState();
-    setActor(DEMO_ACTOR);
-    setPeople(state.people);
-    setAppeals(state.appeals);
-    setAudit(state.audit);
-    setVaults(state.vaults);
-    setJoinCodes(state.joinCodes);
-    setPolicy(state.policy);
-    setAnalytics(null);
   }, []);
 
   const loadReal = useCallback(
@@ -1136,31 +920,19 @@ export function AdminWorkspace({
   );
 
   useEffect(() => {
-    if (demo) loadDemo();
-    else void loadReal('');
+    void loadReal('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [demo, workspace]);
-
-  const saveDemoState = useCallback((mutate: (state: AdminDemoState) => AdminDemoState) => {
-    const next = mutate(readDemoState());
-    writeDemoState(next);
-    setPeople(next.people);
-    setAppeals(next.appeals);
-    setAudit(next.audit);
-    setVaults(next.vaults);
-    setJoinCodes(next.joinCodes);
-    setPolicy(next.policy);
-  }, []);
+  }, [workspace]);
 
   const enqueue = useCallback(
-    (kind: string, target: string, detail: Record<string, unknown>, status: OutboxEntry['status']) => {
+    (kind: string, target: string, detail: Record<string, unknown>) => {
       const entry: OutboxEntry = {
         id: `outbox_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         kind,
         target,
         detail,
         createdAtMs: Date.now(),
-        status,
+        status: 'pending',
       };
       persistOutbox([entry, ...outbox].slice(0, 50));
     },
@@ -1171,36 +943,12 @@ export function AdminWorkspace({
     setSavingUid(person.userUid);
     setNotice(null);
     const permissions = draft.role === 'sub_admin' ? draft.permissions : [];
-    if (demo) {
-      saveDemoState((state) => ({
-        ...state,
-        people: state.people.map((entry) =>
-          entry.userUid === person.userUid ? { ...entry, role: draft.role, permissions, updatedAtMs: Date.now() } : entry,
-        ),
-        audit: [
-          {
-            id: `audit_${Date.now()}`,
-            actorUid: DEMO_ACTOR.uid,
-            actorRole: DEMO_ACTOR.role,
-            targetUid: person.userUid,
-            action: 'role_changed',
-            detail: { to: draft.role, permissions },
-            createdAtMs: Date.now(),
-          },
-          ...state.audit,
-        ],
-      }));
-      enqueue('role_change', person.userUid, { role: draft.role, permissions }, 'demo');
-      setNotice({ tone: 'success', text: `Preview updated ${person.displayName || person.userUid}. Nothing was sent.` });
-      setSavingUid('');
-      return;
-    }
     try {
       await workspace.assignUserRole({ userUid: person.userUid, role: draft.role, permissions, email: person.email });
       setNotice({ tone: 'success', text: `Updated ${person.displayName || person.email || person.userUid}.` });
       await loadReal(search);
     } catch (error: any) {
-      enqueue('role_change', person.userUid, { role: draft.role, permissions, email: person.email }, 'pending');
+      enqueue('role_change', person.userUid, { role: draft.role, permissions, email: person.email });
       setNotice({
         tone: 'info',
         text: `${error?.message || 'The server is unavailable.'} Saved to the local outbox and will retry when the connection returns.`,
@@ -1213,38 +961,12 @@ export function AdminWorkspace({
   const decideAppeal = async (appeal: AppealRecord, approved: boolean, note: string) => {
     setAppealBusyId(appeal.id);
     setNotice(null);
-    if (demo) {
-      saveDemoState((state) => ({
-        ...state,
-        appeals: state.appeals.map((entry) =>
-          entry.id === appeal.id
-            ? { ...entry, status: 'overridden', approved, reason: note || entry.reason }
-            : entry,
-        ),
-        audit: [
-          {
-            id: `audit_${Date.now()}`,
-            actorUid: DEMO_ACTOR.uid,
-            actorRole: DEMO_ACTOR.role,
-            targetUid: appeal.guestUid,
-            action: approved ? 'appeal_approved' : 'appeal_denied',
-            detail: { note },
-            createdAtMs: Date.now(),
-          },
-          ...state.audit,
-        ],
-      }));
-      enqueue('appeal_override', appeal.id, { approved, note }, 'demo');
-      setNotice({ tone: 'success', text: `Preview recorded ${approved ? 'approval' : 'denial'} for ${appeal.guestUid}.` });
-      setAppealBusyId('');
-      return;
-    }
     try {
       await workspace.overrideAdminAppeal({ appealId: appeal.id, approved, note });
       setNotice({ tone: 'success', text: `${approved ? 'Approved' : 'Denied'} the appeal for ${appeal.guestUid}.` });
       await loadReal(search);
     } catch (error: any) {
-      enqueue('appeal_override', appeal.id, { approved, note }, 'pending');
+      enqueue('appeal_override', appeal.id, { approved, note });
       setNotice({
         tone: 'info',
         text: `${error?.message || 'The server is unavailable.'} Saved to the local outbox and will retry when the connection returns.`,
@@ -1257,14 +979,6 @@ export function AdminWorkspace({
   const unlockVault = async (vaultId: string, password: string) => {
     setUnlockBusy(true);
     setUnlockMessage(null);
-    if (demo) {
-      setUnlockMessage({
-        tone: 'success',
-        text: 'Preview: the vault would be decrypted for this session. No real exam data is involved.',
-      });
-      setUnlockBusy(false);
-      return;
-    }
     try {
       const result = await workspace.unlockSecurityVault({ vaultId, password });
       setUnlockMessage({
@@ -1280,11 +994,7 @@ export function AdminWorkspace({
 
   const changePolicy = (next: VaultPolicy) => {
     setPolicy(next);
-    if (demo) {
-      saveDemoState((state) => ({ ...state, policy: next }));
-    } else {
-      writeSafeJson(defaultSafeStorage(), 'papertrail:vault-policy:v1', next, 1);
-    }
+    writeSafeJson(defaultSafeStorage(), POLICY_KEY, next, POLICY_SCHEMA);
   };
 
   const canOverride = Boolean(
@@ -1292,7 +1002,7 @@ export function AdminWorkspace({
   );
   const canSeeAdmin = Boolean(actor && actor.role !== 'member');
 
-  if (loading && !demo) {
+  if (loading) {
     return (
       <div className="loading-inline">
         <span className="spinner" /> Checking your admin access…
@@ -1306,43 +1016,25 @@ export function AdminWorkspace({
         <div>
           <div className="eyebrow">GOVERNANCE</div>
           <h1>Admin workspace</h1>
-          <p>
-            {demo
-              ? 'Demo preview - every action is stored on this device only.'
-              : actor
-                ? `Signed in as ${roleLabel(actor.role)}.`
-                : 'Sign in with an admin account to manage the school.'}
-          </p>
+          <p>{actor ? `Signed in as ${roleLabel(actor.role)}.` : 'Sign in with an admin account to manage the school.'}</p>
         </div>
         <div className="admin-ws-header-actions">
-          {demo && onExitDemo && (
-            <Button type="button" variant="secondary" onClick={onExitDemo}>
-              Exit demo
-            </Button>
-          )}
-          {!demo && (
-            <Button type="button" variant="secondary" onClick={() => void loadReal(search)}>
-              <RefreshCw size={14} /> Refresh
-            </Button>
-          )}
+          <Button type="button" variant="secondary" onClick={() => void loadReal(search)}>
+            <RefreshCw size={14} /> Refresh
+          </Button>
         </div>
       </header>
 
-      {demo && (
-        <Notice tone="info">
-          You are previewing the Admin workspace. Changes stay in this browser and never touch the real school data.
-        </Notice>
-      )}
       {notice && (
         <Notice tone={notice.tone} onClose={() => setNotice(null)}>
           {notice.text}
         </Notice>
       )}
 
-      {!canSeeAdmin && !demo ? (
+      {!canSeeAdmin ? (
         <Empty
           title="Admin access required"
-          text="Only the owner, admins and sub-admins with permission can open this workspace. Use the Admin preview in the header to explore it."
+          text="Only the owner, admins and sub-admins with permission can open this workspace."
         />
       ) : (
         <>
@@ -1367,7 +1059,7 @@ export function AdminWorkspace({
               search={search}
               onSearch={(value) => {
                 setSearch(value);
-                if (!demo) void loadReal(value);
+                void loadReal(value);
               }}
               onSave={savePerson}
               savingUid={savingUid}
@@ -1377,7 +1069,7 @@ export function AdminWorkspace({
             <AppealsSection
               appeals={appeals}
               audit={audit}
-              canOverride={canOverride || demo}
+              canOverride={canOverride}
               busyId={appealBusyId}
               onDecide={decideAppeal}
             />
@@ -1385,7 +1077,6 @@ export function AdminWorkspace({
           {section === 'vault' && (
             <VaultSection
               vaults={vaults}
-              joinCodes={joinCodes}
               policy={policy}
               onPolicyChange={changePolicy}
               onUnlock={unlockVault}
@@ -1393,7 +1084,7 @@ export function AdminWorkspace({
               unlockMessage={unlockMessage}
             />
           )}
-          {section === 'health' && <InsightsSection analytics={analytics} demo={demo} />}
+          {section === 'health' && <InsightsSection analytics={analytics} />}
 
           {outbox.length > 0 && (
             <section className="admin-ws-outbox">

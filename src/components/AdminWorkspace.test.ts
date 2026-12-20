@@ -63,8 +63,28 @@ function mockWorkspace(currentActor: RbacActor, overrides: Record<string, unknow
         { userUid: 'uid_member', email: 'member@school.edu', displayName: 'Milo Member', username: null, role: 'member', permissions: [], updatedAtMs: null },
       ],
     }),
-    listAdminAuditLogs: async () => ({ logs: [] }),
-    listAdminAppeals: async () => ({ appeals: [] }),
+    listAdminAuditLogs: async () => ({
+      logs: [
+        { id: 'log_1', actorUid: 'uid_owner', actorRole: 'owner', targetUid: 'uid_member', action: 'role_changed', detail: {}, createdAtMs: Date.parse('2026-04-01T10:00:00Z') },
+      ],
+    }),
+    listAdminAppeals: async () => ({
+      appeals: [
+        {
+          id: 'appeal_1',
+          guestUid: 'guest_abc',
+          appealText: 'The browser restarted mid-essay and I lost twelve minutes. Please let me finish.',
+          approved: false,
+          confidence: 0.9,
+          reason: 'Session overlap detected.',
+          status: 'decided',
+          temporaryPassHours: null,
+          createdAtMs: Date.parse('2026-04-01T09:00:00Z'),
+          guestStatus: 'restricted',
+          revisions: ['Draft at 09:12', 'Draft at 09:26', 'Draft at 09:41 - browser restarted'],
+        },
+      ],
+    }),
     listSecurityVaults: async () => ({
       vaults: [{ id: 'vault_1', label: 'Biology Midterm', assessmentId: 'a1', algorithm: 'AES-256-GCM', createdAtMs: Date.now() }],
     }),
@@ -98,85 +118,70 @@ function mockWorkspace(currentActor: RbacActor, overrides: Record<string, unknow
   } as any;
 }
 
-test('demo preview opens the full admin workspace without RBAC access', async () => {
-  const { dom, render, waitFor, cleanup } = await setupDom();
-  const { AdminWorkspace } = await import('./AdminWorkspace');
-  try {
-    const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('member')), demo: true }));
-    await waitFor(() => assert.match(view.container.textContent || '', /Admin workspace/));
-    const text = view.container.textContent || '';
-    assert.match(text, /Demo preview/);
-    assert.match(text, /Amara Osei/);
-    assert.match(text, /People & roles/);
-    assert.match(text, /Appeals & integrity/);
-    assert.match(text, /Exam vault/);
-    assert.match(text, /Insights & health/);
-  } finally {
-    cleanup();
-    teardownDom(dom);
-  }
-});
+function tab(container: HTMLElement, pattern: RegExp): HTMLButtonElement {
+  const button = [...container.querySelectorAll('button')].find((entry) => pattern.test(entry.textContent || ''));
+  assert.ok(button, `expected a button matching ${pattern}`);
+  return button as HTMLButtonElement;
+}
 
-test('demo appeals show the calm edit-history advisory and audit trail', async () => {
-  const { dom, render, waitFor, cleanup, fireEvent } = await setupDom();
-  const { AdminWorkspace } = await import('./AdminWorkspace');
-  try {
-    const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('member')), demo: true }));
-    const appealsTab = await waitFor(() => {
-      const button = [...view.container.querySelectorAll('button')].find((entry) => /Appeals & integrity/.test(entry.textContent || ''));
-      assert.ok(button);
-      return button as HTMLButtonElement;
-    });
-    fireEvent.click(appealsTab);
-    await waitFor(() => assert.match(view.container.textContent || '', /Edit history advisory/));
-    const text = view.container.textContent || '';
-    assert.match(text, /advisory note for teacher review, not an accusation|consistent with earlier work/i);
-    assert.match(text, /Audit trail/);
-    assert.match(text, /Approve & restore/);
-    assert.match(text, /Deny/);
-  } finally {
-    cleanup();
-    teardownDom(dom);
-  }
-});
-
-test('member without demo sees the access screen and no admin data', async () => {
+test('member sees the access screen and no admin data', async () => {
   const { dom, render, waitFor, cleanup } = await setupDom();
   const { AdminWorkspace } = await import('./AdminWorkspace');
   try {
     const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('member')) }));
     await waitFor(() => assert.match(view.container.textContent || '', /Admin access required/));
     assert.equal((view.container.textContent || '').includes('Ada Admin'), false);
+    assert.equal((view.container.textContent || '').includes('Demo'), false);
   } finally {
     cleanup();
     teardownDom(dom);
   }
 });
 
-test('admin sees people, vaults and the system health strip', async () => {
+test('admin sees real people, vaults and analytics-only insights', async () => {
   const { dom, render, waitFor, cleanup, fireEvent } = await setupDom();
   const { AdminWorkspace } = await import('./AdminWorkspace');
   try {
     const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('admin')) }));
     await waitFor(() => assert.match(view.container.textContent || '', /Ada Admin/));
-    const vaultTab = [...view.container.querySelectorAll('button')].find((entry) => /Exam vault/.test(entry.textContent || '')) as HTMLButtonElement;
-    fireEvent.click(vaultTab);
+
+    fireEvent.click(tab(view.container, /Exam vault/));
     await waitFor(() => assert.match(view.container.textContent || '', /Biology Midterm/));
     assert.match(view.container.textContent || '', /AES-256-GCM/);
     assert.equal((view.container.textContent || '').includes('PT-7K2M-QD9X'), false);
 
-    const healthTab = [...view.container.querySelectorAll('button')].find((entry) => /Insights & health/.test(entry.textContent || '')) as HTMLButtonElement;
-    fireEvent.click(healthTab);
+    fireEvent.click(tab(view.container, /Insights & health/));
     await waitFor(() => assert.match(view.container.textContent || '', /system health/i));
     const text = view.container.textContent || '';
     for (const engine of ['TypeScript', 'Go', 'Python', 'Rust / Wasm', 'Java', 'Storage']) {
       assert.match(text, new RegExp(engine.replace('/', '\\/')));
     }
-    assert.match(text, /How this is calculated/);
     assert.match(text, /Average score/);
     assert.match(text, /71%/);
     assert.match(text, /Criterion A/);
+    assert.match(text, /How this is calculated/);
     assert.equal(text.includes('Test consistency'), false);
+  } finally {
+    cleanup();
+    teardownDom(dom);
+  }
+});
+
+test('appeals show the calm advisory, audit trail and merkle fingerprint', async () => {
+  const { dom, render, waitFor, cleanup, fireEvent } = await setupDom();
+  const { AdminWorkspace } = await import('./AdminWorkspace');
+  try {
+    const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('admin')) }));
+    await waitFor(() => assert.match(view.container.textContent || '', /Ada Admin/));
+    fireEvent.click(tab(view.container, /Appeals & integrity/));
+    await waitFor(() => assert.match(view.container.textContent || '', /Edit history advisory/));
+    const text = view.container.textContent || '';
+    assert.match(text, /advisory note for teacher review, not an accusation|consistent with earlier work/i);
+    assert.match(text, /Audit trail/);
+    assert.match(text, /role changed/);
+    assert.match(text, /Approve & restore/);
+    assert.match(text, /Deny/);
+    await waitFor(() => assert.match(view.container.textContent || '', /Revision chain fingerprint/));
   } finally {
     cleanup();
     teardownDom(dom);
@@ -201,25 +206,6 @@ test('a failed role change lands in the local outbox instead of being lost', asy
     assert.match(view.container.textContent || '', /Local outbox/);
     const stored = dom.window.localStorage.getItem('papertrail:admin-outbox:v1') || '';
     assert.match(stored, /role_change/);
-  } finally {
-    cleanup();
-    teardownDom(dom);
-  }
-});
-
-test('demo role changes persist through safeLocalStore', async () => {
-  const { dom, render, waitFor, cleanup, fireEvent } = await setupDom();
-  const { AdminWorkspace } = await import('./AdminWorkspace');
-  try {
-    const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('member')), demo: true }));
-    await waitFor(() => assert.match(view.container.textContent || '', /Theo Marsh/));
-    const select = view.container.querySelector('select') as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: 'sub_admin' } });
-    const save = [...view.container.querySelectorAll('button')].find((entry) => /Save/.test(entry.textContent || '')) as HTMLButtonElement;
-    fireEvent.click(save);
-    await waitFor(() => assert.match(view.container.textContent || '', /Preview updated/));
-    const stored = dom.window.localStorage.getItem('papertrail:admin-demo:v1') || '';
-    assert.match(stored, /sub_admin/);
   } finally {
     cleanup();
     teardownDom(dom);

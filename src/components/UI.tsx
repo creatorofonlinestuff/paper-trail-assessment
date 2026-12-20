@@ -884,7 +884,8 @@ export function Shell({
   dualMode = false,
   onSwitchRole,
   onSwitchAdmin,
-  adminPreview = false,
+  onExitAdmin,
+  adminActive = false,
   onOpenChatbot,
   palette,
   onChangePalette,
@@ -900,7 +901,8 @@ export function Shell({
   dualMode?: boolean;
   onSwitchRole?: () => void;
   onSwitchAdmin?: () => void;
-  adminPreview?: boolean;
+  onExitAdmin?: () => void;
+  adminActive?: boolean;
   onOpenChatbot?: () => void;
   palette?: string;
   onChangePalette?: (paletteId: string) => void;
@@ -1031,11 +1033,12 @@ export function Shell({
           <div className="sidebar-view-toggle" role="group" aria-label="Switch workspace portal">
             <button
               type="button"
-              className={'sidebar-view-btn ' + (role === 'teacher' ? 'active' : '')}
-              aria-pressed={role === 'teacher'}
+              className={'sidebar-view-btn ' + (role === 'teacher' && !adminActive ? 'active' : '')}
+              aria-pressed={role === 'teacher' && !adminActive}
               title="Teacher view"
               onClick={() => {
-                if (role !== 'teacher') onSwitchRole();
+                if (adminActive) onExitAdmin?.();
+                else if (role !== 'teacher') onSwitchRole();
               }}
             >
               <span className="sidebar-view-full">Teacher</span>
@@ -1056,8 +1059,9 @@ export function Shell({
             {onSwitchAdmin && (
               <button
                 type="button"
-                className="sidebar-view-btn"
-                title={adminPreview ? 'Admin workspace (demo preview)' : 'Admin workspace'}
+                className={'sidebar-view-btn ' + (adminActive ? 'active' : '')}
+                aria-pressed={adminActive}
+                title="Admin workspace"
                 onClick={onSwitchAdmin}
               >
                 <span className="sidebar-view-full">Admin</span>
@@ -1179,18 +1183,23 @@ export function Shell({
                 </button>
                 <button
                   type="button"
-                  className={role === 'teacher' ? 'active' : ''}
-                  aria-pressed={role === 'teacher'}
+                  className={role === 'teacher' && !adminActive ? 'active' : ''}
+                  aria-pressed={role === 'teacher' && !adminActive}
                   onClick={() => {
-                    if (role !== 'teacher') onSwitchRole();
+                    if (adminActive) onExitAdmin?.();
+                    else if (role !== 'teacher') onSwitchRole();
                   }}
                 >
                   Teacher
                 </button>
                 {onSwitchAdmin && (
-                  <button type="button" className="workspace-role-admin" onClick={onSwitchAdmin}>
+                  <button
+                    type="button"
+                    className={adminActive ? 'active' : ''}
+                    aria-pressed={adminActive}
+                    onClick={onSwitchAdmin}
+                  >
                     Admin
-                    {adminPreview && <em>Preview</em>}
                   </button>
                 )}
               </div>

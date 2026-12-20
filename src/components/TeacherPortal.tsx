@@ -217,21 +217,6 @@ export function TeacherPortal({
     load();
   }, [load]);
 
-  const [adminRole, setAdminRole] = useState<'member' | 'sub_admin' | 'admin' | 'owner'>('member');
-  const [adminDemo, setAdminDemo] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    workspace
-      .getMyRbacSummary()
-      .then((summary) => {
-        if (alive) setAdminRole((summary?.actor?.role as typeof adminRole) || 'member');
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [workspace]);
-
   useEffect(() => {
     if (chatbotDraft && chatbotDraft.nonce > lastDraftNonceRef.current) {
       lastDraftNonceRef.current = chatbotDraft.nonce;
@@ -342,9 +327,7 @@ export function TeacherPortal({
     ['curriculum', 'Curriculum Boards', GraduationCap],
     ['debate', 'Debate Lab', Mic],
     ['langlit', 'Lang & Lit', BookOpen],
-    ...(adminRole !== 'member' || adminDemo
-      ? ([['admin_roles', 'Admin', ShieldCheck]] as Array<[string, string, React.ComponentType<{ size?: number }>]>)
-      : []),
+    ['admin_roles', 'Admin', ShieldCheck],
     ['submissions', 'Submissions', Users],
     ['analytics', 'Analytics', BarChart3],
     ['ai_settings', 'AI Settings', SlidersHorizontal],
@@ -367,13 +350,13 @@ export function TeacherPortal({
       dualMode
       onSwitchRole={() => onPractice(null)}
       onSwitchAdmin={() => {
-        setAdminDemo(adminRole === 'member');
         setBuilder(null);
         setActiveAttempt(null);
         setNotice('');
         setTab('admin_roles');
       }}
-      adminPreview={adminRole === 'member'}
+      adminActive={tab === 'admin_roles'}
+      onExitAdmin={() => setTab('overview')}
       onOpenChatbot={onOpenChatbot}
       palette={palette}
       onChangePalette={onChangePalette}
@@ -679,16 +662,7 @@ export function TeacherPortal({
           {tab === 'curriculum' && <CurriculumBoardStudio />}
           {tab === 'debate' && <DebateStudio />}
           {tab === 'langlit' && <LangLitStudio />}
-          {tab === 'admin_roles' && (
-            <AdminWorkspace
-              workspace={workspace}
-              demo={adminDemo}
-              onExitDemo={() => {
-                setAdminDemo(false);
-                setTab('overview');
-              }}
-            />
-          )}
+          {tab === 'admin_roles' && <AdminWorkspace workspace={workspace} />}
           {tab === 'submissions' && (
             <SubmissionsPanel
               workspace={workspace}

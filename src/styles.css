@@ -5299,7 +5299,7 @@ thead .matrix-sticky-col { z-index: 3; background: var(--soft) !important; }
   margin: 14px 4px 10px;
   padding: 3px;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
   gap: 4px;
   background: var(--soft);
   border: 1px solid var(--line);
@@ -26406,9 +26406,9 @@ button:disabled {
   color: var(--ink);
 }
 .workspace-role-switcher button.active {
-  background: var(--soft);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--action) 28%, transparent);
 }
 .workspace-role-switcher .workspace-role-admin {
   display: inline-flex;

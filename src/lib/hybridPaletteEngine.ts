@@ -5,7 +5,7 @@ import {
   isValidHex,
   mixHex,
   normalizeHex,
-} from './customPaletteEngine';
+} from './customPaletteEngine.ts';
 
 export type SemanticRoleKey =
   | 'primary'

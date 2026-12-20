@@ -16,7 +16,7 @@ import type {
   BktParams,
   ItemReviewStatus,
   ItemTier,
-} from './adaptiveEngine';
+} from './adaptiveEngine.ts';
 
 export interface TeaStandard extends AdaptiveSkill {
   code: string;

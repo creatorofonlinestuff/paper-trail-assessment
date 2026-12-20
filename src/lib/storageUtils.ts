@@ -171,16 +171,16 @@ export function saveDisplayPreferences(userId: string, preferences: DisplayPrefs
         saved.find((p) => p?.id === cleanPrefs.customPaletteId) ||
         activeDirect;
       if (found) {
-        import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
+        import('./customPaletteEngine.ts').then(({ applyCustomPaletteToDom }) => {
           applyCustomPaletteToDom(found);
         }).catch(() => {});
       }
     } else if (root.dataset.appCustomPalette || root.dataset.customPalette) {
       if (!activeDirect) {
-        import('./customPaletteEngine').then(({ applyCustomPaletteToDom }) => {
+        import('./customPaletteEngine.ts').then(({ applyCustomPaletteToDom }) => {
           applyCustomPaletteToDom(null);
         }).catch(() => {});
-        import('./hybridPaletteEngine').then(({ applySemanticPaletteToDom }) => {
+        import('./hybridPaletteEngine.ts').then(({ applySemanticPaletteToDom }) => {
           applySemanticPaletteToDom(null);
         }).catch(() => {});
       }

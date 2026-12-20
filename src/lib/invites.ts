@@ -6,7 +6,7 @@
  * every redemption is written to the Merkle audit ledger.
  */
 
-import { ROLE_RANK, normalizePermissions, normalizeRole, type AppRole, type SubAdminPermission } from './rbac';
+import { ROLE_RANK, normalizePermissions, normalizeRole, type AppRole, type SubAdminPermission } from './rbac.ts';
 
 export const INVITE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 export const INVITE_PREFIX = 'PT';

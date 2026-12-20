@@ -16,6 +16,51 @@ function cleanEnv(value: string | undefined): string {
   return trimmed;
 }
 
+export type DbEnvState = 'set' | 'redacted' | 'placeholder' | 'missing';
+
+/**
+ * Names-only diagnosis of the database environment. Never returns a value, so
+ * it is safe to log or show in the admin health panel.
+ */
+export function describeDatabaseEnv(env: Record<string, string | undefined> = process.env): Array<{ key: string; state: DbEnvState }> {
+  const keys = [
+    'POSTGRES_URL',
+    'POSTGRES_PRISMA_URL',
+    'POSTGRES_URL_NON_POOLING',
+    'DATABASE_URL',
+    'POSTGRES_HOST',
+    'POSTGRES_USER',
+    'POSTGRES_PASSWORD',
+    'POSTGRES_DATABASE',
+    'POSTGRES_POOLER_HOST',
+  ];
+  return keys.map((key) => {
+    const value = String(env[key] || '').trim();
+    const state: DbEnvState = !value
+      ? 'missing'
+      : value.includes('[SENSITIVE]')
+        ? 'redacted'
+        : value.includes('your-') || value === 'MY_APP_URL'
+          ? 'placeholder'
+          : 'set';
+    return { key, state };
+  });
+}
+
+/** One calm line for logs: names and states only. */
+export function databaseConfigSummary(env: Record<string, string | undefined> = process.env): string {
+  const entries = describeDatabaseEnv(env);
+  const unusable = entries.filter((entry) => entry.state === 'redacted' || entry.state === 'placeholder');
+  const usable = entries.filter((entry) => entry.state === 'set');
+  if (unusable.length) {
+    return `${unusable.map((entry) => `${entry.key} is ${entry.state}`).join(', ')}. Replace the placeholder in .env (vercel env pull) or set a full DATABASE_URL.`;
+  }
+  if (!usable.length) {
+    return 'No database variables are set. Add POSTGRES_URL or DATABASE_URL.';
+  }
+  return `Configured (${usable.map((entry) => entry.key).join(', ')}).`;
+}
+
 function databaseCandidates(): DbCandidate[] {
   const candidates: DbCandidate[] = [];
   const seen = new Set<string>();
@@ -105,7 +150,7 @@ class ResilientPool {
     this.selecting = (async () => {
       if (!this.candidates.length) {
         throw new Error(
-          'No Postgres configuration found. Set POSTGRES_URL (preferred) or DATABASE_URL, or the POSTGRES_* variables.',
+          `No Postgres configuration found. ${databaseConfigSummary()} Set POSTGRES_URL (preferred) or DATABASE_URL, or POSTGRES_HOST/USER/PASSWORD/DATABASE.`,
         );
       }
 

@@ -48,7 +48,7 @@ import {
   type MediaSelectivityMode,
 } from './src/lib/mediaSelectivity.ts';
 import { fetchRecentNews } from './src/server/newsResearchService.ts';
-import { ensureDatabaseSchema } from './src/db/index.ts';
+import { databaseConfigSummary, ensureDatabaseSchema } from './src/db/index.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -263,7 +263,7 @@ import {
 } from './src/db/repositories.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 3000;
+const PORT = Math.max(1, Number(process.env.PORT) || 3000);
 const app = express();
 
 function createGeminiClient() {
@@ -1950,13 +1950,21 @@ async function generateWithFallback(
 }
 
 let routesRegistered = false;
+let databaseReady = false;
+let databaseIssue = '';
 
 async function startServer() {
   try {
     await ensureDatabaseSchema();
-  } catch (err) {
-    console.error('Database schema initialization failed:', err);
-    throw err;
+    databaseReady = true;
+    databaseIssue = '';
+  } catch (err: any) {
+    // Degraded mode: the workspace, exam shell and local backup must still
+    // launch. Database-backed routes return their own JSON errors.
+    databaseReady = false;
+    databaseIssue = databaseConfigSummary();
+    console.warn(`[database] Starting in degraded mode. ${databaseIssue}`);
+    console.warn(`[database] ${String(err?.message || err).split('\n')[0].slice(0, 300)}`);
   }
   if (routesRegistered) {
     return app;
@@ -1964,6 +1972,14 @@ async function startServer() {
   routesRegistered = true;
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '30mb' }));
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      database: databaseReady ? 'ready' : 'degraded',
+      detail: databaseReady ? undefined : databaseIssue,
+      uptimeSeconds: Math.round(process.uptime()),
+    });
+  });
   app.use(aiQuotaEnforcementMiddleware());
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */

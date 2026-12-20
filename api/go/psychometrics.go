@@ -12,7 +12,7 @@ import (
 	"papertrail/go/psychometrics"
 )
 
-const maxBodyBytes = 1 << 20
+const maxPsychometricsBodyBytes = 1 << 20
 
 type request struct {
 	Model string `json:"model"`
@@ -66,7 +66,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxPsychometricsBodyBytes)
 	var req request
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)

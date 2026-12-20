@@ -71,12 +71,13 @@ function cleanList(value: unknown): string[] {
   return [...new Set(raw.map((item) => String(item).trim().toLowerCase()).filter(Boolean))];
 }
 
-/** Reads owner identity from env. ADMIN_EMAILS is a last-resort fallback. */
+/** Reads owner identity from env. ADMIN_OWNER_EMAILS and ADMIN_EMAILS are fallbacks. */
 export function parseOwnerPolicy(env: Record<string, string | undefined> = process.env): RbacPolicy {
   const ownerEmails = cleanList(env.OWNER_EMAIL);
+  ownerEmails.push(...cleanList(env.ADMIN_OWNER_EMAILS));
   if (!ownerEmails.length) ownerEmails.push(...cleanList(env.ADMIN_EMAILS));
   return {
-    ownerEmails,
+    ownerEmails: [...new Set(ownerEmails)],
     ownerUids: cleanList(env.OWNER_USER_ID),
   };
 }

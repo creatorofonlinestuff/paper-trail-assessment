@@ -57,6 +57,7 @@ export function SecurityVaultDrawer({
   const [noticeTone, setNoticeTone] = useState<'success' | 'error'>('success');
   const [payload, setPayload] = useState('');
   const [vaultPassword, setVaultPassword] = useState('');
+  const [revealedPassword, setRevealedPassword] = useState('');
   const [lockUntil, setLockUntil] = useState('');
   const [vaults, setVaults] = useState<any[]>([]);
   const [unlockTarget, setUnlockTarget] = useState<any>(null);
@@ -180,7 +181,8 @@ export function SecurityVaultDrawer({
       });
       if (result?.generatedPassword) {
         setVaultPassword(result.generatedPassword);
-        say(`Locked. Keep this password safe: ${result.generatedPassword}`);
+        setRevealedPassword(result.generatedPassword);
+        say('Locked. The generated password stays on screen until you dismiss it.');
       } else {
         say('Locked with your password.');
       }
@@ -359,6 +361,10 @@ export function SecurityVaultDrawer({
 
           <div className="security-lock-section">
             <h3><Lock size={14} /> Lock this exam</h3>
+            <p className="muted small-note">
+              Locking encrypts a copy of the paper or answer key (AES-256-GCM) so the file is protected at rest. It does
+              not by itself stop a student from opening the paper - pair it with the exam lockdown / SEB settings for that.
+            </p>
             <Field label="Paper or answer key to lock">
               <textarea
                 rows={3}
@@ -378,6 +384,37 @@ export function SecurityVaultDrawer({
             <Button type="button" onClick={lockExam} disabled={busy}>
               <Lock size={14} /> Lock exam
             </Button>
+
+            {revealedPassword && (
+              <div className="security-password-reveal" role="status" aria-label="Generated exam password">
+                <div>
+                  <strong>Generated exam password</strong>
+                  <code>{revealedPassword}</code>
+                  <small>
+                    Copy it now. It is not stored in plain text anywhere and will disappear when you dismiss this card.
+                  </small>
+                </div>
+                <div className="security-password-actions">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(revealedPassword);
+                        say('Password copied to the clipboard.');
+                      } catch {
+                        say('Copy failed - select the password and copy it manually.', 'error');
+                      }
+                    }}
+                  >
+                    Copy
+                  </Button>
+                  <Button type="button" variant="quiet" onClick={() => setRevealedPassword('')}>
+                    I saved it
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {vaults.length > 0 && (
               <div className="security-vault-list">

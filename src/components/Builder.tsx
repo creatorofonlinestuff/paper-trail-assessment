@@ -176,6 +176,9 @@ function getSavedSebPublicOrigin(): string {
   return '';
 }
 import { MathText, MathToolbar } from './MathText';
+import { defaultsForTypeSwitch, profileForQuestionType } from '../lib/questionTypeProfiles';
+import { autoRebalanceMarks, validateMarkBudget, type QuestionBudgetInput } from '../lib/markBudgetValidator';
+import { MarkBudgetPanel } from './MarkBudgetPanel';
 import {
   MediaStimulusUploader,
   mediaLooksLikeImageLink,
@@ -3570,6 +3573,18 @@ export function Builder({
                 </div>
               )}
 
+              <MarkBudgetPanel
+                questions={questions}
+                onApply={(changes) => {
+                  setQuestions((list) =>
+                    list.map((item, index) => {
+                      const change = changes.find((entry) => entry.index === index);
+                      return change ? { ...item, marks: change.marks } : item;
+                    }),
+                  );
+                }}
+              />
+
               {lockQuestions && (
                 <div className="locked-note">
                   <ShieldCheck size={14} /> Students have started this paper. Item text and marks are locked; access,
@@ -3812,6 +3827,11 @@ export function Builder({
                     calculation_sci: 'Scientific calculation',
                     multimedia_response: 'Multimedia / file response',
                     socratic_interrogation: 'Socratic Interrogation (AI dialogue)',
+                    structured: 'Structured multi-part',
+                    data_analysis: 'Data / source analysis',
+                    compare_contrast: 'Compare & contrast',
+                    extended: 'Extended / criterion-graded',
+                    proof: 'Proof / derivation',
                   };
                   const summary =
                     (question.prompt || '').trim().split('\n')[0] ||
@@ -3968,27 +3988,43 @@ export function Builder({
                                 onChange={(e) => {
                                   const nextType = e.target.value;
                                   const isNonGradable = nextType === 'section' || nextType === 'content';
+                                  const defaults = defaultsForTypeSwitch(nextType, Number(question.marks) || 0);
                                   updateQuestion(index, {
                                     question_type: nextType,
-                                    marks: isNonGradable ? 0 : Math.max(0.5, Number(question.marks) || 1),
+                                    marks: isNonGradable ? 0 : defaults.marks,
                                     criteria: isNonGradable ? [] : question.criteria || [],
+                                    ...(defaults.commandTerm ? { bloom_level: defaults.commandTerm } : {}),
                                   });
                                 }}
                               >
                                 <option value="section">Section divider / heading</option>
                                 <option value="content">Text / Content block</option>
                                 <option value="long">Long answer</option>
-                                <option value="short">Short answer</option>
+                                <option value="short">Short Response</option>
+                                <option value="multiple_choice">MCQ</option>
+                                <option value="structured">Structured Multi-Part</option>
+                                <option value="data_analysis">Data / Source Analysis</option>
+                                <option value="compare_contrast">Compare &amp; Contrast</option>
+                                <option value="extended">Extended Essay / Criterion-Graded</option>
+                                <option value="proof">Proof / Derivation</option>
+                                <option value="true_false">True / False (must justify)</option>
                                 <option value="fill_blank">Fill in the blank</option>
-                                <option value="multiple_choice">Multiple choice</option>
                                 <option value="multiple_select">Multiple select</option>
-                                <option value="true_false">True / False</option>
                                 <option value="numeric">Numeric answer</option>
                                 <option value="calculation_sci">Scientific calculation</option>
                                 <option value="geogebra_graph">GeoGebra interactive graph</option>
                                 <option value="multimedia_response">Multimedia / video response</option>
                                 <option value="socratic_interrogation">Socratic Interrogation (AI dialogue)</option>
                               </select>
+                              {profileForQuestionType(question.question_type) && (() => {
+                                const profile = profileForQuestionType(question.question_type)!;
+                                return (
+                                  <small className="muted small-note">
+                                    {profile.label} · target {profile.wordMin}–{profile.wordMax} words · {profile.rubricSteps} rubric steps ·{' '}
+                                    {profile.answerFormat.replace(/-/g, ' ')} answer box
+                                  </small>
+                                );
+                              })()}
                             </Field>
                             {!isSection && !isContent ? (
                               <div className="question-marks">
@@ -5405,10 +5441,15 @@ export function Builder({
                                     <option value="short">Short</option>
                                     <option value="long">Extended</option>
                                     <option value="multiple_choice">MCQ</option>
+                                    <option value="structured">Structured</option>
+                                    <option value="data_analysis">Data analysis</option>
+                                    <option value="compare_contrast">Compare</option>
+                                    <option value="extended">Criterion essay</option>
+                                    <option value="proof">Proof</option>
                                     <option value="numeric">Numeric</option>
                                     <option value="calculation_sci">Sci Calc</option>
                                     <option value="fill_blank">Blank</option>
-                                    <option value="true_false">T/F</option>
+                                    <option value="true_false">T/F + justify</option>
                                   </select>
                                   <label className="dyn-marks-input">
                                     <span>Marks</span>

@@ -50,7 +50,12 @@ export interface ParsedQuestion {
     | 'geogebra_graph'
     | 'calculation_sci'
     | 'multimedia_response'
-    | 'socratic_interrogation';
+    | 'socratic_interrogation'
+    | 'structured'
+    | 'data_analysis'
+    | 'compare_contrast'
+    | 'extended'
+    | 'proof';
   marks: number;
   options: string[];
   criteria: QuestionCriterionLink[];

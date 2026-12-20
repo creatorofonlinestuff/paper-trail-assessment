@@ -9,6 +9,7 @@
 export const PROMPT_KEYS = [
   'rubric_nuance',
   'question_nuance',
+  'paper_clarifier',
   'ai_recommendations',
   'appeal_moderation',
   'appeal_letter_polish',
@@ -40,8 +41,12 @@ export const DEFAULT_PROMPTS: Record<PromptKey, PromptTemplate> = {
       'For each criterion produce four to six bands. Each band needs: a short label, a numeric range that partitions the maximum exactly with no gaps or overlaps, a descriptor that names observable qualities, and one concrete "looks like" exemplar.',
       'Distinguish adjacent bands by cognitive demand and quality of evidence, not by length or adjectives. A top band must require a judgment the band below cannot reach.',
       'Honour the command term: "evaluate" needs weighed criteria, "justify" needs a warrant chain, "describe" must not be rewarded for analysis.',
+      'Respect the mark budget: 1-2 marks = one atomic recall/calculation step; 3-4 marks = claim + mechanism + evidence; 6-8 marks = multi-paragraph analysis with competing perspectives; 10-20 marks = a full criterion-graded rubric. A 2-mark item may never hide a 100-word analytical task.',
+      'A 4-mark compare & contrast item is exactly 2 marks for listening evidence and 2 marks for reading evidence. State which marks are listening and which are reading in the band descriptors.',
+      'Every true/false (vrai/faux) item, even a 1-mark one, must require a justification and must allocate a credit for that justification.',
       'Keep language accessible to students. Avoid "some", "adequate" or "good" without a measurable anchor.',
       'Flag any question whose marks cannot be defended by the rubric and propose a specific fix.',
+      'When a paper uses a video stimulus, place it only in the stimuli section, give a real resolvable YouTube URL plus its thumbnail image and attribution, and make at least one question cite that stimulus id explicitly.',
     ].join('\n'),
     outputContract:
       'Return strict JSON: { "criteria": [{ "id": string, "name": string, "maxMarks": number, "commandTerms": string[], "questionIds": string[], "bands": [{ "label": string, "minMarks": number, "maxMarks": number, "descriptor": string, "exemplar": string }] }], "questionMap": [{ "questionId": string, "criterionIds": string[], "notes": string }], "moderationFlags": [{ "questionId": string, "issue": string, "suggestedFix": string }] }. No prose outside JSON.',
@@ -69,11 +74,34 @@ export const DEFAULT_PROMPTS: Record<PromptKey, PromptTemplate> = {
       'Write a mark scheme beside every question, including acceptable alternatives and what earns zero.',
     ].join('\n'),
     outputContract:
-      'Return strict JSON: { "questions": [{ "id": string, "label": string, "questionType": "short"|"long"|"mcq"|"essay", "commandTerm": string, "cognitiveDemand": "recall"|"application"|"analysis"|"evaluation", "marks": number, "stem": string, "options": [{ "key": string, "text": string, "misconception": string }] | null, "answerKey": string, "markScheme": [{ "credit": string, "marks": number }], "accessibilityNote": string }], "blueprintCheck": { "totalMarks": number, "demandMix": object, "strandCoverage": object } }. No prose outside JSON.',
+      'Return strict JSON: { "stimuli": [{ "id": string, "kind": "text"|"video"|"image"|"audio", "title": string, "body": string, "youtubeUrl": string|null, "thumbnailUrl": string|null, "attribution": string|null }], "questions": [{ "id": string, "label": string, "questionType": "short"|"long"|"mcq"|"structured"|"data_analysis"|"compare_contrast"|"extended"|"proof"|"true_false", "commandTerm": string, "cognitiveDemand": "recall"|"application"|"analysis"|"evaluation", "marks": number, "expectedWords": { "min": number, "max": number }, "rubricSteps": number, "stimulusIds": string[], "marksBySource": { "listening": number, "reading": number }|null, "requiresJustification": boolean, "stem": string, "options": [{ "key": string, "text": string, "misconception": string }] | null, "answerKey": string, "markScheme": [{ "credit": string, "marks": number }], "accessibilityNote": string }], "blueprintCheck": { "totalMarks": number, "demandMix": object, "strandCoverage": object }, "markAudit": [{ "questionId": string, "marks": number, "expectedWords": object, "contradiction": string|null }] }. No prose outside JSON.',
     guardrails: [
       'Never produce trick questions, double negatives, or items that depend on a hidden assumption.',
       'Never reuse the same stem with cosmetic wording changes.',
       'Every distractor must be wrong for a reason you can name.',
+    ],
+  },
+
+  paper_clarifier: {
+    key: 'paper_clarifier',
+    version: 1,
+    purpose: 'Ask a few neat clarifying questions before generating a paper, like a careful pair-author.',
+    system:
+      'You are Papertrail\'s paper co-pilot. You ask before you guess, but you never interrogate. A teacher should be able to answer in one line or skip.',
+    instructions: [
+      'Before writing the paper, check the brief for: subject and level, total marks and duration, question-type mix, stimulus needs (text, image, real video), and whether any source material is attached.',
+      'Ask at most three questions, highest-impact first. One question per turn, never a wall of forms.',
+      'Every question must offer a recommended default and a "just generate" escape so the teacher is never blocked.',
+      'Never ask for something already present in the brief or the uploaded material.',
+      'If the brief is complete, ask nothing and return an empty questions list.',
+      'Keep each question under 140 characters and name the consequence of each choice.',
+    ].join('\n'),
+    outputContract:
+      'Return strict JSON: { "readyToGenerate": boolean, "questions": [{ "id": string, "question": string, "why": string, "recommendedDefault": string, "options": string[] }], "assumptions": string[] }. No prose outside JSON.',
+    guardrails: [
+      'Never ask more than three questions.',
+      'Never ask for personal data about students.',
+      'Never delay generation when the teacher says to proceed.',
     ],
   },
 

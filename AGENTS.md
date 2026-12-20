@@ -76,6 +76,28 @@ Never commit values. Add them with `vercel env add <NAME> production`.
 - Database changes: update `src/db/schema.ts` AND the DDL in `src/db/index.ts`.
 - Respect teacher sovereignty and paper-access policy in every AI feature.
 
+## Agent notes (append-only - every agent must keep this current)
+
+Rule for future agents: when you add or change a feature, append one line below with
+what, where, and how to verify it. Never write secrets, prompt text, env values or student
+data here - names and paths only. If a change alters a command or the architecture,
+update the matching section above too.
+
+- Mark budget calibration: `src/lib/markBudgetValidator.ts` (1-2 / 3-4 / 6-8 / 10-20 mark tiers,
+  4-mark C&C = 2 listening + 2 reading, vrai/faux justification, `autoRebalanceMarks`).
+  Verify: `npx tsx --test src/lib/markBudgetValidator.test.ts`. Builder panel: `MarkBudgetPanel.tsx`.
+- Question type profiles: `src/lib/questionTypeProfiles.ts` (word envelope, rubric steps, answer format).
+- Rubric appeal studio + moderation queue: `src/lib/appeals/rubricAppeal.ts`,
+  `AppealStudio.tsx`, `AppealsModerationQueue.tsx`. An administrator denial is final for teachers.
+- Live classroom command center: `src/lib/proctoring/liveCommandCenter.ts` (Hawkes + Wasserstein alerts,
+  +5m/+10m grants capped at 30m).
+- Diagnostic spaced plan: `src/lib/study/diagnosticStudyPlan.ts` (CT-BKT forgetting + guarded G-DINA).
+- Prompt vault: server-only `src/server/promptVault.ts`, encrypted gitignored `prompts.env`,
+  defaults in `src/lib/ai/promptRegistry.ts`. Regenerate: `npx tsx scripts/generate-prompt-vault.ts`.
+- Launch resilience: `safeLocalStore.ts` mirrors a `::backup` slot; `workspaceSnapshot.ts` restores the
+  last-known-good profile when `getMe` fails. Corrupt derived caches opt out with `restoreFromBackup: false`.
+- Dev visual harness: `/?preview=next-tier` with `npm run dev` (guarded by `import.meta.env.DEV`).
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

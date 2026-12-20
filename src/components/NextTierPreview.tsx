@@ -16,6 +16,7 @@ import { AppealStudio } from './AppealStudio';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { DiagnosticStudyPlanCard } from './DiagnosticStudyPlanCard';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
+import { MarkBudgetPanel } from './MarkBudgetPanel';
 import { Tabs } from './ui/pt-ui';
 
 const NOW = Date.now();
@@ -139,7 +140,25 @@ function buildStubWorkspace(): WorkspaceClient {
 
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
-  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation'>('appeals');
+  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation' | 'budget'>('budget');
+  const budgetQuestions = [
+    { client_id: 'b1', label: '1', question_type: 'long', marks: 2, bloom_level: 'explain', prompt: 'Explain the mechanism in 200 words.' },
+    {
+      client_id: 'b2',
+      label: '2',
+      question_type: 'compare_contrast',
+      marks: 4,
+      bloom_level: 'compare',
+      prompt: 'Compare the two sources.',
+      criteria: [
+        { name: 'Listening evidence', max_marks: 1 },
+        { name: 'Reading evidence', max_marks: 3 },
+      ],
+    },
+    { client_id: 'b3', label: '3', question_type: 'true_false', marks: 1, bloom_level: 'identify', prompt: 'True or false?', criteria: [] },
+    { client_id: 'b4', label: '4', question_type: 'extended', marks: 4, bloom_level: 'evaluate', prompt: 'Criterion-graded response.', criteria: [] },
+    { client_id: 'b5', label: '5', question_type: 'short', marks: 2, bloom_level: 'identify', prompt: 'Name the structure.', criteria: [] },
+  ];
   return (
     <div className="page-stack" style={{ padding: 18, maxWidth: 1440, margin: '0 auto' }}>
       <header className="page-heading">
@@ -154,12 +173,25 @@ export function NextTierPreview() {
         value={view}
         onChange={setView}
         items={[
+          { id: 'budget', label: 'Mark budget' },
           { id: 'appeals', label: 'Appeal studio' },
           { id: 'plan', label: 'Diagnostic plan' },
           { id: 'command', label: 'Command center' },
           { id: 'moderation', label: 'Moderation queue' },
         ]}
       />
+      {view === 'budget' && (
+        <div className="section-card">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">MARK-ALLOCATION PROPORTIONALITY</div>
+              <h2>Pre-render calibration linter</h2>
+              <p>Contradictory marks and word targets are flagged before a test renders; nothing changes without a click.</p>
+            </div>
+          </div>
+          <MarkBudgetPanel questions={budgetQuestions} onApply={() => {}} />
+        </div>
+      )}
       {view === 'appeals' && (
         <AppealStudio workspace={workspace} attempt={{ id: 'att_2' }} assessment={assessment} questions={questions} studentId="stu_2" studentName="Bilal Osman" />
       )}

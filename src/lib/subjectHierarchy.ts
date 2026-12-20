@@ -27,7 +27,12 @@ export type DynamicQuestionType =
   | 'true_false'
   | 'numeric'
   | 'calculation_sci'
-  | 'fill_blank';
+  | 'fill_blank'
+  | 'structured'
+  | 'data_analysis'
+  | 'compare_contrast'
+  | 'extended'
+  | 'proof';
 
 export interface DynamicQuestionSlot {
   slotId: string;

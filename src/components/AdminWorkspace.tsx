@@ -814,7 +814,7 @@ function probeEndpoint(url: string): Promise<boolean> {
     });
 }
 
-function HealthSection() {
+function InsightsSection({ analytics, demo }: { analytics: any; demo: boolean }) {
   const [chips, setChips] = useState<HealthChip[]>([
     { id: 'ts', label: 'TypeScript', state: 'online', detail: 'Local engine active' },
     { id: 'go', label: 'Go', state: 'checking', detail: 'Checking /api/go/psychometrics' },
@@ -845,6 +845,26 @@ function HealthSection() {
     };
   }, []);
 
+  const summary = analytics?.summary || null;
+  const distribution: any[] = Array.isArray(analytics?.distribution) ? analytics.distribution : [];
+  const criteria: any[] = Array.isArray(analytics?.byCriterion) ? analytics.byCriterion : [];
+  const heatmap: any[] = Array.isArray(analytics?.questionHeatmap) ? analytics.questionHeatmap : [];
+  const hardest = heatmap[0] || null;
+
+  const spread = useMemo(() => {
+    const weighted = distribution
+      .map((bucket) => ({
+        mid: (Number(bucket.min ?? 0) + Number(bucket.max ?? 0)) / 2,
+        count: Number(bucket.count || 0),
+      }))
+      .filter((entry) => entry.count > 0);
+    const total = weighted.reduce((sum, entry) => sum + entry.count, 0);
+    if (!total) return null;
+    const mean = weighted.reduce((sum, entry) => sum + entry.mid * entry.count, 0) / total;
+    const variance = weighted.reduce((sum, entry) => sum + entry.count * (entry.mid - mean) ** 2, 0) / total;
+    return { mean: Math.round(mean), sd: Math.round(Math.sqrt(variance)) };
+  }, [distribution]);
+
   const reliability = useMemo(() => cronbachAlpha(SAMPLE_RESPONSE_MATRIX), []);
   const ability = useMemo(() => eapAbility(SAMPLE_EAP), []);
   const distractors = useMemo(
@@ -871,43 +891,142 @@ function HealthSection() {
         ))}
       </div>
 
-      <div className="admin-ws-insight-grid">
-        <article className="admin-ws-card">
-          <h3>Test consistency</h3>
-          <p className="admin-ws-metric">{Math.round(reliability.alpha * 100)}%</p>
-          <p className="muted small-note">
-            How well the questions agree with each other across the latest class sample ({reliability.interpretation}).
+      {demo ? (
+        <div className="admin-ws-insight-grid">
+          <p className="admin-ws-demo-caption">
+            Sample cohort - these cards demonstrate the assessment models inside the demo preview. Real workspaces
+            show only your own submitted data.
           </p>
-          <details>
-            <summary>How this is calculated</summary>
-            <code>alpha = K/(K-1) × (1 − Σ item variance / total variance)</code>
-          </details>
-        </article>
+          <article className="admin-ws-card">
+            <h3>Test consistency</h3>
+            <p className="admin-ws-metric">{Math.round(reliability.alpha * 100)}%</p>
+            <p className="muted small-note">
+              How well the questions agree with each other across the sample cohort ({reliability.interpretation}).
+            </p>
+            <details>
+              <summary>How this is calculated</summary>
+              <code>alpha = K/(K-1) × (1 − Σ item variance / total variance)</code>
+            </details>
+          </article>
 
-        <article className="admin-ws-card">
-          <h3>Typical ability estimate</h3>
-          <p className="admin-ws-metric">{ability.theta.toFixed(2)}</p>
-          <p className="muted small-note">
-            Where the average student sits, with a 95% range of {ability.ci95[0].toFixed(2)} to {ability.ci95[1].toFixed(2)}.
-          </p>
-          <details>
-            <summary>How this is calculated</summary>
-            <code>EAP posterior mean over a standard-normal prior (81 quadrature points)</code>
-          </details>
-        </article>
+          <article className="admin-ws-card">
+            <h3>Typical ability estimate</h3>
+            <p className="admin-ws-metric">{ability.theta.toFixed(2)}</p>
+            <p className="muted small-note">
+              Where the average student sits, with a 95% range of {ability.ci95[0].toFixed(2)} to {ability.ci95[1].toFixed(2)}.
+            </p>
+            <details>
+              <summary>How this is calculated</summary>
+              <code>EAP posterior mean over a standard-normal prior (81 quadrature points)</code>
+            </details>
+          </article>
 
-        <article className="admin-ws-card">
-          <h3>Answer-choice spread</h3>
-          <p className="admin-ws-metric">{Math.round(distractors.efficiency * 100)}%</p>
-          <p className="muted small-note">
-            How evenly wrong answers attract students. Low spread means one trap is doing all the work.
-          </p>
-          <details>
-            <summary>How this is calculated</summary>
-            <code>H = −Σ p ln p, normalized by ln(K−1)</code>
-          </details>
-        </article>
-      </div>
+          <article className="admin-ws-card">
+            <h3>Answer-choice spread</h3>
+            <p className="admin-ws-metric">{Math.round(distractors.efficiency * 100)}%</p>
+            <p className="muted small-note">
+              How evenly wrong answers attract students. Low spread means one trap is doing all the work.
+            </p>
+            <details>
+              <summary>How this is calculated</summary>
+              <code>H = −Σ p ln p, normalized by ln(K−1)</code>
+            </details>
+          </article>
+        </div>
+      ) : !analytics ? (
+        <Empty
+          title="No class analytics yet"
+          text="Once students submit graded work, real insights appear here - nothing is estimated or filled in."
+        />
+      ) : (
+        <>
+          <div className="admin-ws-insight-grid">
+            <article className="admin-ws-card">
+              <h3>Average score</h3>
+              <p className="admin-ws-metric">
+                {summary?.averagePercent != null ? `${summary.averagePercent}%` : '—'}
+              </p>
+              <p className="muted small-note">
+                {summary?.sampleConfidence?.cautionNote ||
+                  `${summary?.gradedCount ?? 0} graded attempts across ${summary?.assessmentCount ?? 0} assessments.`}
+              </p>
+              <details>
+                <summary>How this is calculated</summary>
+                <code>mean of each attempt&apos;s marks earned ÷ marks available</code>
+              </details>
+            </article>
+
+            <article className="admin-ws-card">
+              <h3>Graded coverage</h3>
+              <p className="admin-ws-metric">
+                {summary && Number(summary.submittedCount) > 0
+                  ? `${Math.round((Number(summary.gradedCount) / Number(summary.submittedCount)) * 100)}%`
+                  : '—'}
+              </p>
+              <p className="muted small-note">
+                {summary
+                  ? `${summary.gradedCount} of ${summary.submittedCount} submitted attempts have marks.`
+                  : 'No submitted attempts yet.'}
+              </p>
+              <details>
+                <summary>How this is calculated</summary>
+                <code>graded attempts ÷ submitted attempts</code>
+              </details>
+            </article>
+
+            <article className="admin-ws-card">
+              <h3>Score spread</h3>
+              <p className="admin-ws-metric">{spread ? `± ${spread.sd}` : '—'}</p>
+              <p className="muted small-note">
+                {spread
+                  ? `How far scores sit from the ${spread.mean}% average. A wide spread means the paper separates students; a narrow one means it does not.`
+                  : 'Waiting for graded scores.'}
+              </p>
+              <details>
+                <summary>How this is calculated</summary>
+                <code>weighted standard deviation over score bands (midpoints)</code>
+              </details>
+            </article>
+
+            <article className="admin-ws-card">
+              <h3>Hardest question</h3>
+              <p className="admin-ws-metric">{hardest ? `${hardest.average_percent}%` : '—'}</p>
+              <p className="muted small-note">
+                {hardest
+                  ? `${hardest.label} · ${hardest.assessment_title} - ${hardest.prompt || ''}`
+                  : 'No graded questions yet.'}
+              </p>
+              <details>
+                <summary>How this is calculated</summary>
+                <code>average marks awarded ÷ question marks, across graded responses</code>
+              </details>
+            </article>
+          </div>
+
+          {criteria.length > 0 && (
+            <article className="admin-ws-card">
+              <h3>Criterion profile</h3>
+              <div className="admin-ws-criteria">
+                {[...criteria]
+                  .sort((a, b) => Number(a.average_percent) - Number(b.average_percent))
+                  .map((criterion) => (
+                    <div className="admin-ws-criterion" key={criterion.name}>
+                      <span>{criterion.name}</span>
+                      <div className="admin-ws-criterion-track" aria-hidden="true">
+                        <i style={{ width: `${Math.min(100, Math.max(0, Number(criterion.average_percent) || 0))}%` }} />
+                      </div>
+                      <strong>{criterion.average_percent}%</strong>
+                    </div>
+                  ))}
+              </div>
+              <details>
+                <summary>How this is calculated</summary>
+                <code>earned criterion marks ÷ available criterion marks, across all graded responses</code>
+              </details>
+            </article>
+          )}
+        </>
+      )}
     </section>
   );
 }
@@ -935,6 +1054,7 @@ export function AdminWorkspace({
   const [vaults, setVaults] = useState<VaultRecord[]>([]);
   const [joinCodes, setJoinCodes] = useState<JoinCodeRecord[]>([]);
   const [policy, setPolicy] = useState<VaultPolicy>(DEFAULT_POLICY);
+  const [analytics, setAnalytics] = useState<any>(null);
   const [outbox, setOutbox] = useState<OutboxEntry[]>(() => readOutbox());
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(!demo);
@@ -958,6 +1078,7 @@ export function AdminWorkspace({
     setVaults(state.vaults);
     setJoinCodes(state.joinCodes);
     setPolicy(state.policy);
+    setAnalytics(null);
   }, []);
 
   const loadReal = useCallback(
@@ -998,6 +1119,11 @@ export function AdminWorkspace({
           );
         } catch {
           setVaults([]);
+        }
+        try {
+          setAnalytics(await workspace.getTeacherAnalytics());
+        } catch {
+          setAnalytics(null);
         }
       } catch (error: any) {
         setNotice({ tone: 'error', text: error?.message || 'Admin tools are unavailable in this workspace.' });
@@ -1267,7 +1393,7 @@ export function AdminWorkspace({
               unlockMessage={unlockMessage}
             />
           )}
-          {section === 'health' && <HealthSection />}
+          {section === 'health' && <InsightsSection analytics={analytics} demo={demo} />}
 
           {outbox.length > 0 && (
             <section className="admin-ws-outbox">

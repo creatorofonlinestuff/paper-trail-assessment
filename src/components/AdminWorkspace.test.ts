@@ -68,6 +68,29 @@ function mockWorkspace(currentActor: RbacActor, overrides: Record<string, unknow
     listSecurityVaults: async () => ({
       vaults: [{ id: 'vault_1', label: 'Biology Midterm', assessmentId: 'a1', algorithm: 'AES-256-GCM', createdAtMs: Date.now() }],
     }),
+    getTeacherAnalytics: async () => ({
+      summary: {
+        assessmentCount: 2,
+        submittedCount: 8,
+        gradedCount: 6,
+        averagePercent: 71,
+        sampleConfidence: { level: 'emerging', cautionNote: 'Small sample - treat trends as directional.' },
+      },
+      distribution: [
+        { range: '0-39%', min: 0, max: 39, count: 1 },
+        { range: '40-54%', min: 40, max: 54, count: 1 },
+        { range: '55-69%', min: 55, max: 69, count: 2 },
+        { range: '70-84%', min: 70, max: 84, count: 1 },
+        { range: '85-100%', min: 85, max: 100, count: 1 },
+      ],
+      byCriterion: [
+        { name: 'Criterion A', average_percent: 64, entries: 6 },
+        { name: 'Criterion B', average_percent: 78, entries: 6 },
+      ],
+      questionHeatmap: [
+        { assessment_title: 'Biology Midterm', label: 'Q4', prompt: 'Explain osmosis across the membrane.', average_percent: 38, subject: 'Biology' },
+      ],
+    }),
     assignUserRole: async () => ({ assignment: {} }),
     overrideAdminAppeal: async () => ({ ok: true }),
     unlockSecurityVault: async () => ({ ok: true }),
@@ -140,6 +163,7 @@ test('admin sees people, vaults and the system health strip', async () => {
     fireEvent.click(vaultTab);
     await waitFor(() => assert.match(view.container.textContent || '', /Biology Midterm/));
     assert.match(view.container.textContent || '', /AES-256-GCM/);
+    assert.equal((view.container.textContent || '').includes('PT-7K2M-QD9X'), false);
 
     const healthTab = [...view.container.querySelectorAll('button')].find((entry) => /Insights & health/.test(entry.textContent || '')) as HTMLButtonElement;
     fireEvent.click(healthTab);
@@ -149,6 +173,10 @@ test('admin sees people, vaults and the system health strip', async () => {
       assert.match(text, new RegExp(engine.replace('/', '\\/')));
     }
     assert.match(text, /How this is calculated/);
+    assert.match(text, /Average score/);
+    assert.match(text, /71%/);
+    assert.match(text, /Criterion A/);
+    assert.equal(text.includes('Test consistency'), false);
   } finally {
     cleanup();
     teardownDom(dom);

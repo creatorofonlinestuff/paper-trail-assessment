@@ -26406,8 +26406,9 @@ button:disabled {
   color: var(--ink);
 }
 .workspace-role-switcher button.active {
-  background: var(--action);
-  color: var(--on-action);
+  background: var(--soft);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .workspace-role-switcher .workspace-role-admin {
   display: inline-flex;
@@ -26431,6 +26432,7 @@ button:disabled {
 
 .admin-ws {
   gap: 18px;
+  font-family: 'DM Sans', var(--ui-font);
 }
 .admin-ws-header {
   display: flex;
@@ -26440,8 +26442,10 @@ button:disabled {
 }
 .admin-ws-header h1 {
   margin: 4px 0 6px;
-  font-family: var(--display-font);
-  font-size: 26px;
+  font-family: 'Fraunces', var(--display-font);
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
   color: var(--ink);
 }
 .admin-ws-header p {
@@ -26457,29 +26461,29 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding-bottom: 10px;
+  padding-bottom: 0;
   border-bottom: 1px solid var(--line);
 }
 .admin-ws-tab {
   appearance: none;
-  border: 1px solid transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  padding: 7px 13px;
-  border-radius: 999px;
+  letter-spacing: 0.01em;
+  padding: 8px 2px 10px;
+  margin-right: 20px;
   cursor: pointer;
 }
 .admin-ws-tab:hover {
   color: var(--ink);
-  background: var(--soft);
 }
 .admin-ws-tab.active {
   color: var(--ink);
-  border-color: var(--line-strong);
-  background: var(--surface);
+  border-bottom-color: var(--action);
 }
 .admin-ws-section {
   display: grid;
@@ -26494,8 +26498,10 @@ button:disabled {
 }
 .admin-ws-section-head h2 {
   margin: 0 0 4px;
-  font-family: var(--display-font);
-  font-size: 19px;
+  font-family: 'Fraunces', var(--display-font);
+  font-size: 21px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   color: var(--ink);
 }
 .admin-ws-section-head p {
@@ -26816,9 +26822,9 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 12px;
   background: var(--surface);
   width: fit-content;
   max-width: 100%;
@@ -26855,9 +26861,12 @@ button:disabled {
 }
 .admin-ws-metric {
   margin: 0;
-  font-family: var(--display-font);
-  font-size: 30px;
+  font-family: 'Fraunces', var(--display-font);
+  font-size: 34px;
+  font-weight: 500;
   line-height: 1;
+  letter-spacing: -0.02em;
+  font-optical-sizing: auto;
   color: var(--ink);
 }
 .admin-ws-card details {
@@ -26903,6 +26912,47 @@ button:disabled {
   align-items: center;
   gap: 9px;
   font-size: 12px;
+}
+.admin-ws-demo-caption {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-style: italic;
+}
+.admin-ws-criteria {
+  display: grid;
+  gap: 9px;
+}
+.admin-ws-criterion {
+  display: grid;
+  grid-template-columns: minmax(90px, 150px) minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.admin-ws-criterion span {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.admin-ws-criterion strong {
+  font-weight: 600;
+  text-align: right;
+  color: var(--ink);
+}
+.admin-ws-criterion-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.admin-ws-criterion-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--action) 0%, var(--action-strong) 100%);
 }
 @media (max-width: 720px) {
   .workspace-role-switcher button {

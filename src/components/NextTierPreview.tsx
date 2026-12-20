@@ -19,6 +19,8 @@ import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
 import { StimulusStudio } from './StimulusStudio';
 import { DiagramStudio } from './DiagramStudio';
+import { VersionHistoryDrawer } from './VersionHistoryDrawer';
+import type { TestVersionHistory } from '../lib/versions/testVersionHistory';
 import { Tabs } from './ui/pt-ui';
 
 const NOW = Date.now();
@@ -142,7 +144,17 @@ function buildStubWorkspace(): WorkspaceClient {
 
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
-  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram'>('diagram');
+  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions'>('versions');
+  const previewHistory: TestVersionHistory = {
+    assessmentId: assessment.id,
+    head: 'ver_3',
+    updatedAtMs: NOW - 10 * 60_000,
+    versions: [
+      { id: 'ver_3', assessmentId: assessment.id, version: 3, createdAtMs: NOW - 10 * 60_000, author: 'Ms. Rao', label: 'Added Q6 rubric + stimulus', content: '{"q":6}', contentHash: 'c'.repeat(64), parentHash: 'b'.repeat(64), merkleRoot: '3'.repeat(64), chunks: [{ hash: 'a1', bytes: 420 }, { hash: 'a2', bytes: 380 }], bytes: 800 },
+      { id: 'ver_2', assessmentId: assessment.id, version: 2, createdAtMs: NOW - 42 * 60_000, author: 'Ms. Rao', label: 'Rebalanced marks 2/3/4', content: '{"q":5}', contentHash: 'b'.repeat(64), parentHash: 'a'.repeat(64), merkleRoot: '2'.repeat(64), chunks: [{ hash: 'a1', bytes: 420 }, { hash: 'b2', bytes: 310 }], bytes: 730 },
+      { id: 'ver_1', assessmentId: assessment.id, version: 1, createdAtMs: NOW - 3 * 3_600_000, author: 'Ms. Rao', label: 'First draft from blueprint', content: '{"q":4}', contentHash: 'a'.repeat(64), parentHash: '', merkleRoot: '1'.repeat(64), chunks: [{ hash: 'a0', bytes: 500 }], bytes: 500 },
+    ],
+  };
   const budgetQuestions = [
     { client_id: 'b1', label: '1', question_type: 'long', marks: 2, bloom_level: 'explain', prompt: 'Explain the mechanism in 200 words.' },
     {
@@ -175,6 +187,7 @@ export function NextTierPreview() {
         value={view}
         onChange={setView}
         items={[
+          { id: 'versions', label: 'Version history' },
           { id: 'diagram', label: 'Diagram studio' },
           { id: 'stimulus', label: 'Stimulus studio' },
           { id: 'budget', label: 'Mark budget' },
@@ -194,6 +207,19 @@ export function NextTierPreview() {
             </div>
           </div>
           <MarkBudgetPanel questions={budgetQuestions} onApply={() => {}} />
+        </div>
+      )}
+      {view === 'versions' && (
+        <div className="section-card">
+          <VersionHistoryDrawer
+            assessmentId={assessment.id}
+            content={'{"q":6,"marks":42}'}
+            authorName="Ms. Rao"
+            autoRecord={false}
+            historyOverride={previewHistory}
+            initialOpen
+            onRestore={() => {}}
+          />
         </div>
       )}
       {view === 'diagram' && (

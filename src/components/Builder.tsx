@@ -179,6 +179,10 @@ import { MathText, MathToolbar } from './MathText';
 import { defaultsForTypeSwitch, profileForQuestionType } from '../lib/questionTypeProfiles';
 import { autoRebalanceMarks, validateMarkBudget, type QuestionBudgetInput } from '../lib/markBudgetValidator';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
+import { VersionHistoryDrawer } from './VersionHistoryDrawer';
+import { StimulusStudio } from './StimulusStudio';
+import { DiagramStudio } from './DiagramStudio';
+import { canonicalize } from '../lib/versions/testVersionHistory';
 import {
   MediaStimulusUploader,
   mediaLooksLikeImageLink,
@@ -3584,6 +3588,20 @@ export function Builder({
                   );
                 }}
               />
+              <VersionHistoryDrawer
+                assessmentId={String((form as any)?.id || 'unsaved-draft')}
+                content={canonicalize({ form, questions })}
+                authorName="Teacher"
+                onRestore={(restored) => {
+                  try {
+                    const parsed = JSON.parse(restored);
+                    if (parsed?.form) setForm(parsed.form);
+                    if (Array.isArray(parsed?.questions)) setQuestions(parsed.questions);
+                  } catch {
+                    // A malformed snapshot never replaces the live draft.
+                  }
+                }}
+              />
 
               {lockQuestions && (
                 <div className="locked-note">
@@ -4026,6 +4044,36 @@ export function Builder({
                                 );
                               })()}
                             </Field>
+                            {!isSection && !isContent && (
+                              <details className="question-studio-inline">
+                                <summary>
+                                  <Sparkles size={13} /> Stimulus &amp; diagram studio
+                                </summary>
+                                <div className="question-studio-inline-body">
+                                  <StimulusStudio
+                                    compact
+                                    subject={String((form as any)?.subject || 'General')}
+                                    curriculum={String((form as any)?.curriculum || (form as any)?.board || 'General')}
+                                    onApply={(draft) =>
+                                      updateQuestion(index, {
+                                        source: draft.content || question.source,
+                                        media_caption: draft.title || question.media_caption,
+                                        youtube_url: draft.videoUrl || question.youtube_url,
+                                        image_data_url: draft.videoThumbnailUrl || question.image_data_url,
+                                      })
+                                    }
+                                  />
+                                  <DiagramStudio
+                                    compact
+                                    onInsert={(svg) =>
+                                      updateQuestion(index, {
+                                        image_data_url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+                                      })
+                                    }
+                                  />
+                                </div>
+                              </details>
+                            )}
                             {!isSection && !isContent ? (
                               <div className="question-marks">
                                 {question.criteria?.length ? (

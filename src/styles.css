@@ -28482,6 +28482,27 @@ button:disabled {
 .security-password-reveal small { color: var(--muted); font-size: 10.5px; line-height: 1.4; }
 .security-password-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
+/* ---------------- Version history & inline studios ---------------- */
+.version-history-trigger { display: inline-flex; align-items: center; gap: 6px; }
+.version-history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+.version-history-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.version-history-row-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.version-sync-panel { display: flex; flex-direction: column; gap: 10px; }
+.version-sync-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.version-sync-head p { margin: 2px 0 0; max-width: 520px; }
+.version-sync-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.version-sync-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-size: 11.5px; flex-wrap: wrap; }
+.version-sync-list code { font-family: var(--mono-font); font-size: 10.5px; }
+.version-sync-list small { margin-left: auto; color: var(--muted); }
+.version-diff pre span.is-added { color: var(--green); }
+.version-diff pre span.is-removed { color: var(--danger); }
+.question-studio-inline { border: 1px dashed var(--line-strong); border-radius: 10px; background: var(--paper); padding: 8px 10px; }
+.question-studio-inline summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; font-weight: 700; color: var(--muted); list-style: none; }
+.question-studio-inline summary::-webkit-details-marker { display: none; }
+.question-studio-inline[open] summary { color: var(--ink); margin-bottom: 8px; }
+.question-studio-inline-body { display: flex; flex-direction: column; gap: 14px; }
+.stimulus-studio.is-compact .stimulus-studio-head h3, .diagram-studio.is-compact .diagram-studio-head h3 { font-size: 16px; }
+
 .mark-budget-contract {
   max-height: 180px;
   overflow: auto;

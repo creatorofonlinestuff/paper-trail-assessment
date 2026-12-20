@@ -130,7 +130,7 @@ import {
   listRoleAssignments,
   upsertRoleAssignment,
 } from './src/db/rbacRepositories.ts';
-import { buildAuditEntry, canClaimInitialAdmin, hasPermission } from './src/lib/rbac.ts';
+import { buildAuditEntry, canClaimInitialAdmin, hasPermission, isOwner, parseOwnerPolicy } from './src/lib/rbac.ts';
 import { consumeInvite, createInvite, findInviteByCodeHash, listInvites, revokeInvite } from './src/db/inviteRepositories.ts';
 import {
   buildInviteDraft,
@@ -7605,21 +7605,25 @@ async function startServer() {
 
   app.post('/api/admin/roles/bootstrap', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const configuredOwner = isOwner({ uid: req.uid, email: req.email }, parseOwnerPolicy());
       const existing = await hasAnyAdminAssignment();
-      const decision = canClaimInitialAdmin({
-        actor: req.uid ? { uid: req.uid } : null,
-        existingAdminCount: existing ? 1 : 0,
-        providedSecret: String(req.body?.setupKey || ''),
-        expectedSecret: process.env.ADMIN_BOOTSTRAP_SECRET,
-      });
+      const decision = configuredOwner
+        ? { allowed: true, reason: 'Recognized product owner from ADMIN_OWNER_EMAILS.' }
+        : canClaimInitialAdmin({
+            actor: req.uid ? { uid: req.uid } : null,
+            existingAdminCount: existing ? 1 : 0,
+            providedSecret: String(req.body?.setupKey || ''),
+            expectedSecret: process.env.ADMIN_BOOTSTRAP_SECRET,
+          });
       if (!decision.allowed) {
         res.status(403).json({ error: decision.reason });
         return;
       }
+      const claimedRole = configuredOwner ? 'owner' : 'admin';
       const assignment = await upsertRoleAssignment({
         userUid: req.uid!,
         email: req.email,
-        role: 'admin',
+        role: claimedRole,
         permissions: [],
       });
       await appendAdminAuditLog(
@@ -7630,7 +7634,7 @@ async function startServer() {
           detail: { reason: decision.reason },
         }),
       );
-      res.json({ ok: true, actor: { uid: req.uid, email: req.email, role: 'admin' }, assignment });
+      res.json({ ok: true, actor: { uid: req.uid, email: req.email, role: claimedRole }, assignment });
     } catch {
       res.status(500).json({ error: 'Could not claim admin access.' });
     }

@@ -31,6 +31,12 @@ test('owner policy is read from env, case-insensitively, with ADMIN_EMAILS fallb
   const fallback = parseOwnerPolicy({ ADMIN_EMAILS: 'a@x.com, b@x.com' });
   assert.deepEqual(fallback.ownerEmails, ['a@x.com', 'b@x.com']);
   assert.equal(parseOwnerPolicy({}).ownerEmails.length, 0);
+
+  const adminOwner = parseOwnerPolicy({ ADMIN_OWNER_EMAILS: ' Boss@School.edu , second@school.edu ' });
+  assert.deepEqual(adminOwner.ownerEmails, ['boss@school.edu', 'second@school.edu']);
+  assert.equal(isOwner({ email: 'BOSS@SCHOOL.EDU' }, adminOwner), true);
+  const precedence = parseOwnerPolicy({ ADMIN_OWNER_EMAILS: 'owner@x.com', ADMIN_EMAILS: 'other@x.com' });
+  assert.deepEqual(precedence.ownerEmails, ['owner@x.com']);
 });
 
 test('the owner always outranks any stored assignment', () => {

@@ -218,7 +218,11 @@ function PeopleSection({
       <div className="admin-ws-section-head">
         <div>
           <h2>People &amp; roles</h2>
-          <p>Promote, demote or fine-tune what each person can do. Owner access is set by environment only.</p>
+          <p>
+            Promote, demote or fine-tune what each person can do. Owner access follows{' '}
+            <code>ADMIN_OWNER_EMAILS</code> (case-insensitive); if no owner is configured, the first signed-in
+            teacher can claim it below.
+          </p>
         </div>
         <form
           className="admin-ws-search"

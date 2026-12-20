@@ -17,6 +17,8 @@ import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { DiagnosticStudyPlanCard } from './DiagnosticStudyPlanCard';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
+import { StimulusStudio } from './StimulusStudio';
+import { DiagramStudio } from './DiagramStudio';
 import { Tabs } from './ui/pt-ui';
 
 const NOW = Date.now();
@@ -140,7 +142,7 @@ function buildStubWorkspace(): WorkspaceClient {
 
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
-  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation' | 'budget'>('budget');
+  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram'>('diagram');
   const budgetQuestions = [
     { client_id: 'b1', label: '1', question_type: 'long', marks: 2, bloom_level: 'explain', prompt: 'Explain the mechanism in 200 words.' },
     {
@@ -173,6 +175,8 @@ export function NextTierPreview() {
         value={view}
         onChange={setView}
         items={[
+          { id: 'diagram', label: 'Diagram studio' },
+          { id: 'stimulus', label: 'Stimulus studio' },
           { id: 'budget', label: 'Mark budget' },
           { id: 'appeals', label: 'Appeal studio' },
           { id: 'plan', label: 'Diagnostic plan' },
@@ -190,6 +194,16 @@ export function NextTierPreview() {
             </div>
           </div>
           <MarkBudgetPanel questions={budgetQuestions} onApply={() => {}} />
+        </div>
+      )}
+      {view === 'diagram' && (
+        <div className="section-card">
+          <DiagramStudio onInsert={() => {}} />
+        </div>
+      )}
+      {view === 'stimulus' && (
+        <div className="section-card">
+          <StimulusStudio subject="Biology" curriculum="IB DP" />
         </div>
       )}
       {view === 'appeals' && (

@@ -1,0 +1,326 @@
+import React, { useMemo, useState } from 'react';
+import { CircleDot, Copy, GitBranch, LineChart, Plus, RotateCcw, Trash2, Zap } from 'lucide-react';
+import { renderDiagramSvg, type DiagramForce, type DiagramKind, type DiagramSpec } from '../lib/diagrams/technicalDiagram';
+import { Badge, Popover, Tabs } from './ui/pt-ui';
+import { Button, Field, Notice } from './UI';
+
+const KIND_GROUPS: Record<'physics' | 'charts' | 'geometry', Array<{ id: DiagramKind; label: string }>> = {
+  physics: [
+    { id: 'free_body', label: 'Free body' },
+    { id: 'incline', label: 'Inclined plane' },
+    { id: 'conical_pendulum', label: 'Pendulum' },
+    { id: 'circuit', label: 'Circuit' },
+  ],
+  charts: [{ id: 'axes_chart', label: 'Axes & data' }],
+  geometry: [{ id: 'geometry', label: 'Geometry' }],
+};
+
+const DEFAULT_FORCES: DiagramForce[] = [
+  { label: 'N', angleDeg: 90, magnitude: 2 },
+  { label: 'mg', angleDeg: 270, magnitude: 2 },
+  { label: 'Ff', angleDeg: 180, magnitude: 1 },
+];
+
+function pointsToText(points: Array<{ x: number; y: number }>): string {
+  return points.map((point) => `${point.x}, ${point.y}`).join('\n');
+}
+
+function textToPoints(text: string): Array<{ x: number; y: number }> {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.split(/[,\s]+/).map(Number))
+    .filter((pair) => pair.length >= 2 && Number.isFinite(pair[0]) && Number.isFinite(pair[1]))
+    .slice(0, 120)
+    .map(([x, y]) => ({ x, y }));
+}
+
+export function DiagramStudio({
+  initialSpec,
+  onInsert,
+  compact = false,
+}: {
+  initialSpec?: DiagramSpec;
+  onInsert?: (svg: string, spec: DiagramSpec) => void;
+  compact?: boolean;
+}) {
+  const [group, setGroup] = useState<'physics' | 'charts' | 'geometry'>(
+    initialSpec?.kind === 'axes_chart' ? 'charts' : initialSpec?.kind === 'geometry' ? 'geometry' : 'physics',
+  );
+  const [spec, setSpec] = useState<DiagramSpec>(
+    initialSpec || {
+      kind: 'incline',
+      title: 'Inclined plane',
+      angleDeg: 30,
+      bodyLabel: 'm = 2 kg',
+      forces: DEFAULT_FORCES,
+      caption: 'Resolve weight into components along and perpendicular to the plane.',
+    },
+  );
+  const [notice, setNotice] = useState('');
+  const [demandText, setDemandText] = useState('0, 80\n40, 40\n80, 5');
+  const [supplyText, setSupplyText] = useState('0, 5\n40, 40\n80, 85');
+
+  const patch = (change: Partial<DiagramSpec>) => setSpec((current) => ({ ...current, ...change }));
+  const setForce = (index: number, change: Partial<DiagramForce>) =>
+    patch({ forces: (spec.forces || []).map((force, i) => (i === index ? { ...force, ...change } : force)) });
+
+  const chartSpec: DiagramSpec = {
+    ...spec,
+    kind: 'axes_chart',
+    series: [
+      { name: 'Demand', points: textToPoints(demandText) },
+      { name: 'Supply', points: textToPoints(supplyText), kind: 'dashed' },
+    ],
+  };
+  const effectiveSpec = spec.kind === 'axes_chart' ? chartSpec : spec;
+  const rendered = useMemo(() => renderDiagramSvg(effectiveSpec), [effectiveSpec]);
+
+  const switchKind = (kind: DiagramKind) => {
+    setNotice('');
+    if (kind === 'axes_chart') {
+      patch({
+        kind,
+        title: spec.title || 'Data chart',
+        xLabel: spec.xLabel || 'Quantity',
+        yLabel: spec.yLabel || 'Price',
+        xUnit: spec.xUnit || 'units',
+        yUnit: spec.yUnit || 'USD',
+      });
+      return;
+    }
+    if (kind === 'circuit') {
+      patch({
+        kind,
+        title: 'Series circuit',
+        circuit: [
+          { kind: 'battery', label: '12 V' },
+          { kind: 'resistor', label: 'R1 = 4 Ω' },
+          { kind: 'bulb', label: 'Lamp' },
+        ],
+      });
+      return;
+    }
+    if (kind === 'geometry') {
+      patch({ kind, title: 'Right triangle', geometry: [{ kind: 'triangle', label: 'a² + b² = c²', x: 140, y: 300 }] });
+      return;
+    }
+    patch({ kind, title: kind === 'conical_pendulum' ? 'Conical pendulum' : kind === 'incline' ? 'Inclined plane' : 'Free-body diagram' });
+  };
+
+  return (
+    <section className={`diagram-studio ${compact ? 'is-compact' : ''}`} aria-label="Deterministic technical diagram studio">
+      <div className="diagram-studio-head">
+        <div>
+          <div className="eyebrow">
+            <GitBranch size={13} /> DETERMINISTIC VECTOR DIAGRAMS
+          </div>
+          <h3>Diagram Studio</h3>
+          <p>Structured specs in, crisp labeled SVG out - no raster image model, no out-of-scope pictures.</p>
+        </div>
+        <div className="diagram-studio-head-actions">
+          <Badge tone={rendered.ok ? 'success' : 'danger'}>{rendered.ok ? 'SVG ready' : 'Needs input'}</Badge>
+          <Popover
+            ariaLabel="How the diagram is calculated"
+            align="end"
+            trigger={<button type="button" className="text-button">How this is calculated</button>}
+          >
+            <div className="pt-how-calc">
+              <strong>Spec → SVG</strong>
+              <p>
+                Numbers are clamped to a fixed viewBox, labels are XML-escaped, and each series becomes a scaled
+                polyline. Force arrows use polar coordinates from the body origin. The same spec always produces the
+                same bytes, so printed papers never drift.
+              </p>
+            </div>
+          </Popover>
+        </div>
+      </div>
+
+      {notice && (
+        <Notice tone="error" onClose={() => setNotice('')}>
+          {notice}
+        </Notice>
+      )}
+
+      <div className="diagram-studio-grid">
+        <div className="diagram-studio-controls">
+          <Tabs
+            ariaLabel="Diagram family"
+            value={group}
+            onChange={(id) => {
+              setGroup(id);
+              switchKind(KIND_GROUPS[id][0].id);
+            }}
+            items={[
+              { id: 'physics', label: 'Physics' },
+              { id: 'charts', label: 'Charts' },
+              { id: 'geometry', label: 'Geometry' },
+            ]}
+          />
+          <div className="diagram-kind-row" role="group" aria-label="Diagram kind">
+            {KIND_GROUPS[group].map((kind) => (
+              <button
+                key={kind.id}
+                type="button"
+                className={spec.kind === kind.id ? 'is-active' : ''}
+                onClick={() => switchKind(kind.id)}
+              >
+                {kind.id === 'axes_chart' ? <LineChart size={13} /> : kind.id === 'circuit' ? <Zap size={13} /> : <CircleDot size={13} />}
+                {kind.label}
+              </button>
+            ))}
+          </div>
+
+          <Field label="Title">
+            <input value={spec.title || ''} onChange={(event) => patch({ title: event.target.value })} maxLength={120} />
+          </Field>
+
+          {(spec.kind === 'free_body' || spec.kind === 'incline' || spec.kind === 'conical_pendulum') && (
+            <>
+              <Field label={`Angle: ${Math.round(Number(spec.angleDeg || 0))}°`}>
+                <input
+                  type="range"
+                  min={0}
+                  max={75}
+                  value={Number(spec.angleDeg || 0)}
+                  onChange={(event) => patch({ angleDeg: Number(event.target.value) })}
+                />
+              </Field>
+              <Field label="Body label">
+                <input value={spec.bodyLabel || ''} onChange={(event) => patch({ bodyLabel: event.target.value })} maxLength={40} />
+              </Field>
+            </>
+          )}
+
+          {spec.kind !== 'axes_chart' && spec.kind !== 'circuit' && spec.kind !== 'conical_pendulum' && (
+            <div className="diagram-force-editor">
+              <div className="diagram-force-head">
+                <strong>Vectors</strong>
+                <Button
+                  type="button"
+                  variant="quiet"
+                  onClick={() => patch({ forces: [...(spec.forces || []), { label: 'F', angleDeg: 0, magnitude: 1 }] })}
+                >
+                  <Plus size={12} /> Add vector
+                </Button>
+              </div>
+              {(spec.forces || []).map((force, index) => (
+                <div className="diagram-force-row" key={index}>
+                  <input value={force.label} aria-label={`Vector ${index + 1} label`} maxLength={16} onChange={(event) => setForce(index, { label: event.target.value })} />
+                  <input
+                    type="number"
+                    aria-label={`Vector ${index + 1} angle`}
+                    value={force.angleDeg}
+                    onChange={(event) => setForce(index, { angleDeg: Number(event.target.value) })}
+                  />
+                  <input
+                    type="number"
+                    min={-2}
+                    max={4}
+                    step={0.5}
+                    aria-label={`Vector ${index + 1} magnitude`}
+                    value={force.magnitude}
+                    onChange={(event) => setForce(index, { magnitude: Number(event.target.value) })}
+                  />
+                  <button
+                    type="button"
+                    className="icon-button danger-ink"
+                    aria-label={`Remove vector ${index + 1}`}
+                    onClick={() => patch({ forces: (spec.forces || []).filter((_, i) => i !== index) })}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+              <small className="muted small-note">Label · angle in degrees (0 = right, 90 = up) · relative magnitude.</small>
+            </div>
+          )}
+
+          {spec.kind === 'axes_chart' && (
+            <div className="diagram-chart-editor">
+              <div className="form-grid">
+                <Field label="X axis">
+                  <input value={spec.xLabel || ''} onChange={(event) => patch({ xLabel: event.target.value })} />
+                </Field>
+                <Field label="X unit">
+                  <input value={spec.xUnit || ''} onChange={(event) => patch({ xUnit: event.target.value })} />
+                </Field>
+                <Field label="Y axis">
+                  <input value={spec.yLabel || ''} onChange={(event) => patch({ yLabel: event.target.value })} />
+                </Field>
+                <Field label="Y unit">
+                  <input value={spec.yUnit || ''} onChange={(event) => patch({ yUnit: event.target.value })} />
+                </Field>
+              </div>
+              <div className="form-grid">
+                <Field label="Demand points (x, y)">
+                  <textarea rows={4} value={demandText} onChange={(event) => setDemandText(event.target.value)} />
+                </Field>
+                <Field label="Supply points (x, y)">
+                  <textarea rows={4} value={supplyText} onChange={(event) => setSupplyText(event.target.value)} />
+                </Field>
+              </div>
+            </div>
+          )}
+
+          {spec.kind === 'circuit' && (
+            <div className="diagram-circuit-editor">
+              {(spec.circuit || []).map((component, index) => (
+                <Field key={index} label={`${component.kind} label`}>
+                  <input
+                    value={component.label}
+                    onChange={(event) =>
+                      patch({ circuit: (spec.circuit || []).map((item, i) => (i === index ? { ...item, label: event.target.value } : item)) })
+                    }
+                  />
+                </Field>
+              ))}
+            </div>
+          )}
+
+          {spec.kind === 'geometry' && (
+            <Field label="Shape label">
+              <input
+                value={spec.geometry?.[0]?.label || ''}
+                onChange={(event) => patch({ geometry: [{ ...(spec.geometry?.[0] || { kind: 'triangle' }), label: event.target.value }] })}
+              />
+            </Field>
+          )}
+
+          <div className="diagram-studio-actions">
+            <Button type="button" variant="secondary" onClick={() => setSpec(initialSpec || { kind: 'incline', angleDeg: 30, forces: DEFAULT_FORCES })}>
+              <RotateCcw size={13} /> Reset
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                if (!rendered.ok) {
+                  setNotice(rendered.issues.join(' '));
+                  return;
+                }
+                onInsert?.(rendered.svg, effectiveSpec);
+              }}
+              disabled={!rendered.ok}
+            >
+              <Copy size={13} /> Use this diagram
+            </Button>
+          </div>
+        </div>
+
+        <div className="diagram-studio-preview" aria-live="polite">
+          {rendered.ok ? (
+            <div dangerouslySetInnerHTML={{ __html: rendered.svg }} />
+          ) : (
+            <div className="diagram-empty">
+              <GitBranch size={26} />
+              <p>{rendered.issues.join(' ') || 'Add data to draw the figure.'}</p>
+            </div>
+          )}
+          <small className="muted small-note">
+            {rendered.width}×{rendered.height} viewBox · {rendered.ok ? 'inline SVG, print-safe' : 'no output yet'}
+          </small>
+        </div>
+      </div>
+    </section>
+  );
+}

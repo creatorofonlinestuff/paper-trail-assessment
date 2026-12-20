@@ -56,7 +56,8 @@ and the Rust port (`rust-integrity/src/lib.rs`).
   "models": ["irt_1pl", "irt_2pl", "irt_3pl", "graded_response", "grm_expected",
              "item_information", "mfi_select", "eap_ability", "cronbach_alpha",
              "mcdonald_omega", "point_biserial", "mantel_haenszel", "tcc_expected",
-             "angoff_boundaries", "glicko2"] }
+             "angoff_boundaries", "glicko2", "mirt_map", "d_optimal",
+             "sympson_hetter", "g_dina", "person_fit", "testlet", "kernel_equate"] }
 ```
 
 ### `POST /api/go/psychometrics`
@@ -80,10 +81,11 @@ HTTP 400 `{ "error": "Unknown model: ..." }`.
 
 ```json
 { "engine": "python", "ok": true, "module": "assessment-models",
-  "models": ["bkt_update", "burrows_delta", "concept_coverage",
-             "distractor_efficiency", "ebbinghaus_retention",
-             "optimize_paper_balance", "schedule_next_review",
-             "sentence_burstiness", "shannon_entropy", "update_memory_stability"] }
+  "models": ["assembly_anneal", "bkt_update", "burrows_delta", "concept_coverage",
+             "continuous_bkt", "distractor_efficiency", "ebbinghaus_retention",
+             "gltr_profile", "mfrm_calibrate", "optimize_paper_balance",
+             "schedule_next_review", "sentence_burstiness", "shannon_entropy",
+             "stylometric_fingerprint", "update_memory_stability", "zipf_mandelbrot"] }
 ```
 
 ### `POST /api/py/assessment_models`
@@ -118,3 +120,83 @@ Rust implementations are accelerators/hosted parity ports reached through their
 API routes; when a native endpoint is unavailable the UI reports **Local mode**
 and uses TypeScript. Any divergence between implementations is a bug: add the
 fixture to every language's test suite.
+
+## Advanced models (v2)
+
+Implemented natively in Go (`go/psychometrics/advanced.go`), Python
+(`python/ai_backend/assessment_models.py`), Rust
+(`rust-integrity/src/advanced.rs`) and TypeScript
+(`src/lib/psychometrics/advancedPsychometrics.ts`,
+`src/lib/psychometrics/learningScience.ts`, `src/lib/integrity/advancedIntegrity.ts`).
+Go, Rust and TypeScript are locked to `1e-9` parity by shared fixtures;
+Python and TypeScript are locked to `1e-9` on rounded values. Java
+(`java/psychometrics/`) mirrors IRT/MIRT, MFRM and Merkle proofs with JUnit 5.
+
+### Multidimensional IRT (MIRT)
+
+For item `j`, `η_j = a_jᵀ θ - d_j`, `p_j = c_j + (1 - c_j) σ(η_j)`, `σ(x) = 1/(1+e^-x)`.
+
+MAP objective and Newton step:
+
+- `θ̂ = argmax_θ  Σ_j [u_j ln p_j + (1-u_j) ln(1-p_j)] - ½ (θ-μ)ᵀ P (θ-μ)`
+- `θ ← θ - H⁻¹ ∇`, where `H = Σ_j h_j a_j a_jᵀ - P`
+- `h_j = p_j″(u_j-p_j)/(p_j q_j) - (p_j′)² [p_j q_j + (u_j-p_j)(q_j-p_j)] / (p_j q_j)²`
+- Fisher information `I(θ) = Σ_j (p_j′)²/(p_j q_j) · a_j a_jᵀ`
+- Standard errors `SE_k = √([(-H)⁻¹]_kk)` after convergence (`max |Δθ| < 1e-9`, ≤ 60 iterations).
+
+### Adaptive testing
+
+- **D-optimal selection:** `j* = argmax_j det(F + I_j)` with `F = I + Σ_{administered} I_j` (N(0, I) prior) and `I_j` the item Fisher matrix.
+- **Sympson–Hetter exposure:** administer candidate `k` with probability `P_k = min(1, r_max / r_k)` for observed exposure `r_k` (default `r_max = 0.2`), considering candidates in D-optimal order. The shared 32-bit LCG (`x ← 1664525 x + 1013904223 mod 2³²`) makes draws reproducible.
+
+### G-DINA cognitive diagnosis
+
+- Attribute patterns `α_p ∈ {0,1}^K`, `η_jp = Π_k q_jk α_pk`
+- `P(X_ij=1 | α_p) = g_j + (1 - s_j - g_j) η_jp`
+- E-step `w_ip ∝ π_p Π_j P(x_ij | α_p)` (log-sum-exp)
+- M-step `π_p = mean_i w_ip`, `s_j = 1 - Σ wx / Σ w` over `η=1`, `g_j = Σ wx / Σ w` over `η=0`
+- Guards: `s_j, g_j ∈ [1e-4, 1-1e-4]`, `π_p ≥ 1e-12`, normalized; `AIC = -2ℓ + 2k`, `BIC = -2ℓ + k ln N`, `k = 2J + 2^K - 1`.
+
+### Person fit
+
+- `l_z = (ln L - E[ln L]) / √Var[ln L]`, `E[ln L] = Σ [p ln p + q ln q]`, `Var = Σ p q ln(p/q)²`
+- `D_KL = Σ_j [u_j ln(u_j/p_j) + (1-u_j) ln((1-u_j)/(1-p_j))]` (terms with `u ∈ {0,1}`)
+- Flag when `l_z < -2` (misfit) or `D_KL > 0.5`.
+
+### Testlet response theory
+
+`P(X=1|θ) = ∫ σ(D a (θ - b - γ)) φ(γ; 0, σ²) dγ` integrated with composite Simpson
+over `[-5σ, 5σ]` (80 intervals). `σ = 0` reduces exactly to the 2PL.
+
+### Kernel equating
+
+`F_X(t) = Σ_s p_s Φ((t - s)/h_X)` with Silverman bandwidth
+`h = 0.9 min(SD, IQR/1.34) n^(-1/5)`; equated score `y(x) = F_Y⁻¹(F_X(x))` by
+bisection (`|Δ| < 1e-12`, ≤ 200 steps). `Φ` is the Abramowitz & Stegun 7.1.26
+approximation, mirrored exactly in every language.
+
+### Continuous-time BKT
+
+Power-law forgetting `R(t) = (1 + t/τ)^(-d)` integrating the ODE
+`dm/dt = -(d/τ) m / (1 + t/τ)`; then the Bayesian BKT update (slip/guess) and
+the learning transition. `needsPractice = L′ < 0.6`; outputs rounded to 6 dp.
+
+### MFRM + Sinkhorn–Knopp
+
+`logit P = θ_student - δ_task - φ_rater` fitted by JMLE (25 rounds, step 0.35).
+Rater drift from the optimal-transport shift
+`Δφ_k = Σ_cd P_cd (d - c)` where `P = diag(u) K diag(v)`,
+`K_cd = exp(-(c-d)²/ε)`, `ε = 0.5`, 60 Sinkhorn iterations matching the observed
+and expected score histograms. Fit: `outfit = mean z²`, `infit = Σ z² / Σ pq`.
+
+### Stylometrics
+
+- **Zipf–Mandelbrot:** `f(r) = C/(r + q)^s` fitted by least squares over `q ∈ [0, 10]` in `0.01` steps; report `s`, `q`, `C`, `R²`.
+- **GLTR:** `bucket(r) = ⌊B ln r / ln R_max⌋`, snapped within `1e-9` of an integer to keep bucket boundaries identical across languages; unseen tokens use `R_max`.
+
+### Exam assembly (MOSA)
+
+Multi-objective energy
+`E = w_m ((M - M*)/max(1,M*))² + w_d (D - D*)² + w_t (max(0, T - T_max)/max(1,T_max))² + w_c Σ_s max(0, need_s - count_s)²`,
+minimised by Metropolis annealing over item swaps (`T ← T · (T_f/T_0)^(1/N)`,
+fixed seed, deterministic LCG).

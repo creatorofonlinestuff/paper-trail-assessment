@@ -121,8 +121,25 @@ import { GuestAccessService } from './src/server/guestService.ts';
 import { DrizzleGuestStore } from './src/db/guestRepositories.ts';
 import { verifyGuestCookie } from './src/lib/guestAccess.ts';
 import { loadRbacActor, requirePermission, requireRole, type RbacRequest } from './src/middleware/rbac.ts';
-import { appendAdminAuditLog, hasAnyAdminAssignment, listRoleAssignments, upsertRoleAssignment } from './src/db/rbacRepositories.ts';
+import {
+  appendAdminAuditLog,
+  getLatestAuditEntryHash,
+  getRoleAssignment,
+  hasAnyAdminAssignment,
+  listAdminAuditLogs,
+  listRoleAssignments,
+  upsertRoleAssignment,
+} from './src/db/rbacRepositories.ts';
 import { buildAuditEntry, canClaimInitialAdmin, hasPermission } from './src/lib/rbac.ts';
+import { consumeInvite, createInvite, findInviteByCodeHash, listInvites, revokeInvite } from './src/db/inviteRepositories.ts';
+import {
+  buildInviteDraft,
+  canRedeemInvite,
+  effectiveInvitedRole,
+  generateInviteCode,
+  hashInviteCode,
+} from './src/lib/invites.ts';
+import { verifyAuditLedger } from './src/lib/auditLedger.ts';
 import { AdminService } from './src/server/adminService.ts';
 import { DrizzleAdminStore } from './src/db/adminRepositories.ts';
 import {
@@ -7648,6 +7665,145 @@ async function startServer() {
       res.status(result.statusCode).json(result.body);
     } catch {
       res.status(500).json({ error: 'Could not load audit logs.' });
+    }
+  });
+
+  app.get(
+    '/api/admin/audit-logs/ledger',
+    requireAuth,
+    requirePermission('can_view_audit_logs'),
+    async (_req: RbacRequest, res) => {
+      try {
+        const logs = await listAdminAuditLogs(200);
+        const chronological = [...logs].reverse();
+        const verification = await verifyAuditLedger(chronological);
+        res.json({
+          head: await getLatestAuditEntryHash(),
+          merkleRoot: verification.merkleRoot,
+          valid: verification.valid,
+          brokenAtIndex: verification.brokenAtIndex,
+          entries: logs.slice(0, 50),
+        });
+      } catch {
+        res.status(500).json({ error: 'Could not verify the audit ledger.' });
+      }
+    },
+  );
+
+  app.get('/api/admin/invites', requireAuth, requireRole('sub_admin'), async (req: RbacRequest, res) => {
+    const actor = req.rbacActor!;
+    if (!hasPermission(actor, 'can_invite_members') && !hasPermission(actor, 'can_view_audit_logs')) {
+      res.status(403).json({ error: 'Forbidden: no permission to manage invites.' });
+      return;
+    }
+    try {
+      res.json({ invites: await listInvites() });
+    } catch {
+      res.status(500).json({ error: 'Could not load invites.' });
+    }
+  });
+
+  app.post('/api/admin/invites', requireAuth, requireRole('sub_admin'), async (req: RbacRequest, res) => {
+    const actor = req.rbacActor!;
+    if (!hasPermission(actor, 'can_invite_members')) {
+      res.status(403).json({ error: 'Forbidden: no permission to create invites.' });
+      return;
+    }
+    try {
+      const draft = buildInviteDraft(req.body || {});
+      if (draft.role !== 'member' && actor.role === 'sub_admin') {
+        res.status(403).json({ error: 'Only admins can invite sub-admins or admins.' });
+        return;
+      }
+      const nowMs = Date.now();
+      const code = generateInviteCode((length) => crypto.randomBytes(length));
+      const invite = await createInvite({
+        codeHash: await hashInviteCode(code),
+        role: draft.role,
+        permissions: draft.permissions,
+        createdBy: actor.uid,
+        expiresAtMs: nowMs + draft.expiresInHours * 3_600_000,
+        note: draft.note,
+      });
+      await appendAdminAuditLog(
+        buildAuditEntry({
+          actor: { uid: actor.uid, role: actor.role },
+          targetUid: '',
+          action: 'invite_created',
+          detail: { inviteId: invite.id, role: invite.role, expiresAtMs: invite.expiresAtMs },
+        }),
+      );
+      res.json({ invite, code });
+    } catch {
+      res.status(500).json({ error: 'Could not create the invite.' });
+    }
+  });
+
+  app.post('/api/admin/invites/:id/revoke', requireAuth, requireRole('sub_admin'), async (req: RbacRequest, res) => {
+    const actor = req.rbacActor!;
+    if (!hasPermission(actor, 'can_invite_members')) {
+      res.status(403).json({ error: 'Forbidden: no permission to revoke invites.' });
+      return;
+    }
+    try {
+      const id = String(req.params.id || '');
+      if (!(await revokeInvite(id))) {
+        res.status(404).json({ error: 'That invite is already used or revoked.' });
+        return;
+      }
+      await appendAdminAuditLog(
+        buildAuditEntry({
+          actor: { uid: actor.uid, role: actor.role },
+          targetUid: '',
+          action: 'invite_revoked',
+          detail: { inviteId: id },
+        }),
+      );
+      res.json({ ok: true, inviteId: id });
+    } catch {
+      res.status(500).json({ error: 'Could not revoke the invite.' });
+    }
+  });
+
+  app.post('/api/admin/invites/redeem', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const nowMs = Date.now();
+      const code = String(req.body?.code || '');
+      const invite = await findInviteByCodeHash(await hashInviteCode(code));
+      const decision = canRedeemInvite(invite, { nowMs, redeemerUid: req.uid });
+      if (!invite || !decision.ok) {
+        const status = decision.status === 'redeemed' ? 409 : 410;
+        res.status(status).json({ error: decision.reason });
+        return;
+      }
+      if (!(await consumeInvite(invite.id, req.uid!, nowMs))) {
+        res.status(409).json({ error: 'This invite code has already been used.' });
+        return;
+      }
+      const existing = await getRoleAssignment(req.uid!);
+      const role = effectiveInvitedRole(existing?.role, invite.role);
+      const permissions =
+        role === 'sub_admin'
+          ? [...(existing?.role === 'sub_admin' ? existing.permissions : []), ...invite.permissions]
+          : [];
+      const assignment = await upsertRoleAssignment({
+        userUid: req.uid!,
+        email: req.email,
+        role,
+        permissions,
+        grantedBy: invite.createdBy,
+      });
+      await appendAdminAuditLog(
+        buildAuditEntry({
+          actor: { uid: req.uid!, role: existing?.role || 'member' },
+          targetUid: req.uid!,
+          action: 'invite_redeemed',
+          detail: { inviteId: invite.id, role, grantedBy: invite.createdBy },
+        }),
+      );
+      res.json({ ok: true, assignment });
+    } catch {
+      res.status(500).json({ error: 'Could not redeem the invite.' });
     }
   });
 

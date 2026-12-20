@@ -111,6 +111,35 @@ function mockWorkspace(currentActor: RbacActor, overrides: Record<string, unknow
         { assessment_title: 'Biology Midterm', label: 'Q4', prompt: 'Explain osmosis across the membrane.', average_percent: 38, subject: 'Biology' },
       ],
     }),
+    listAdminInvites: async () => ({
+      invites: [
+        {
+          id: 'invite_1',
+          role: 'member',
+          permissions: [],
+          createdBy: 'uid_admin',
+          createdAtMs: Date.parse('2026-04-01T08:00:00Z'),
+          expiresAtMs: Date.parse('2026-04-04T08:00:00Z'),
+          usedBy: null,
+          usedAtMs: null,
+          revokedAtMs: null,
+          note: 'New history teacher',
+        },
+      ],
+    }),
+    getAdminAuditLedger: async () => ({
+      head: '0'.repeat(64),
+      merkleRoot: 'f'.repeat(64),
+      valid: true,
+      brokenAtIndex: null,
+      entries: [],
+    }),
+    createAdminInvite: async () => ({
+      invite: { id: 'invite_2', role: 'member', permissions: [], createdBy: 'uid_admin', createdAtMs: Date.now(), expiresAtMs: Date.now() + 1000, note: '' },
+      code: 'PT-ABCD-EFGH-JKMN',
+    }),
+    revokeAdminInvite: async () => ({ ok: true, inviteId: 'invite_1' }),
+    redeemAdminInvite: async () => ({ ok: true, assignment: {} }),
     assignUserRole: async () => ({ assignment: {} }),
     overrideAdminAppeal: async () => ({ ok: true }),
     unlockSecurityVault: async () => ({ ok: true }),
@@ -182,6 +211,34 @@ test('appeals show the calm advisory, audit trail and merkle fingerprint', async
     assert.match(text, /Approve & restore/);
     assert.match(text, /Deny/);
     await waitFor(() => assert.match(view.container.textContent || '', /Revision chain fingerprint/));
+  } finally {
+    cleanup();
+    teardownDom(dom);
+  }
+});
+
+test('admin generates a single-use invite and sees the Merkle ledger badge', async () => {
+  const { dom, render, waitFor, cleanup, fireEvent } = await setupDom();
+  const { AdminWorkspace } = await import('./AdminWorkspace');
+  try {
+    const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('admin')) }));
+    await waitFor(() => assert.match(view.container.textContent || '', /New history teacher/));
+    assert.match(view.container.textContent || '', /Merkle ledger verified/);
+    fireEvent.click(tab(view.container, /Generate invite/));
+    await waitFor(() => assert.match(view.container.textContent || '', /PT-ABCD-EFGH-JKMN/));
+  } finally {
+    cleanup();
+    teardownDom(dom);
+  }
+});
+
+test('an invite never demotes: member sees the redeem card on the access screen', async () => {
+  const { dom, render, waitFor, cleanup } = await setupDom();
+  const { AdminWorkspace } = await import('./AdminWorkspace');
+  try {
+    const view = render(React.createElement(AdminWorkspace, { workspace: mockWorkspace(actor('member')) }));
+    await waitFor(() => assert.match(view.container.textContent || '', /Have an invite code/));
+    assert.match(view.container.textContent || '', /Redeem invite/);
   } finally {
     cleanup();
     teardownDom(dom);

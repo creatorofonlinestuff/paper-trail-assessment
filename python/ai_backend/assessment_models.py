@@ -358,3 +358,405 @@ def optimize_paper_balance(
         topic_counts=topic_counts,
         unmet=unmet,
     )
+
+
+# ---------------------------------------------------------------------------
+# Continuous-time BKT with power-law forgetting
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ContinuousBktState:
+    p_known: float
+    p_slip: float
+    p_guess: float
+    p_learn: float
+    tau_hours: float = 24.0
+    decay_exponent: float = 0.5
+
+
+@dataclass
+class ContinuousBktUpdate:
+    retention: float
+    p_known_after_decay: float
+    p_correct: float
+    p_known_after_observation: float
+    p_known_next: float
+    needs_practice: bool
+
+
+def continuous_bkt_update(state: ContinuousBktState, correct: bool, elapsed_hours: float) -> ContinuousBktUpdate:
+    """Power-law forgetting ODE between attempts, then a Bayesian BKT update.
+
+    Retention follows R(t) = (1 + t/tau)^(-d); its derivative
+    dm/dt = -(d/tau) * m / (1 + t/tau) is the forgetting ODE that is integrated
+    exactly over the elapsed time. The observation then applies the usual
+    slip/guess Bayes rule plus the learning transition.
+    """
+    elapsed = max(0.0, float(elapsed_hours))
+    tau = max(1e-6, float(state.tau_hours))
+    decay = max(0.0, float(state.decay_exponent))
+    retention = (1.0 + elapsed / tau) ** (-decay)
+    prior = _clamp(float(state.p_known), 1e-6, 1 - 1e-6)
+    decayed = _clamp(prior * retention, 1e-6, 1 - 1e-6)
+    slip = _clamp(float(state.p_slip), 0.0, 0.999)
+    guess = _clamp(float(state.p_guess), 0.0, 0.999)
+    p_correct = decayed * (1 - slip) + (1 - decayed) * guess
+    if correct:
+        posterior = decayed * (1 - slip) / p_correct
+    else:
+        posterior = decayed * slip / (1 - p_correct)
+    posterior = _clamp(posterior, 1e-6, 1 - 1e-6)
+    next_known = posterior + (1 - posterior) * _clamp(float(state.p_learn), 0.0, 1.0)
+    return ContinuousBktUpdate(
+        retention=_js_round(retention, 6),
+        p_known_after_decay=_js_round(decayed, 6),
+        p_correct=_js_round(p_correct, 6),
+        p_known_after_observation=_js_round(posterior, 6),
+        p_known_next=_js_round(next_known, 6),
+        needs_practice=next_known < 0.6,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Many-Facet Rasch Model + Sinkhorn-Knopp optimal transport calibration
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FacetRecord:
+    student: str
+    task: str
+    rater: str
+    score: float
+    max_score: float = 1.0
+
+
+@dataclass
+class MfrmCalibration:
+    abilities: dict[str, float]
+    difficulties: dict[str, float]
+    severities: dict[str, float]
+    rater_fit: dict[str, dict[str, float]]
+    iterations: int
+    log_likelihood: float
+    converged: bool
+
+
+def _sinkhorn_shift(observed: Sequence[float], expected: Sequence[float], epsilon: float = 0.5, iterations: int = 60) -> float:
+    """Optimal-transport shift between two histograms on the score scale.
+
+    Returns sum(P[i][j] * (j - i)): positive when the model places mass on
+    higher categories than the rater observed (a severe rater).
+    """
+    n = min(len(observed), len(expected))
+    if n < 2:
+        return 0.0
+    obs_total = sum(observed[:n])
+    exp_total = sum(expected[:n])
+    if obs_total <= 0 or exp_total <= 0:
+        return 0.0
+    kernel = [[math.exp(-((i - j) ** 2) / epsilon) for j in range(n)] for i in range(n)]
+    u = [1.0] * n
+    v = [1.0] * n
+    for _ in range(iterations):
+        for i in range(n):
+            denominator = sum(kernel[i][j] * v[j] for j in range(n))
+            u[i] = (observed[i] / obs_total) / denominator if denominator > 0 else 0.0
+        for j in range(n):
+            denominator = sum(kernel[i][j] * u[i] for i in range(n))
+            v[j] = (expected[j] / exp_total) / denominator if denominator > 0 else 0.0
+    shift = 0.0
+    for i in range(n):
+        for j in range(n):
+            shift += u[i] * kernel[i][j] * v[j] * (j - i)
+    return shift
+
+
+def mfrm_calibrate(records: Sequence[FacetRecord], iterations: int = 25, step: float = 0.35, tolerance: float = 1e-8) -> MfrmCalibration:
+    """Joint MFRM calibration: JMLE for facets, Sinkhorn-Knopp for rater drift."""
+    clean = [record for record in records if record.max_score > 0]
+    students = sorted({record.student for record in clean})
+    tasks = sorted({record.task for record in clean})
+    raters = sorted({record.rater for record in clean})
+    ability = {key: 0.0 for key in students}
+    difficulty = {key: 0.0 for key in tasks}
+    severity = {key: 0.0 for key in raters}
+    if not clean:
+        return MfrmCalibration(ability, difficulty, severity, {}, 0, 0.0, True)
+
+    log_likelihood = 0.0
+    converged = False
+    completed = 0
+    for iteration in range(max(1, iterations)):
+        completed = iteration + 1
+        grad_ability = {key: 0.0 for key in students}
+        grad_difficulty = {key: 0.0 for key in tasks}
+        grad_severity = {key: 0.0 for key in raters}
+        observed = {key: [0.0, 0.0] for key in raters}
+        expected = {key: [0.0, 0.0] for key in raters}
+        log_likelihood = 0.0
+        for record in clean:
+            u = _clamp(record.score / record.max_score, 0.0, 1.0)
+            eta = ability[record.student] - difficulty[record.task] - severity[record.rater]
+            p = _clamp(1.0 / (1.0 + math.exp(-eta)), 1e-9, 1 - 1e-9)
+            log_likelihood += u * math.log(p) + (1 - u) * math.log(1 - p)
+            residual = u - p
+            grad_ability[record.student] += residual
+            grad_difficulty[record.task] -= residual
+            grad_severity[record.rater] -= residual
+            observed[record.rater][1] += u
+            observed[record.rater][0] += 1 - u
+            expected[record.rater][1] += p
+            expected[record.rater][0] += 1 - p
+
+        max_change = 0.0
+        for key in students:
+            ability[key] += step * grad_ability[key] / max(1, students and sum(1 for record in clean if record.student == key))
+        for key in tasks:
+            difficulty[key] += step * grad_difficulty[key] / max(1, sum(1 for record in clean if record.task == key))
+        for key in raters:
+            severity[key] += step * grad_severity[key] / max(1, sum(1 for record in clean if record.rater == key))
+            shift = _sinkhorn_shift(observed[key], expected[key])
+            severity[key] += step * shift
+            max_change = max(max_change, abs(step * shift))
+        mean_severity = sum(severity.values()) / len(severity)
+        for key in severity:
+            severity[key] -= mean_severity
+        if max_change < tolerance:
+            converged = True
+            break
+
+    rater_fit: dict[str, dict[str, float]] = {}
+    for key in raters:
+        outfit_total = 0.0
+        infit_numerator = 0.0
+        infit_denominator = 0.0
+        count = 0
+        for record in clean:
+            if record.rater != key:
+                continue
+            u = _clamp(record.score / record.max_score, 0.0, 1.0)
+            p = _clamp(1.0 / (1.0 + math.exp(-(ability[record.student] - difficulty[record.task] - severity[key]))), 1e-9, 1 - 1e-9)
+            variance = p * (1 - p)
+            outfit_total += (u - p) ** 2 / variance
+            infit_numerator += (u - p) ** 2
+            infit_denominator += variance
+            count += 1
+        rater_fit[key] = {
+            "outfit": _js_round(outfit_total / count, 4) if count else 0.0,
+            "infit": _js_round(infit_numerator / infit_denominator, 4) if infit_denominator > 0 else 0.0,
+            "severity": _js_round(severity[key], 6),
+        }
+    return MfrmCalibration(
+        abilities={key: _js_round(value, 6) for key, value in ability.items()},
+        difficulties={key: _js_round(value, 6) for key, value in difficulty.items()},
+        severities={key: _js_round(value, 6) for key, value in severity.items()},
+        rater_fit=rater_fit,
+        iterations=completed,
+        log_likelihood=_js_round(log_likelihood, 6),
+        converged=converged,
+    )
+
+
+# ---------------------------------------------------------------------------
+# GLTR + Zipf-Mandelbrot stylometrics
+# ---------------------------------------------------------------------------
+
+
+def zipf_mandelbrot_fit(counts: Sequence[int], q_step: float = 0.01, q_max: float = 10.0) -> dict:
+    """Least-squares fit of f(r) = C / (r + q)^s over a deterministic q grid."""
+    frequencies = sorted((int(value) for value in counts if int(value) > 0), reverse=True)
+    if not frequencies:
+        return {"s": 0.0, "q": 0.0, "c": 0.0, "r_squared": 0.0}
+    if len(frequencies) == 1:
+        return {"s": 0.0, "q": 0.0, "c": float(frequencies[0]), "r_squared": 1.0}
+    ys = [math.log(value) for value in frequencies]
+    mean_y = sum(ys) / len(ys)
+    steps = int(round(q_max / q_step))
+    best = {"sse": float("inf"), "q": 0.0, "s": 0.0, "intercept": 0.0}
+    for index in range(steps + 1):
+        q = index * q_step
+        xs = [math.log(rank + 1 + q) for rank in range(len(frequencies))]
+        mean_x = sum(xs) / len(xs)
+        covariance = sum((xs[i] - mean_x) * (ys[i] - mean_y) for i in range(len(xs)))
+        variance = sum((x - mean_x) ** 2 for x in xs)
+        slope = covariance / variance if variance > 0 else 0.0
+        intercept = mean_y - slope * mean_x
+        sse = sum((ys[i] - (intercept + slope * xs[i])) ** 2 for i in range(len(xs)))
+        if sse < best["sse"]:
+            best = {"sse": sse, "q": q, "s": -slope, "intercept": intercept}
+    total = sum((y - mean_y) ** 2 for y in ys)
+    r_squared = 1 - best["sse"] / total if total > 0 else 1.0
+    return {
+        "s": _js_round(best["s"], 6),
+        "q": _js_round(best["q"], 6),
+        "c": _js_round(math.exp(best["intercept"]), 6),
+        "r_squared": _js_round(r_squared, 6),
+    }
+
+
+def gltr_profile(tokens: Sequence[str], reference_counts: Mapping[str, int], buckets: int = 10) -> dict:
+    """GLTR-style decile profile of token ranks against a reference corpus."""
+    ranked = sorted(reference_counts.items(), key=lambda pair: (-int(pair[1]), str(pair[0])))
+    rank = {str(token): index + 1 for index, (token, _) in enumerate(ranked)}
+    max_rank = len(ranked) + 1
+    values = [str(token) for token in tokens if str(token)]
+    counts = [0] * max(2, buckets)
+    for token in values:
+        token_rank = rank.get(token, max_rank)
+        if max_rank <= 1:
+            bucket = 0
+        else:
+            raw_bucket = len(counts) * math.log(token_rank) / math.log(max_rank)
+            if abs(raw_bucket - round(raw_bucket)) < 1e-9:
+                raw_bucket = float(round(raw_bucket))
+            bucket = min(len(counts) - 1, int(raw_bucket))
+        counts[bucket] += 1
+    total = len(values) or 1
+    fractions = [_js_round(count / total, 6) for count in counts]
+    mean_bucket = sum(index * count for index, count in enumerate(counts)) / total
+    return {
+        "buckets": counts,
+        "fractions": fractions,
+        "mean_bucket": _js_round(mean_bucket, 6),
+        "tokens": len(values),
+    }
+
+
+def stylometric_fingerprint(tokens: Sequence[str], reference_counts: Mapping[str, int]) -> dict:
+    values = [str(token) for token in tokens if str(token)]
+    counts: dict[str, int] = {}
+    for token in values:
+        counts[token] = counts.get(token, 0) + 1
+    hapax = sum(1 for count in counts.values() if count == 1)
+    return {
+        "tokens": len(values),
+        "type_token_ratio": _js_round(len(counts) / len(values), 6) if values else 0.0,
+        "hapax_fraction": _js_round(hapax / len(counts), 6) if counts else 0.0,
+        "entropy": shannon_entropy(values),
+        "zipf_mandelbrot": zipf_mandelbrot_fit(list(counts.values())),
+        "gltr": gltr_profile(values, reference_counts),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Multi-objective simulated annealing exam assembly
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AssemblyItem:
+    id: str
+    marks: float
+    difficulty: float
+    minutes: float
+    strand: str
+
+
+@dataclass
+class AssemblyConstraints:
+    item_count: int
+    target_marks: float
+    target_difficulty: float
+    max_minutes: float
+    required_strands: Mapping[str, int] = field(default_factory=dict)
+    weights: Mapping[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class AssemblyResult:
+    selected: list[str]
+    energy: float
+    trace: list[float]
+    accepted: int
+    iterations: int
+
+
+def _lcg(seed: int):
+    state = seed & 0xFFFFFFFF
+
+    def next_value() -> float:
+        nonlocal state
+        state = (1664525 * state + 1013904223) & 0xFFFFFFFF
+        return state / 4294967296
+
+    return next_value
+
+
+def _assembly_energy(selected: Sequence[str], items: Mapping[str, AssemblyItem], constraints: AssemblyConstraints) -> float:
+    chosen = sorted((items[item_id] for item_id in selected if item_id in items), key=lambda item: item.id)
+    if not chosen:
+        return 1e9
+    marks = sum(item.marks for item in chosen)
+    minutes = sum(item.minutes for item in chosen)
+    difficulty = sum(item.difficulty for item in chosen) / len(chosen)
+    weights = constraints.weights
+    energy = 0.0
+    energy += float(weights.get("marks", 1.0)) * ((marks - constraints.target_marks) / max(1.0, constraints.target_marks)) ** 2
+    energy += float(weights.get("difficulty", 1.0)) * (difficulty - constraints.target_difficulty) ** 2
+    energy += float(weights.get("time", 1.0)) * (max(0.0, minutes - constraints.max_minutes) / max(1.0, constraints.max_minutes)) ** 2
+    strand_counts: dict[str, int] = {}
+    for item in chosen:
+        strand_counts[item.strand] = strand_counts.get(item.strand, 0) + 1
+    for strand, required in constraints.required_strands.items():
+        shortfall = max(0, int(required) - strand_counts.get(strand, 0))
+        energy += float(weights.get("coverage", 1.0)) * shortfall * shortfall
+    return energy
+
+
+def simulated_annealing_assemble(
+    items: Sequence[AssemblyItem],
+    constraints: AssemblyConstraints,
+    seed: int = 42,
+    iterations: int = 600,
+    initial_temperature: float = 0.5,
+    final_temperature: float = 0.01,
+    trace_every: int = 25,
+) -> AssemblyResult:
+    """Multi-objective SA over item swaps; deterministic for a given seed."""
+    catalog: dict[str, AssemblyItem] = {item.id: item for item in items}
+    ids = sorted(catalog)
+    count = max(1, min(constraints.item_count, len(ids)))
+    random = _lcg(seed)
+    pool = list(ids)
+    for index in range(len(pool) - 1, 0, -1):
+        swap = int(random() * (index + 1))
+        pool[index], pool[swap] = pool[swap], pool[index]
+    selected = pool[:count]
+    energy = _assembly_energy(selected, catalog, constraints)
+    best = list(selected)
+    best_energy = energy
+    trace: list[float] = []
+    accepted = 0
+    cooling = (final_temperature / initial_temperature) ** (1.0 / max(1, iterations))
+    temperature = initial_temperature
+    for iteration in range(iterations):
+        chosen_slot = int(random() * len(selected))
+        outside = [item_id for item_id in ids if item_id not in selected]
+        if not outside:
+            break
+        candidate_id = outside[int(random() * len(outside))]
+        candidate = list(selected)
+        candidate[chosen_slot] = candidate_id
+        candidate_energy = _assembly_energy(candidate, catalog, constraints)
+        delta = candidate_energy - energy
+        if delta <= 1e-12 or random() < math.exp(-max(0.0, delta) / max(1e-12, temperature)):
+            selected = candidate
+            energy = candidate_energy
+            accepted += 1
+            if energy < best_energy - 1e-12 or (
+                abs(energy - best_energy) <= 1e-12 and ','.join(sorted(selected)) < ','.join(sorted(best))
+            ):
+                best = list(selected)
+                best_energy = energy
+        temperature *= cooling
+        if trace_every > 0 and (iteration + 1) % trace_every == 0:
+            trace.append(_js_round(energy, 6))
+    return AssemblyResult(
+        selected=sorted(best),
+        energy=_js_round(best_energy, 6),
+        trace=trace,
+        accepted=accepted,
+        iterations=iterations,
+    )

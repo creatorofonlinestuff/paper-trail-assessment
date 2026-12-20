@@ -835,7 +835,7 @@ code {
   color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
-.breadcrumb span { margin: 0 7px; color: var(--line-strong); }
+.breadcrumb span { margin: 0 7px; color: var(--muted); }
 .breadcrumb strong { color: var(--ink); letter-spacing: 0; font-weight: 700; }
 
 .topbar-center { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -24899,12 +24899,6 @@ html[data-calm-mode='true'] .focus-connection-bar {
    palette's identity. Inline custom-palette overrides still win.
    ============================================================================ */
 
-html[data-app-palette] {
-  --muted: color-mix(in srgb, var(--muted) 82%, var(--ink));
-  --line: color-mix(in srgb, var(--line) 88%, var(--ink));
-  --line-strong: color-mix(in srgb, var(--line-strong) 90%, var(--ink));
-}
-
 body {
   line-height: 1.6;
 }
@@ -26954,6 +26948,101 @@ button:disabled {
   border-radius: inherit;
   background: linear-gradient(90deg, var(--action) 0%, var(--action-strong) 100%);
 }
+.admin-invite-form {
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) minmax(110px, 140px) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.admin-invite-form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.admin-invite-form label > span {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.admin-invite-form input,
+.admin-invite-form select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+}
+.admin-invite-generated {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px dashed var(--action);
+  border-radius: 10px;
+  background: var(--action-soft);
+  color: var(--action-strong);
+  padding: 9px 12px;
+}
+.admin-invite-generated code {
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  font-weight: 600;
+}
+.admin-invite-list {
+  display: grid;
+  gap: 6px;
+}
+.admin-invite-list-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.admin-invite-list-head strong {
+  margin-right: auto;
+}
+.admin-invite-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.admin-invite-row:last-child {
+  border-bottom: 0;
+}
+.admin-invite-row > div {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  margin-right: auto;
+}
+.admin-invite-row > div strong {
+  font-size: 13px;
+}
+.admin-ledger-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-family: var(--mono-font);
+}
+.admin-ledger-badge.is-valid {
+  border-color: var(--green);
+  color: var(--green-dark);
+  background: var(--green-soft);
+}
+.admin-ledger-badge.is-broken {
+  border-color: var(--warning);
+  color: var(--warning);
+  background: var(--warning-soft);
+}
 @media (max-width: 720px) {
   .workspace-role-switcher button {
     padding: 5px 9px;
@@ -26961,5 +27050,102 @@ button:disabled {
   }
   .admin-ws-header {
     flex-direction: column;
+  }
+  .admin-invite-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+.advanced-analytics-panels {
+  margin-top: 14px;
+}
+.admin-risk-list {
+  display: grid;
+  gap: 8px;
+}
+.admin-risk-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(60px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.admin-risk-names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.admin-risk-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.admin-risk-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--warning) 0%, var(--action) 100%);
+}
+.admin-radar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+.admin-radar-controls label {
+  display: grid;
+  gap: 4px;
+}
+.admin-radar-controls label > span {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.admin-radar-controls select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12px;
+}
+.admin-radar {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.admin-radar svg {
+  width: 100%;
+  height: auto;
+}
+.admin-radar-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.admin-radar-legend li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px dashed var(--line);
+  padding-bottom: 2px;
+}
+@media (max-width: 720px) {
+  .admin-radar {
+    grid-template-columns: 1fr;
+  }
+  .admin-risk-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .admin-risk-track {
+    grid-column: 1 / -1;
   }
 }

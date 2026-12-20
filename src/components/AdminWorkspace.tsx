@@ -23,6 +23,7 @@ import {
 import { burrowsDelta, merkleRoot, stylometricDriftAdvisory } from '../lib/psychometrics/assessmentModels';
 import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/safeLocalStore';
 import { Button, Empty, Field, Notice } from './UI';
+import { AdminInvitesPanel, InviteRedeemCard } from './AdminInvitesPanel';
 
 export type AdminSection = 'people' | 'appeals' | 'vault' | 'health';
 
@@ -174,18 +175,22 @@ const SECTIONS: Array<{ id: AdminSection; label: string }> = [
 /* ------------------------------------------------------------------ */
 
 function PeopleSection({
+  workspace,
   people,
   actor,
   search,
   onSearch,
   onSave,
+  onInvitesChanged,
   savingUid,
 }: {
+  workspace: WorkspaceClient;
   people: AdminPerson[];
   actor: RbacActor;
   search: string;
   onSearch: (value: string) => void;
   onSave: (person: AdminPerson, draft: { role: AppRole; permissions: SubAdminPermission[] }) => void;
+  onInvitesChanged: () => void;
   savingUid: string;
 }) {
   const [drafts, setDrafts] = useState<Record<string, { role: AppRole; permissions: SubAdminPermission[] }>>({});
@@ -318,6 +323,8 @@ function PeopleSection({
           })}
         </div>
       )}
+
+      <AdminInvitesPanel workspace={workspace} actor={actor} onChanged={onInvitesChanged} />
     </section>
   );
 }
@@ -666,12 +673,12 @@ function probeEndpoint(url: string): Promise<boolean> {
 
 function InsightsSection({ analytics }: { analytics: any }) {
   const [chips, setChips] = useState<HealthChip[]>([
-    { id: 'ts', label: 'TypeScript', state: 'online', detail: 'Local engine active' },
-    { id: 'go', label: 'Go', state: 'checking', detail: 'Checking /api/go/psychometrics' },
-    { id: 'py', label: 'Python', state: 'checking', detail: 'Checking /api/py/assessment_models' },
-    { id: 'rust', label: 'Rust / Wasm', state: 'checking', detail: 'Checking WebAssembly support' },
-    { id: 'java', label: 'Java', state: 'local', detail: 'Lockdown kiosk runs as a desktop app' },
-    { id: 'storage', label: 'Storage', state: 'checking', detail: 'Checking safeLocalStore' },
+    { id: 'ts', label: 'TypeScript', state: 'online', detail: 'Reference engines: MIRT, G-DINA, MFRM, spectral collusion' },
+    { id: 'go', label: 'Go', state: 'checking', detail: 'Checking /api/go/psychometrics (MIRT, CAT, G-DINA)' },
+    { id: 'py', label: 'Python', state: 'checking', detail: 'Checking /api/py/assessment_models (CT-BKT, MFRM, MOSA)' },
+    { id: 'rust', label: 'Rust / Wasm', state: 'checking', detail: 'Checking WebAssembly support (Hawkes, BOCPD, Shamir)' },
+    { id: 'java', label: 'Java', state: 'local', detail: 'Psychometrics port + lockdown kiosk (JUnit 5)' },
+    { id: 'storage', label: 'Storage', state: 'checking', detail: 'Checking safeLocalStore + Merkle audit ledger' },
   ]);
 
   useEffect(() => {
@@ -887,6 +894,7 @@ function ClaimAdminCard({ workspace, onClaimed }: { workspace: WorkspaceClient; 
         </div>
         {message && <Notice tone={message.tone}>{message.text}</Notice>}
       </article>
+      <InviteRedeemCard workspace={workspace} onRedeemed={onClaimed} />
     </section>
   );
 }
@@ -1110,6 +1118,7 @@ export function AdminWorkspace({
 
           {section === 'people' && actor && (
             <PeopleSection
+              workspace={workspace}
               people={people}
               actor={actor}
               search={search}
@@ -1118,6 +1127,7 @@ export function AdminWorkspace({
                 void loadReal(value);
               }}
               onSave={savePerson}
+              onInvitesChanged={() => void loadReal(search)}
               savingUid={savingUid}
             />
           )}

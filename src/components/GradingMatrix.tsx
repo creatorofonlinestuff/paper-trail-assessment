@@ -44,6 +44,7 @@ import {
   MatrixRow,
 } from '../lib/paperUtils';
 import { initials, messageOf } from '../lib/storageUtils';
+import { AdvancedAnalyticsPanels } from './AdvancedAnalyticsPanels';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { MathText } from './MathText';
 import { Button, Field, Notice } from './UI';
@@ -1708,6 +1709,12 @@ export function GradingMatrix({
           )}
         </section>
       )}
+      <AdvancedAnalyticsPanels
+        questions={questions}
+        criteria={criteria}
+        attempts={attempts}
+        responses={responses}
+      />
       <AssessmentPdfExportModal
         open={pdfModalOpen}
         onClose={() => setPdfModalOpen(false)}

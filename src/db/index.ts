@@ -721,9 +721,27 @@ export async function ensureDatabaseSchema(): Promise<void> {
           target_uid TEXT NOT NULL DEFAULT '',
           action TEXT NOT NULL,
           detail_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          prev_hash TEXT NOT NULL DEFAULT '',
+          entry_hash TEXT NOT NULL DEFAULT '',
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT '';`,
+        `ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS entry_hash TEXT NOT NULL DEFAULT '';`,
         `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON admin_audit_logs(created_at);`,
+        `CREATE TABLE IF NOT EXISTS admin_invites (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          code_hash TEXT NOT NULL UNIQUE,
+          role TEXT NOT NULL DEFAULT 'member',
+          permissions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_by TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          expires_at TIMESTAMP NOT NULL,
+          used_by TEXT,
+          used_at TIMESTAMP,
+          revoked_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS admin_invites_expires_idx ON admin_invites(expires_at);`,
         `CREATE TABLE IF NOT EXISTS security_vaults (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           owner_uid TEXT NOT NULL,

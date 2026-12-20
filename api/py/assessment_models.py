@@ -59,6 +59,60 @@ MODELS = {
         float(data.get("totalMarks", 0)),
         data.get("topicBounds") or None,
     ).__dict__,
+    "continuous_bkt": lambda data: assessment_models.continuous_bkt_update(
+        assessment_models.ContinuousBktState(
+            p_known=float(data.get("pKnown", 0.5)),
+            p_slip=float(data.get("pSlip", 0.1)),
+            p_guess=float(data.get("pGuess", 0.2)),
+            p_learn=float(data.get("pLearn", 0.15)),
+            tau_hours=float(data.get("tauHours", 24)),
+            decay_exponent=float(data.get("decayExponent", 0.5)),
+        ),
+        bool(data.get("correct")),
+        float(data.get("elapsedHours", 0)),
+    ).__dict__,
+    "mfrm_calibrate": lambda data: assessment_models.mfrm_calibrate(
+        [
+            assessment_models.FacetRecord(
+                student=str(record.get("student", "")),
+                task=str(record.get("task", "")),
+                rater=str(record.get("rater", "")),
+                score=float(record.get("score", 0)),
+                max_score=float(record.get("maxScore", 1)),
+            )
+            for record in data.get("records") or []
+        ],
+        int(data.get("iterations", 25)),
+    ).__dict__,
+    "zipf_mandelbrot": lambda data: assessment_models.zipf_mandelbrot_fit(data.get("counts") or []),
+    "gltr_profile": lambda data: assessment_models.gltr_profile(
+        data.get("tokens") or [], data.get("referenceCounts") or {}, int(data.get("buckets", 10))
+    ),
+    "stylometric_fingerprint": lambda data: assessment_models.stylometric_fingerprint(
+        data.get("tokens") or [], data.get("referenceCounts") or {}
+    ),
+    "assembly_anneal": lambda data: assessment_models.simulated_annealing_assemble(
+        [
+            assessment_models.AssemblyItem(
+                id=str(item.get("id")),
+                marks=float(item.get("marks", 0)),
+                difficulty=float(item.get("difficulty", 0)),
+                minutes=float(item.get("minutes", 0)),
+                strand=str(item.get("strand", "")),
+            )
+            for item in data.get("items") or []
+        ],
+        assessment_models.AssemblyConstraints(
+            item_count=int(data.get("itemCount", 1)),
+            target_marks=float(data.get("targetMarks", 0)),
+            target_difficulty=float(data.get("targetDifficulty", 0)),
+            max_minutes=float(data.get("maxMinutes", 0)),
+            required_strands=data.get("requiredStrands") or {},
+            weights=data.get("weights") or {},
+        ),
+        seed=int(data.get("seed", 42)),
+        iterations=int(data.get("iterations", 600)),
+    ).__dict__,
 }
 
 

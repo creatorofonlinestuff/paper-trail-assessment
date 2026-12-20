@@ -5,6 +5,8 @@
 
 use sha2::{Digest, Sha256};
 
+pub mod advanced;
+
 pub const GENESIS_HASH: [u8; 32] = [0u8; 32];
 
 /// One link of the chain: SHA-256(previous_state || snapshot).
@@ -201,6 +203,77 @@ mod wasm {
             })
             .collect();
         score_anomaly(&samples).score
+    }
+
+    #[wasm_bindgen]
+    pub fn spectral_fiedler_js(responses: Vec<u8>, students: usize, items: usize) -> Vec<f64> {
+        if students == 0 || items == 0 || responses.len() < students * items {
+            return Vec::new();
+        }
+        let rows: Vec<Vec<u8>> = (0..students)
+            .map(|student| responses[student * items..(student + 1) * items].to_vec())
+            .collect();
+        crate::advanced::spectral_collusion(&rows).fiedler
+    }
+
+    #[wasm_bindgen]
+    pub fn hawkes_fit_js(events: Vec<f64>, t_end: f64) -> Vec<f64> {
+        match crate::advanced::hawkes_fit(&events, t_end) {
+            Some(fit) => vec![fit.mu, fit.alpha, fit.beta, fit.branching_ratio, fit.log_likelihood],
+            None => Vec::new(),
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn wasserstein_1_js(x_values: Vec<f64>, x_weights: Vec<f64>, y_values: Vec<f64>, y_weights: Vec<f64>) -> f64 {
+        let to_pairs = |values: &[f64], weights: &[f64]| -> Vec<(f64, f64)> {
+            values
+                .iter()
+                .enumerate()
+                .map(|(index, &value)| (value, weights.get(index).copied().unwrap_or(1.0)))
+                .collect()
+        };
+        crate::advanced::wasserstein_1(&to_pairs(&x_values, &x_weights), &to_pairs(&y_values, &y_weights))
+    }
+
+    #[wasm_bindgen]
+    pub fn bocpd_js(observations: Vec<f64>, hazard: f64, mu0: f64, kappa0: f64, sigma: f64, max_run_length: usize) -> Vec<f64> {
+        crate::advanced::bocpd(&observations, hazard, mu0, kappa0, sigma, max_run_length).changepoint_probabilities
+    }
+
+    #[wasm_bindgen]
+    pub fn gf128_mul_js(a_hex: String, b_hex: String) -> String {
+        let a = u128::from_str_radix(a_hex.trim_start_matches("0x"), 16).unwrap_or(0);
+        let b = u128::from_str_radix(b_hex.trim_start_matches("0x"), 16).unwrap_or(0);
+        format!("{:032x}", crate::advanced::gf128_mul(a, b))
+    }
+
+    #[wasm_bindgen]
+    pub fn shamir_split_js(secret_hex: String, threshold: usize, shares: usize, coefficient_hex: Vec<String>) -> Vec<String> {
+        let secret = u128::from_str_radix(secret_hex.trim_start_matches("0x"), 16).unwrap_or(0);
+        let coefficients: Vec<u128> = coefficient_hex
+            .iter()
+            .map(|value| u128::from_str_radix(value.trim_start_matches("0x"), 16).unwrap_or(0))
+            .collect();
+        crate::advanced::shamir_split(secret, threshold, shares, &coefficients)
+            .into_iter()
+            .map(|(x, y)| format!("{:x}:{:032x}", x, y))
+            .collect()
+    }
+
+    #[wasm_bindgen]
+    pub fn shamir_reconstruct_js(points: Vec<String>) -> String {
+        let parsed: Vec<(u128, u128)> = points
+            .iter()
+            .filter_map(|point| {
+                let (x, y) = point.split_once(':')?;
+                Some((u128::from_str_radix(x, 16).ok()?, u128::from_str_radix(y, 16).ok()?))
+            })
+            .collect();
+        match crate::advanced::shamir_reconstruct(&parsed) {
+            Some(secret) => format!("{:032x}", secret),
+            None => String::new(),
+        }
     }
 }
 

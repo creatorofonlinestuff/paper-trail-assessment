@@ -606,6 +606,22 @@ export const adminAuditLogs = pgTable('admin_audit_logs', {
   targetUid: text('target_uid').notNull().default(''),
   action: text('action').notNull(),
   detailJson: jsonb('detail_json').$type<Record<string, any>>().notNull().default({}),
+  prevHash: text('prev_hash').notNull().default(''),
+  entryHash: text('entry_hash').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const adminInvites = pgTable('admin_invites', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  codeHash: text('code_hash').notNull().unique(),
+  role: text('role').notNull().default('member'),
+  permissionsJson: jsonb('permissions_json').$type<string[]>().notNull().default([]),
+  createdBy: text('created_by').notNull().default(''),
+  note: text('note').notNull().default(''),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedBy: text('used_by'),
+  usedAt: timestamp('used_at'),
+  revokedAt: timestamp('revoked_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

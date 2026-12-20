@@ -37,6 +37,26 @@ type request struct {
 		Player      psychometrics.GlickoRating    `json:"player"`
 		Opponent    psychometrics.GlickoRating    `json:"opponent"`
 		Score       float64                       `json:"score"`
+
+		ThetaVector            []float64                            `json:"thetaVector"`
+		MirtItems              []psychometrics.MirtItem             `json:"mirtItems"`
+		MirtResponses          []psychometrics.MirtResponse         `json:"mirtResponses"`
+		MirtOptions            psychometrics.MirtOptions            `json:"mirtOptions"`
+		DesignItems            []psychometrics.DesignItem           `json:"designItems"`
+		ExposureRates          map[string]float64                   `json:"exposureRates"`
+		MaxRate                float64                              `json:"maxRate"`
+		RandomSeed             uint32                               `json:"randomSeed"`
+		QMatrix                [][]int                              `json:"qMatrix"`
+		DichotomousResponses   [][]int                              `json:"dichotomousResponses"`
+		MaxIterations          int                                  `json:"maxIterations"`
+		Tolerance              float64                              `json:"tolerance"`
+		PersonFitResponses     []psychometrics.PersonFitItemResponse `json:"personFitResponses"`
+		Sigma                  float64                              `json:"sigma"`
+		Intervals              int                                  `json:"intervals"`
+		X                      psychometrics.ScoreDistribution     `json:"x"`
+		Y                      psychometrics.ScoreDistribution     `json:"y"`
+		BandwidthX             float64                              `json:"bandwidthX"`
+		BandwidthY             float64                              `json:"bandwidthY"`
 	} `json:"input"`
 }
 
@@ -54,7 +74,8 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 				"irt_1pl", "irt_2pl", "irt_3pl", "graded_response", "grm_expected",
 				"item_information", "mfi_select", "eap_ability", "cronbach_alpha",
 				"mcdonald_omega", "point_biserial", "mantel_haenszel", "tcc_expected",
-				"angoff_boundaries", "glicko2",
+				"angoff_boundaries", "glicko2", "mirt_map", "d_optimal",
+				"sympson_hetter", "g_dina", "person_fit", "testlet", "kernel_equate",
 			},
 		})
 		return
@@ -111,6 +132,34 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		result = map[string]any{"boundaries": psychometrics.AngoffBoundaries(input.Items, input.Anchors, input.Weights)}
 	case "glicko2":
 		result = psychometrics.Glicko2Update(input.Player, input.Opponent, input.Score)
+	case "mirt_map":
+		result = psychometrics.MirtAbilityMap(input.MirtResponses, input.MirtItems, input.MirtOptions)
+	case "d_optimal":
+		result = psychometrics.DOptimalSelect(input.ThetaVector, input.DesignItems, input.Administered)
+	case "sympson_hetter":
+		result = psychometrics.SympsonHetterSelect(psychometrics.SympsonHetterInput{
+			Theta:           input.ThetaVector,
+			Items:           input.DesignItems,
+			AdministeredIDs: input.Administered,
+			ExposureRates:   input.ExposureRates,
+			MaxRate:         input.MaxRate,
+			Random:          psychometrics.LCG(input.RandomSeed),
+		})
+	case "g_dina":
+		result = psychometrics.GDinaEm(input.QMatrix, input.DichotomousResponses, psychometrics.GDinaOptions{
+			MaxIterations: input.MaxIterations,
+			Tolerance:     input.Tolerance,
+		})
+	case "person_fit":
+		result = psychometrics.PersonFit(input.Theta, input.PersonFitResponses)
+	case "testlet":
+		result = map[string]any{
+			"probability": psychometrics.TestletMarginalProbability(input.Theta, input.A, input.B, input.Sigma, input.Intervals),
+			"logLikelihood": psychometrics.TestletMarginalLogLikelihood(
+				input.Theta, []float64{input.A}, []float64{input.B}, input.Sigma, input.Intervals),
+		}
+	case "kernel_equate":
+		result = psychometrics.KernelEquate(input.X, input.Y, input.BandwidthX, input.BandwidthY, input.MaxIterations)
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "Unknown model: " + req.Model})

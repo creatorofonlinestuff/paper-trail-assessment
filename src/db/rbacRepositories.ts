@@ -4,6 +4,7 @@ import { desc, eq, ilike, inArray, or } from 'drizzle-orm';
 import { db } from './index.ts';
 import { adminAuditLogs, userRoleAssignments, users } from './schema.ts';
 import { normalizePermissions, normalizeRole, type RoleAssignment } from '../lib/rbac.ts';
+import { AUDIT_GENESIS_HASH, auditEntryHash } from '../lib/auditLedger.ts';
 
 function toAssignment(row: typeof userRoleAssignments.$inferSelect): RoleAssignment {
   return {
@@ -117,6 +118,16 @@ export async function listRoleAssignments(search = '', limit = 40): Promise<Admi
   }));
 }
 
+/** Head of the Merkle audit ledger; genesis when the trail is empty. */
+export async function getLatestAuditEntryHash(): Promise<string> {
+  const [row] = await db
+    .select({ entryHash: adminAuditLogs.entryHash })
+    .from(adminAuditLogs)
+    .orderBy(desc(adminAuditLogs.createdAt))
+    .limit(1);
+  return row?.entryHash || AUDIT_GENESIS_HASH;
+}
+
 export async function appendAdminAuditLog(entry: {
   actorUid: string;
   actorRole: string;
@@ -124,15 +135,30 @@ export async function appendAdminAuditLog(entry: {
   action: string;
   detail: Record<string, unknown>;
   createdAtMs: number;
-}): Promise<void> {
+}): Promise<{ prevHash: string; entryHash: string }> {
+  const prevHash = await getLatestAuditEntryHash();
+  const entryHash = await auditEntryHash(
+    {
+      actorUid: entry.actorUid,
+      actorRole: normalizeRole(entry.actorRole),
+      targetUid: String(entry.targetUid || ''),
+      action: String(entry.action || 'unknown').slice(0, 120),
+      detail: entry.detail || {},
+      createdAtMs: entry.createdAtMs,
+    },
+    prevHash,
+  );
   await db.insert(adminAuditLogs).values({
     actorUid: entry.actorUid.slice(0, 200),
     actorRole: normalizeRole(entry.actorRole),
     targetUid: String(entry.targetUid || '').slice(0, 200),
     action: String(entry.action || 'unknown').slice(0, 120),
     detailJson: entry.detail as Record<string, any>,
+    prevHash,
+    entryHash,
     createdAt: new Date(entry.createdAtMs),
   });
+  return { prevHash, entryHash };
 }
 
 export async function listAdminAuditLogs(limit = 50) {
@@ -149,5 +175,7 @@ export async function listAdminAuditLogs(limit = 50) {
     action: row.action,
     detail: row.detailJson,
     createdAtMs: row.createdAt.getTime(),
+    prevHash: row.prevHash,
+    entryHash: row.entryHash,
   }));
 }

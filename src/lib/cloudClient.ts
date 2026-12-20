@@ -2461,8 +2461,48 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
       return cloudFetch('/api/admin/roles/bootstrap', { method: 'POST', body: JSON.stringify(input) });
     },
 
-    async listAdminAuditLogs(): Promise<{ logs: any[] }> {      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+    async listAdminAuditLogs(): Promise<{ logs: any[] }> {
+      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
       return cloudFetch('/api/admin/audit-logs');
+    },
+
+    async getAdminAuditLedger(): Promise<{
+      head: string;
+      merkleRoot: string;
+      valid: boolean;
+      brokenAtIndex: number | null;
+      entries: any[];
+    }> {
+      if (!isCloud) throw new Error('Admin roles require the cloud workspace.');
+      return cloudFetch('/api/admin/audit-logs/ledger');
+    },
+
+    async createAdminInvite(input: {
+      role?: string;
+      permissions?: string[];
+      expiresInHours?: number;
+      note?: string;
+    }): Promise<{ invite: any; code: string }> {
+      if (!isCloud) throw new Error('Admin invites require the cloud workspace.');
+      return cloudFetch('/api/admin/invites', { method: 'POST', body: JSON.stringify(input) });
+    },
+
+    async listAdminInvites(): Promise<{ invites: any[] }> {
+      if (!isCloud) throw new Error('Admin invites require the cloud workspace.');
+      return cloudFetch('/api/admin/invites');
+    },
+
+    async revokeAdminInvite(inviteId: string): Promise<{ ok: boolean; inviteId: string }> {
+      if (!isCloud) throw new Error('Admin invites require the cloud workspace.');
+      return cloudFetch(`/api/admin/invites/${encodeURIComponent(inviteId)}/revoke`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+    },
+
+    async redeemAdminInvite(code: string): Promise<{ ok: boolean; assignment: any }> {
+      if (!isCloud) throw new Error('Invite redemption requires the cloud workspace.');
+      return cloudFetch('/api/admin/invites/redeem', { method: 'POST', body: JSON.stringify({ code }) });
     },
 
     async listAdminAppeals(): Promise<{ appeals: any[] }> {

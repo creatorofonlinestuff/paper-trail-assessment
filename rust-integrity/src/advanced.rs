@@ -337,6 +337,24 @@ pub fn keystroke_drift(baseline_ms: &[f64], current_ms: &[f64]) -> f64 {
     round6(wasserstein_1(&to_pairs(baseline_ms), &to_pairs(current_ms)))
 }
 
+/// Keystroke drift with hardware-remapped intervals whitelisted.
+///
+/// `remapped[i] == true` drops `current_ms[i]`: a broken key substituted by a
+/// spare one is a deterministic hardware event, not behavioural drift. When no
+/// hardware intervals remain, there is no signal to compare and drift is 0.
+pub fn keystroke_drift_masked(baseline_ms: &[f64], current_ms: &[f64], remapped: &[bool]) -> f64 {
+    let hardware: Vec<f64> = current_ms
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !remapped.get(*index).copied().unwrap_or(false))
+        .map(|(_, &value)| value)
+        .collect();
+    if hardware.is_empty() {
+        return 0.0;
+    }
+    keystroke_drift(baseline_ms, &hardware)
+}
+
 /* ---------------- BOCPD ---------------- */
 
 #[derive(Clone, Debug, PartialEq)]
@@ -655,6 +673,19 @@ mod tests {
         near(wasserstein_1(&[(0.0, 1.0), (1.0, 1.0)], &[(0.0, 1.0), (1.0, 1.0)]), 0.0, 1e-12);
         near(wasserstein_1(&[(0.0, 2.0)], &[(1.0, 1.0), (3.0, 1.0)]), 2.0, 1e-12);
         near(wasserstein_1(&[(0.0, 0.0)], &[(1.0, 1.0)]), 0.0, 1e-12);
+    }
+
+    #[test]
+    fn masked_keystroke_drift_whitelists_hardware_remaps() {
+        let baseline = [120.0, 140.0, 160.0, 150.0];
+        let current = [180.0, 200.0, 210.0, 190.0];
+        near(keystroke_drift_masked(&baseline, &current, &[true, true, false, false]), 57.5, 1e-12);
+        near(keystroke_drift_masked(&baseline, &current, &[true, true, true, true]), 0.0, 1e-12);
+        near(
+            keystroke_drift_masked(&baseline, &current, &[]),
+            keystroke_drift(&baseline, &current),
+            1e-12,
+        );
     }
 
     #[test]

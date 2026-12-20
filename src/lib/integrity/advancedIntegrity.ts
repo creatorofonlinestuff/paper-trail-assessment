@@ -237,6 +237,22 @@ export function keystrokeDrift(baselineMs: number[], currentMs: number[]): numbe
   return round6(wasserstein1(pairs(baselineMs), pairs(currentMs)));
 }
 
+/**
+ * W1 keystroke drift with hardware-remapped intervals excluded. A remapped key
+ * is a deterministic substitution, not a change of typing behaviour, so it
+ * must never raise a biometric drift alert. When every current interval was
+ * remapped there is no hardware signal left and the drift is 0.
+ */
+export function keystrokeDriftMasked(
+  baselineMs: number[],
+  currentMs: number[],
+  remappedFlags: boolean[],
+): number {
+  const hardware = currentMs.filter((_, index) => !remappedFlags[index]);
+  if (!hardware.length) return 0;
+  return keystrokeDrift(baselineMs, hardware);
+}
+
 /* ---------------- BOCPD ---------------- */
 
 export interface BocpdResult {

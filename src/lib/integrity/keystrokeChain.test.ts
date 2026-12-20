@@ -59,3 +59,33 @@ test('erratic cadence is flagged', () => {
   ];
   assert.equal(scoreAnomaly(erratic).cadenceAnomaly, true);
 });
+
+test('hardware-remapped keystrokes are whitelisted from cadence and burst scoring', () => {
+  const remappedOnly = [
+    { addedChars: 1, removedChars: 0, elapsedMs: 1000, remapped: true },
+    { addedChars: 1, removedChars: 0, elapsedMs: 40, remapped: true },
+    { addedChars: 1, removedChars: 0, elapsedMs: 1000, remapped: true },
+    { addedChars: 1, removedChars: 0, elapsedMs: 40, remapped: true },
+    { addedChars: 500, removedChars: 0, elapsedMs: 90, remapped: true },
+  ];
+  const report = scoreAnomaly(remappedOnly);
+  assert.equal(report.cadenceAnomaly, false);
+  assert.equal(report.pasteBurst, false);
+  assert.equal(report.burstRatio, 0);
+  assert.equal(report.remappedSamples, 5);
+  assert.equal(report.score, 0);
+});
+
+test('remapped samples do not mask a real paste burst or hardware cadence', () => {
+  const mixed = [
+    { addedChars: 1, removedChars: 0, elapsedMs: 200, remapped: true },
+    { addedChars: 1, removedChars: 0, elapsedMs: 200, remapped: true },
+    { addedChars: 1, removedChars: 0, elapsedMs: 200, remapped: true },
+    { addedChars: 1, removedChars: 0, elapsedMs: 200, remapped: true },
+    { addedChars: 800, removedChars: 0, elapsedMs: 120 },
+  ];
+  const report = scoreAnomaly(mixed);
+  assert.equal(report.pasteBurst, true);
+  assert.ok(report.score >= 60, JSON.stringify(report));
+  assert.equal(report.remappedSamples, 4);
+});

@@ -32,6 +32,7 @@ export function useExamIntegrity(options: {
   recordAnswerSnapshot: (snapshot: unknown) => void;
   recordInputSample: (addedChars: number, removedChars?: number) => void;
   recordPaste: (chars: number) => void;
+  noteRemappedKeystroke: () => void;
   flushIntegrityReport: () => Promise<IntegrityReport>;
 } {
   const { attemptId, workspace, enabled = true } = options;
@@ -39,6 +40,7 @@ export function useExamIntegrity(options: {
   const snapshotsRef = useRef<string[]>([]);
   const samplesRef = useRef<KeystrokeSample[]>([]);
   const lastSampleAtRef = useRef<number>(Date.now());
+  const pendingRemapRef = useRef<number>(0);
   const [summary, setSummary] = useState<IntegritySummary>({
     engine: 'typescript',
     snapshots: 0,
@@ -77,16 +79,29 @@ export function useExamIntegrity(options: {
     [enabled, refresh],
   );
 
+  /**
+   * Called by the key-remap hook for every hardware-remapped keystroke. The
+   * next small input sample is tagged as remapped so W1 keystroke dynamics
+   * never treat a mechanical substitution as biometric drift.
+   */
+  const noteRemappedKeystroke = useCallback(() => {
+    pendingRemapRef.current = Math.min(64, pendingRemapRef.current + 1);
+  }, []);
+
   const recordInputSample = useCallback(
     (addedChars: number, removedChars = 0) => {
       if (!enabled) return;
       const now = Date.now();
       const elapsedMs = Math.max(0, now - lastSampleAtRef.current);
       lastSampleAtRef.current = now;
+      const safeAdded = Math.max(0, Math.round(addedChars));
+      const remapped = pendingRemapRef.current > 0 && safeAdded <= 3;
+      if (remapped) pendingRemapRef.current -= 1;
       samplesRef.current.push({
-        addedChars: Math.max(0, Math.round(addedChars)),
+        addedChars: safeAdded,
         removedChars: Math.max(0, Math.round(removedChars)),
         elapsedMs,
+        ...(remapped ? { remapped: true } : {}),
       });
       if (samplesRef.current.length > MAX_SAMPLES) samplesRef.current.shift();
       refresh();
@@ -121,7 +136,7 @@ export function useExamIntegrity(options: {
         await workspace.logProctorEvent(attemptId, {
           event_type: 'integrity_chain',
           duration_seconds: 0,
-          detail: `engine=${report.engine}; snapshots=${report.snapshots}; verified=${report.chainVerified}; paste=${report.anomaly.pasteBurst}; anomaly=${report.anomaly.score}; head=${String(report.headHash).slice(0, 16)}`,
+          detail: `engine=${report.engine}; snapshots=${report.snapshots}; verified=${report.chainVerified}; paste=${report.anomaly.pasteBurst}; anomaly=${report.anomaly.score}; remapped=${report.anomaly.remappedSamples}; head=${String(report.headHash).slice(0, 16)}`,
         });
       } catch {
         // Integrity telemetry must never block a submission.
@@ -130,5 +145,12 @@ export function useExamIntegrity(options: {
     return report;
   }, [attemptId, enabled, workspace]);
 
-  return { summary, recordAnswerSnapshot, recordInputSample, recordPaste, flushIntegrityReport };
+  return {
+    summary,
+    recordAnswerSnapshot,
+    recordInputSample,
+    recordPaste,
+    noteRemappedKeystroke,
+    flushIntegrityReport,
+  };
 }

@@ -9,6 +9,12 @@ export interface KeystrokeSample {
   addedChars: number;
   removedChars: number;
   elapsedMs: number;
+  /**
+   * True when the text came from a deterministic hardware remap (a broken key
+   * substituted by a spare one). These samples are whitelisted from biometric
+   * drift scoring: the substitution is mechanical, not a change of author.
+   */
+  remapped?: boolean;
 }
 
 export interface AnomalyReport {
@@ -17,6 +23,7 @@ export interface AnomalyReport {
   cadenceAnomaly: boolean;
   burstRatio: number;
   charsPerSecond: number;
+  remappedSamples: number;
 }
 
 export const GENESIS_HASH = '00'.repeat(32);
@@ -73,18 +80,29 @@ export function scoreAnomaly(samples: KeystrokeSample[]): AnomalyReport {
   const list = (samples || []).filter(
     (sample) => sample && Number.isFinite(sample.addedChars) && Number.isFinite(sample.elapsedMs),
   );
+  const hardware = list.filter((sample) => !sample.remapped);
+  const remappedSamples = list.length - hardware.length;
   const totalAdded = list.reduce((sum, sample) => sum + Math.max(0, sample.addedChars), 0);
   const totalMs = list.reduce((sum, sample) => sum + Math.max(0, sample.elapsedMs), 0);
   if (totalAdded === 0) {
-    return { score: 0, pasteBurst: false, cadenceAnomaly: false, burstRatio: 0, charsPerSecond: 0 };
+    return {
+      score: 0,
+      pasteBurst: false,
+      cadenceAnomaly: false,
+      burstRatio: 0,
+      charsPerSecond: 0,
+      remappedSamples,
+    };
   }
-  const burstChars = list
+  // Hardware remaps are deterministic single-key substitutions: they can not be
+  // paste bursts and must not skew the cadence distribution.
+  const burstChars = hardware
     .filter((sample) => sample.addedChars >= 60 && sample.elapsedMs <= 250)
     .reduce((sum, sample) => sum + sample.addedChars, 0);
   const burstRatio = burstChars / totalAdded;
   const pasteBurst = burstChars > 0;
 
-  const speeds = list
+  const speeds = hardware
     .filter((sample) => sample.elapsedMs > 50 && sample.addedChars > 0)
     .map((sample) => sample.addedChars / (sample.elapsedMs / 1000));
   const cv = coefficientOfVariation(speeds);
@@ -98,5 +116,6 @@ export function scoreAnomaly(samples: KeystrokeSample[]): AnomalyReport {
     cadenceAnomaly,
     burstRatio: Math.round(burstRatio * 1000) / 1000,
     charsPerSecond: Math.round((totalAdded / (Math.max(1, totalMs) / 1000)) * 100) / 100,
+    remappedSamples,
   };
 }

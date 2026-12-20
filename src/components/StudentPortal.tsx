@@ -23,6 +23,7 @@ import {
   Heading2,
   HelpCircle,
   Hourglass,
+  Keyboard,
   Languages,
   LayoutDashboard,
   Lightbulb,
@@ -99,6 +100,9 @@ import {
 } from '../lib/lockdownMode';
 import { resolveReturnedRevision, type ReturnedRevisionInfo } from '../lib/attemptReturn';
 import { useExamIntegrity } from '../hooks/useExamIntegrity';
+import { useExamKeyRemap } from '../hooks/useExamKeyRemap';
+import { KeyRemapperModal } from './KeyRemapperModal';
+import { sanitizeBindings, type KeyRemapBinding } from '../lib/keyRemapEngine';
 import { defaultExamDraftStore, type ExamDraft } from '../lib/storage/examDraftStore';
 import { LockdownBar, LockdownOverlay } from './LockdownBar';
 import { TimerChip } from './TimerChip';
@@ -3280,6 +3284,15 @@ function ExamAttempt({
   const [hintCountByQ, setHintCountByQ] = useState<Record<string, number>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
+  const keyRemapStorageKey = `papertrail.keyremap.${attempt.id}`;
+  const keyAssistStorageKey = `papertrail.keyassist.${attempt.id}`;
+  const [keyRemaps, setKeyRemaps] = useState<KeyRemapBinding[]>(() =>
+    sanitizeBindings(readLocalJson(keyRemapStorageKey)),
+  );
+  const [keyAssistEnabled, setKeyAssistEnabled] = useState<boolean>(
+    () => readLocalJson<boolean>(keyAssistStorageKey) !== false,
+  );
+  const [keyRemapperOpen, setKeyRemapperOpen] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [timeUpModalOpen, setTimeUpModalOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -3343,8 +3356,22 @@ function ExamAttempt({
     recordAnswerSnapshot,
     recordInputSample,
     recordPaste,
+    noteRemappedKeystroke,
     flushIntegrityReport,
   } = useExamIntegrity({ attemptId: attempt.id, workspace, enabled: !ownerPreview });
+  const keyRemap = useExamKeyRemap({
+    remaps: keyRemaps,
+    enabled: !submitted,
+    assistEnabled: keyAssistEnabled && !submitted,
+    onRemap: noteRemappedKeystroke,
+    onOpenRemapper: () => setKeyRemapperOpen((open) => !open),
+  });
+  useEffect(() => {
+    writeLocalJson(keyRemapStorageKey, keyRemaps);
+  }, [keyRemapStorageKey, keyRemaps]);
+  useEffect(() => {
+    writeLocalJson(keyAssistStorageKey, keyAssistEnabled);
+  }, [keyAssistStorageKey, keyAssistEnabled]);
   const [milestoneAnnouncement, setMilestoneAnnouncement] = useState<string>('');
   const prevTimerChipStateRef = useRef<TimerChipState | null>(null);
   const prevExtraTimeRef = useRef<number>(Number(attempt.extra_time_minutes || 0));
@@ -4650,6 +4677,16 @@ function ExamAttempt({
           <div className="exam-topbar-right">
             <Button
               type="button"
+              className={'exam-tool-trigger ' + (keyRemapperOpen ? 'active' : '')}
+              variant="secondary"
+              onClick={() => setKeyRemapperOpen((open) => !open)}
+              title="Emergency key remapper · Ctrl+Alt+K"
+              aria-haspopup="dialog"
+            >
+              <Keyboard size={14} /> Keys
+            </Button>
+            <Button
+              type="button"
               className={'exam-tool-trigger ' + (calcOpen ? 'active' : '')}
               variant="secondary"
               onClick={() => {
@@ -4806,6 +4843,12 @@ function ExamAttempt({
               <kbd>Ctrl</kbd>
               <kbd>Enter</kbd>
               <span>Submit paper</span>
+            </div>
+            <div>
+              <kbd>Ctrl</kbd>
+              <kbd>Alt</kbd>
+              <kbd>K</kbd>
+              <span>Emergency key remapper</span>
             </div>
           </div>
         )}
@@ -6046,6 +6089,46 @@ function ExamAttempt({
           </div>
         </div>
       )}
+
+      {keyRemap.suggestion && keyAssistEnabled && (
+        <div
+          className="missing-key-assist"
+          role="status"
+          aria-live="polite"
+          style={{
+            left: Math.max(
+              12,
+              Math.min(
+                keyRemap.anchor?.left ?? 20,
+                (typeof window !== 'undefined' ? window.innerWidth : 1280) - 330,
+              ),
+            ),
+            top: keyRemap.anchor ? Math.max(12, keyRemap.anchor.top - 48) : undefined,
+          }}
+        >
+          <span>
+            Missing letter? <strong>{keyRemap.suggestion.word}</strong> →{' '}
+            <strong>{keyRemap.suggestion.suggestion}</strong>
+          </span>
+          <button
+            type="button"
+            className="missing-key-assist-accept"
+            onClick={() => keyRemap.acceptSuggestion()}
+          >
+            Tab
+          </button>
+        </div>
+      )}
+
+      <KeyRemapperModal
+        open={keyRemapperOpen}
+        remaps={keyRemaps}
+        assistEnabled={keyAssistEnabled}
+        onChange={setKeyRemaps}
+        onToggleAssist={setKeyAssistEnabled}
+        onVirtualKey={keyRemap.insertFromVirtualPad}
+        onClose={() => setKeyRemapperOpen(false)}
+      />
     </div>
   );
 }

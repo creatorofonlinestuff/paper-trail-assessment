@@ -5,6 +5,7 @@ import {
   hawkesFit,
   jacobiEigen,
   keystrokeDrift,
+  keystrokeDriftMasked,
   spectralCollusion,
   wasserstein1,
   wesleyIndex,
@@ -78,6 +79,14 @@ test('Wasserstein-1 is exact for point masses and keystroke drift matches Rust',
   near(wasserstein1([[0, 2]], [[1, 1], [3, 1]]), 2);
   near(wasserstein1([[0, 0]], [[1, 1]]), 0);
   near(keystrokeDrift([120, 140, 160, 150], [180, 200, 210, 190]), 5.25e1);
+});
+
+test('masked keystroke drift ignores hardware-remapped intervals (Rust parity)', () => {
+  const baseline = [120, 140, 160, 150];
+  const current = [180, 200, 210, 190];
+  near(keystrokeDriftMasked(baseline, current, [true, true, false, false]), 57.5);
+  near(keystrokeDriftMasked(baseline, current, [true, true, true, true]), 0);
+  near(keystrokeDriftMasked(baseline, current, []), keystrokeDrift(baseline, current));
 });
 
 test('BOCPD matches the Rust changepoint posterior to 1e-9', () => {

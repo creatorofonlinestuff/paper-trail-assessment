@@ -46,6 +46,71 @@ test('AiQuotaManager enforces strict limits on strangers and grants high limits 
   assert.ok(logs.some((l) => l.actorKey.startsWith('ip_') && !l.actorKey.includes('203.0.113.9')));
 });
 
+test('an administrator denial is final and cannot be superseded by a teacher or a resubmission', () => {
+  const mgr = new AiQuotaManager();
+  mgr.submitAccessRequest({ email: 'student@school.edu', reason: 'Need more AI prompts' });
+  const denied = mgr.reviewAccessRequest({
+    email: 'student@school.edu',
+    decision: 'decline',
+    reviewerRole: 'admin',
+    reviewedBy: 'garvitshimla12@gmail.com',
+  });
+  assert.equal(denied.ok, true);
+  assert.equal(denied.request?.adminFinal, true);
+  assert.equal(denied.request?.decidedByRole, 'admin');
+
+  const teacherAttempt = mgr.reviewAccessRequest({
+    email: 'student@school.edu',
+    decision: 'approve',
+    reviewerRole: 'teacher',
+    reviewedBy: 'teacher@school.edu',
+  });
+  assert.equal(teacherAttempt.ok, false);
+  assert.match(String(teacherAttempt.reason), /cannot supersede/i);
+  assert.equal(mgr.listApproved().length, 0);
+
+  const resubmitted = mgr.submitAccessRequest({ email: 'student@school.edu', reason: 'Please reconsider' });
+  assert.equal(resubmitted.status, 'declined');
+  assert.equal(resubmitted.adminFinal, true);
+
+  const reopened = mgr.reopenAccessRequest('student@school.edu', 'garvitshimla12@gmail.com');
+  assert.equal(reopened, true);
+  assert.equal(mgr.listRequests()[0].status, 'pending');
+  const teacherGrant = mgr.reviewAccessRequest({
+    email: 'student@school.edu',
+    decision: 'approve',
+    reviewerRole: 'teacher',
+    reviewedBy: 'teacher@school.edu',
+  });
+  assert.equal(teacherGrant.ok, true);
+  assert.equal(teacherGrant.request?.status, 'approved');
+  assert.equal(mgr.peekStatus({ uid: 'u1', email: 'student@school.edu', authKind: 'firebase' }).tier, 'approved');
+});
+
+test('a teacher can grant access to a pending request and an admin can still overrule it', () => {
+  const mgr = new AiQuotaManager();
+  mgr.submitAccessRequest({ email: 'peer@ib.org' });
+  const grant = mgr.reviewAccessRequest({
+    email: 'peer@ib.org',
+    decision: 'approve',
+    reviewerRole: 'teacher',
+    reviewedBy: 'teacher@school.edu',
+  });
+  assert.equal(grant.ok, true);
+  assert.equal(grant.request?.decidedByRole, 'teacher');
+  assert.equal(grant.request?.adminFinal, false);
+
+  const adminNo = mgr.reviewAccessRequest({
+    email: 'peer@ib.org',
+    decision: 'decline',
+    reviewerRole: 'admin',
+    reviewedBy: 'garvitshimla12@gmail.com',
+  });
+  assert.equal(adminNo.ok, true);
+  assert.equal(adminNo.request?.adminFinal, true);
+  assert.equal(mgr.listApproved().length, 0);
+});
+
 test('validateSafeYouTubeUrl allows real YouTube URLs and rejects SSRF targets', () => {
   assert.equal(validateSafeYouTubeUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ').valid, true);
   assert.equal(validateSafeYouTubeUrl('https://youtu.be/dQw4w9WgXcQ').videoId, 'dQw4w9WgXcQ');

@@ -12,6 +12,7 @@ import {
 } from '../lib/aiQuotaGate.ts';
 import { buildCustomPaletteTokens, normalizeHex } from '../lib/customPaletteEngine.ts';
 import { createPool } from '../db/index.ts';
+import { getOrCreateUser } from '../db/users.ts';
 import {
   completeJsonWithFallback,
   extractJsonFromText,
@@ -304,6 +305,22 @@ export function aiQuotaEnforcementMiddleware(): express.RequestHandler {
   };
 }
 
+/**
+ * Quota requests are visible to administrators and teachers. Only an
+ * administrator's denial is final; a teacher may grant pending access.
+ */
+async function resolveQuotaReviewer(req: AuthedRequest): Promise<'admin' | 'teacher' | null> {
+  if (!req.uid) return null;
+  if (req.email && quotaManager.isAdminEmail(req.email)) return 'admin';
+  try {
+    const user = await getOrCreateUser(req.uid, req.email || '', req.displayName || '');
+    if (user?.role === 'teacher') return 'teacher';
+  } catch {
+    // DB offline: no reviewer role can be proven, so deny by default.
+  }
+  return null;
+}
+
 function requireVerifiedAdmin(req: AuthedRequest, res: express.Response, next: express.NextFunction) {
   if (!req.uid || !req.email || !quotaManager.isAdminEmail(req.email)) {
     res.status(403).json({
@@ -338,6 +355,7 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     const caller = await resolveCallerIdentity(req);
     const status = quotaManager.peekStatus(caller);
     const isAdmin = Boolean(caller.email && caller.authKind !== 'anonymous' && quotaManager.isAdminEmail(caller.email));
+    const reviewerRole = caller.authKind === 'guest' ? null : await resolveQuotaReviewer(req as AuthedRequest);
     const existingRequest = caller.email
       ? quotaManager.listRequests().find((r) => r.email === normalizeEmail(caller.email)) || null
       : null;
@@ -345,6 +363,8 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     res.json({
       quota: status,
       isAdmin,
+      reviewerRole,
+      reviewQueue: reviewerRole ? quotaManager.listRequests() : [],
       existingRequest,
       policySummary: {
         strangerDailyLimit: quotaManager.getPolicy().strangerDailyLimit,
@@ -372,6 +392,33 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     } catch (error: any) {
       res.status(400).json({ error: error?.message || 'Could not submit access request.' });
     }
+  });
+
+  /**
+   * Teacher/admin review. Teachers can grant or deny a pending request; an
+   * administrator's denial is final and only an administrator can reopen it.
+   */
+  app.post('/api/ai/quota-review', requireAuth, async (req: AuthedRequest, res) => {
+    const reviewerRole = await resolveQuotaReviewer(req);
+    if (!reviewerRole) {
+      res.status(403).json({ error: 'Only a teacher or administrator can review access requests.' });
+      return;
+    }
+    const result = quotaManager.reviewAccessRequest({
+      email: String(req.body?.email || ''),
+      decision: req.body?.decision === 'decline' ? 'decline' : 'approve',
+      reviewerRole,
+      reviewedBy: req.email || req.displayName || reviewerRole,
+      dailyLimit: req.body?.dailyLimit,
+      perMinuteLimit: req.body?.perMinuteLimit,
+    });
+    await persistQuotaState();
+    res.status(result.ok ? 200 : 409).json({
+      ...result,
+      reviewerRole,
+      requests: quotaManager.listRequests(),
+      approved: quotaManager.listApproved(),
+    });
   });
 
   /* ---------- 2. Admin Enterprise Quota & Email Approval Console ---------- */

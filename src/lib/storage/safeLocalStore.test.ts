@@ -116,6 +116,37 @@ test('storage exceptions degrade to the fallback', () => {
   assert.equal(write.reason, 'Storage is full.');
 });
 
+test('a corrupt primary value self-heals from the mirrored backup', () => {
+  const storage = memoryStorage();
+  writeSafeJson(storage, 'draft', { answers: [3, 4] }, 2);
+  storage.setItem('draft', '{broken');
+  const result = readSafeJson(storage, 'draft', { schemaVersion: 2, fallback: null });
+  assert.deepEqual(result.data, { answers: [3, 4] });
+  assert.equal(result.reason, 'backup_restored');
+  assert.equal(result.recovered, true);
+  assert.equal(readSafeJson(storage, 'draft', { schemaVersion: 2, fallback: null }).reason, 'ok');
+});
+
+test('a missing primary value is restored from the backup slot', () => {
+  const storage = memoryStorage();
+  writeSafeJson(storage, 'prefs', { palette: 'parchment' }, 1);
+  storage.removeItem('prefs');
+  const result = readSafeJson(storage, 'prefs', { schemaVersion: 1, fallback: { palette: 'default' } });
+  assert.deepEqual(result.data, { palette: 'parchment' });
+  assert.equal(result.reason, 'backup_restored');
+});
+
+test('the backup mirror never fails the primary write when the backup slot is full', () => {
+  const storage = memoryStorage();
+  const original = storage.setItem.bind(storage);
+  storage.setItem = (key, value) => {
+    if (key.endsWith('::backup')) throw new Error('QuotaExceededError');
+    original(key, value);
+  };
+  assert.deepEqual(writeSafeJson(storage, 'draft', { ok: true }, 1), { ok: true });
+  assert.equal(readSafeJson(storage, 'draft', { schemaVersion: 1, fallback: null }).reason, 'ok');
+});
+
 test('null storage and removal are safe', () => {
   assert.equal(readSafeJson(null, 'k', { schemaVersion: 1, fallback: 1 }).reason, 'unavailable');
   assert.equal(writeSafeJson(null, 'k', 1, 1).ok, false);

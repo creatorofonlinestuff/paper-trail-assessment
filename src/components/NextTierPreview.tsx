@@ -1,0 +1,175 @@
+/**
+ * Development-only visual harness for the next-tier workspaces. Reachable at
+ * /?preview=next-tier while running `npm run dev`; never rendered in a
+ * production build (guarded by import.meta.env.DEV in App).
+ */
+
+import React, { useMemo, useState } from 'react';
+import type { WorkspaceClient } from '../lib/cloudClient';
+import {
+  createAppealRequest,
+  encodeAppealDecisionMessage,
+  encodeAppealMessage,
+  type RubricAppealRequest,
+} from '../lib/appeals/rubricAppeal';
+import { AppealStudio } from './AppealStudio';
+import { AppealsModerationQueue } from './AppealsModerationQueue';
+import { DiagnosticStudyPlanCard } from './DiagnosticStudyPlanCard';
+import { LiveExamCommandCenter } from './LiveExamCommandCenter';
+import { Tabs } from './ui/pt-ui';
+
+const NOW = Date.now();
+const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
+
+const assessment = { id: 'preview_assessment', title: 'Biology Paper 2 · Cells & Transport', subject: 'Biology', duration_minutes: 90 };
+
+const questions = [
+  { id: 'q1', label: '1', prompt: 'Describe the role of the water potential gradient in osmosis.', marks: 4, marks_awarded: 2, bloom_level: 'describe', criteria: [{ name: 'Knowledge & Understanding', marks_awarded: 2, max_marks: 4 }] },
+  { id: 'q2', label: '2', prompt: 'Explain why net movement stops at equilibrium.', marks: 6, marks_awarded: 3, bloom_level: 'explain', criteria: [{ name: 'Analysis & Evidence', marks_awarded: 3, max_marks: 6 }] },
+  { id: 'q3', label: '3', prompt: 'Calculate the solute potential of the cell.', marks: 3, marks_awarded: 3, bloom_level: 'calculate', criteria: [{ name: 'Application', marks_awarded: 3, max_marks: 3 }] },
+  { id: 'q4', label: '4', prompt: 'Evaluate the reliability of the data in Table 2.', marks: 8, marks_awarded: 4, bloom_level: 'evaluate', criteria: [{ name: 'Analysis & Evidence', marks_awarded: 4, max_marks: 8 }] },
+  { id: 'q5', label: '5', prompt: 'Justify the use of a control in this investigation.', marks: 5, marks_awarded: 2, bloom_level: 'justify', criteria: [{ name: 'Experimental Design', marks_awarded: 2, max_marks: 5 }] },
+  { id: 'q6', label: '6', prompt: 'Suggest one improvement and explain its effect.', marks: 4, marks_awarded: 1, bloom_level: 'suggest', criteria: [{ name: 'Analysis & Evidence', marks_awarded: 1, max_marks: 4 }] },
+];
+
+const students = ['Avery Chen', 'Bilal Osman', 'Cora Diaz', 'Dev Patel', 'Elena Rossi', 'Farah Khan'];
+
+const matrix = {
+  assessment,
+  questions: questions.map((question) => ({ ...question, question_type: 'short' })),
+  attempts: students.map((name, index) => ({
+    id: `att_${index + 1}`,
+    student: { id: `stu_${index + 1}`, display_name: name },
+    status: index === 5 ? 'submitted' : 'in_progress',
+    started_at: iso(-(35 + index * 4) * 60_000),
+    submitted_at: index === 5 ? iso(-5 * 60_000) : undefined,
+    updated_at: iso(-(index + 1) * 45_000),
+    ends_at: iso((40 - index * 3) * 60_000),
+    extra_time_minutes: index === 2 ? 5 : 0,
+    proctor_locked: index === 3,
+    focus_loss_count: index === 0 ? 6 : index === 3 ? 2 : 0,
+  })),
+  responses: students.flatMap((_, studentIndex) =>
+    questions.slice(0, Math.max(1, 6 - studentIndex)).map((question, questionIndex) => ({
+      attempt_id: `att_${studentIndex + 1}`,
+      question_id: question.id,
+      answer: questionIndex === 5 && studentIndex > 2 ? '' : 'Sample response text with reasoning.',
+      marks_awarded: questionIndex === 5 && studentIndex % 2 === 0 ? 0 : Math.max(0, question.marks - (questionIndex % 3)),
+      seconds_spent: 40 + questionIndex * 25 + studentIndex * 10,
+      updated_at: iso(-(studentIndex + 1) * 60_000),
+    })),
+  ),
+  proctoring_events: [
+    { attempt_id: 'att_1', event_type: 'focus_loss', created_at: iso(-9 * 60_000) },
+    { attempt_id: 'att_1', event_type: 'focus_loss', created_at: iso(-9 * 60_000 + 50) },
+    { attempt_id: 'att_1', event_type: 'focus_loss', created_at: iso(-9 * 60_000 + 100) },
+    { attempt_id: 'att_1', event_type: 'focus_loss', created_at: iso(-9 * 60_000 + 150) },
+    { attempt_id: 'att_1', event_type: 'focus_loss', created_at: iso(-9 * 60_000 + 200) },
+  ],
+};
+
+const appealSeed: RubricAppealRequest = createAppealRequest(
+  {
+    attemptId: 'att_2',
+    assessmentId: assessment.id,
+    assessmentTitle: assessment.title,
+    questionId: 'q4',
+    questionLabel: '4',
+    questionPrompt: questions[3].prompt,
+    criterionId: 'crit_analysis',
+    criterionName: 'Analysis & Evidence',
+    awarded: 4,
+    maxMarks: 8,
+    claimedBandLabel: 'Band 3',
+    claimedBandMinMarks: 6,
+    evidence: [
+      { kind: 'quote', quote: 'The sample size is small, so the mean is sensitive to one outlier.' },
+      { kind: 'timestamp', timestampSeconds: 128 },
+    ],
+    studentStatement:
+      'I identified the small sample and explained how one outlier shifts the mean. I believe that meets the Band 3 descriptor for relevant evidence, even if my wording was brief.',
+    studentId: 'stu_2',
+    studentName: 'Bilal Osman',
+  },
+  { nowMs: NOW - 3 * 3_600_000, id: 'preview_appeal_1' },
+).request!;
+
+const decidedSeed: RubricAppealRequest = {
+  ...appealSeed,
+  id: 'preview_appeal_2',
+  studentId: 'stu_3',
+  studentName: 'Cora Diaz',
+  questionId: 'q2',
+  questionLabel: '2',
+  criterionName: 'Analysis & Evidence',
+  awarded: 3,
+  maxMarks: 6,
+  claimedBandLabel: 'Band 3',
+  claimedBandMinMarks: 4,
+  status: 'adjusted',
+  updatedAtMs: NOW - 45 * 60_000,
+  decision: {
+    outcome: 'adjusted',
+    adjustedMarks: 4,
+    explanation: 'The second sentence does explain equilibrium, so the criterion moved to Band 3. The final mark stays below the band ceiling because the mechanism is not fully developed.',
+    decidedBy: 'Ms. Rao',
+    decidedByRole: 'teacher',
+    decidedAtMs: NOW - 45 * 60_000,
+    adminFinal: false,
+    merkleHash: '9f2c4a7d1b8e3c5a6d0f2b4e8a1c3d5f7b9e0a2c4d6f8b1e3a5c7d9f0b2e4a6c',
+  },
+};
+
+function buildStubWorkspace(): WorkspaceClient {
+  const messages = [
+    { id: 'm1', assessment_id: assessment.id, attempt_id: 'att_2', sender_id: 'stu_2', sender_name: 'Bilal Osman', sender_role: 'student', content: encodeAppealMessage(appealSeed), created_at: iso(-3 * 3_600_000) },
+    { id: 'm2', assessment_id: assessment.id, attempt_id: 'att_3', sender_id: 'stu_3', sender_name: 'Cora Diaz', sender_role: 'student', content: encodeAppealMessage(decidedSeed), created_at: iso(-2 * 3_600_000) },
+    { id: 'm3', assessment_id: assessment.id, attempt_id: 'att_3', sender_id: 'teacher', sender_name: 'Ms. Rao', sender_role: 'teacher', content: encodeAppealDecisionMessage(decidedSeed), created_at: iso(-45 * 60_000) },
+  ];
+  const stub = {
+    getAssessmentMatrix: async () => matrix,
+    listAttemptMessages: async () => [],
+    listAssessmentMessages: async () => messages,
+    sendAttemptMessage: async () => ({ id: 'preview', content: '', created_at: iso(0) }),
+    addExtraTime: async () => ({}),
+    listTeacherWorkspace: async () => ({ subjects: [], criteria: [], assessments: [assessment] }),
+  };
+  return stub as unknown as WorkspaceClient;
+}
+
+export function NextTierPreview() {
+  const workspace = useMemo(buildStubWorkspace, []);
+  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation'>('appeals');
+  return (
+    <div className="page-stack" style={{ padding: 18, maxWidth: 1440, margin: '0 auto' }}>
+      <header className="page-heading">
+        <div>
+          <div className="eyebrow">DEVELOPMENT PREVIEW</div>
+          <h1>Next-tier workspaces</h1>
+          <p>Visual harness for the appeal studio, command center, diagnostic plan and moderation queue.</p>
+        </div>
+      </header>
+      <Tabs
+        ariaLabel="Preview view"
+        value={view}
+        onChange={setView}
+        items={[
+          { id: 'appeals', label: 'Appeal studio' },
+          { id: 'plan', label: 'Diagnostic plan' },
+          { id: 'command', label: 'Command center' },
+          { id: 'moderation', label: 'Moderation queue' },
+        ]}
+      />
+      {view === 'appeals' && (
+        <AppealStudio workspace={workspace} attempt={{ id: 'att_2' }} assessment={assessment} questions={questions} studentId="stu_2" studentName="Bilal Osman" />
+      )}
+      {view === 'plan' && <DiagnosticStudyPlanCard questions={questions} subject="Biology" studentId="stu_2" submittedAtMs={NOW - 26 * 3_600_000} />}
+      {view === 'command' && (
+        <LiveExamCommandCenter workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" />
+      )}
+      {view === 'moderation' && (
+        <AppealsModerationQueue workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" actorRole="teacher" />
+      )}
+    </div>
+  );
+}

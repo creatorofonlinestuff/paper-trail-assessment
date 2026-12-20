@@ -120,6 +120,8 @@ import { CurriculumBoardStudio } from './CurriculumBoardStudio';
 import { DebateStudio } from './DebateStudio';
 import { LangLitStudio } from './LangLitStudio';
 import { AdminWorkspace } from './AdminWorkspace';
+import { AppealsModerationQueue } from './AppealsModerationQueue';
+import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
 import { LibraryImportCenter } from './LibraryImportCenter';
 import { GradingDiscrepancyModal } from './GradingDiscrepancyModal';
@@ -671,6 +673,7 @@ export function TeacherPortal({
               onSelect={setChosenAssessment}
               onGrade={(attempt) => setActiveAttempt(attempt)}
               onNotice={showNotice}
+              actorName={profile.display_name}
             />
           )}
           {tab === 'analytics' && (
@@ -1399,6 +1402,7 @@ function SubmissionsPanel({
   onSelect,
   onGrade,
   onNotice,
+  actorName,
 }: {
   workspace: WorkspaceClient;
   assessments: any[];
@@ -1406,6 +1410,7 @@ function SubmissionsPanel({
   onSelect: (id: string) => void;
   onGrade: (attempt: any) => void;
   onNotice: (text: string, tone?: 'info' | 'success' | 'error') => void;
+  actorName: string;
 }) {
   const [matrixData, setMatrixData] = useState<{
     assessment: any;
@@ -1500,6 +1505,19 @@ function SubmissionsPanel({
           />
         )}
       </div>
+      <LiveExamCommandCenter
+        workspace={workspace}
+        assessments={assessments}
+        initialAssessmentId={selectedId}
+        actorName={actorName}
+      />
+      <AppealsModerationQueue
+        workspace={workspace}
+        assessments={assessments}
+        initialAssessmentId={selectedId}
+        actorName={actorName}
+        actorRole="teacher"
+      />
     </div>
   );
 }

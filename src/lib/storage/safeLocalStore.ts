@@ -19,7 +19,14 @@ export interface SafeEnvelope<T = unknown> {
   data: T;
 }
 
-export type SafeReadReason = 'ok' | 'missing' | 'corrupt' | 'version_mismatch' | 'migrated' | 'unavailable';
+export type SafeReadReason =
+  | 'ok'
+  | 'missing'
+  | 'corrupt'
+  | 'version_mismatch'
+  | 'migrated'
+  | 'backup_restored'
+  | 'unavailable';
 
 export interface SafeReadResult<T> {
   data: T;
@@ -34,6 +41,8 @@ export interface SafeReadOptions<T> {
   migrate?: (data: unknown, fromVersion: number) => T | null;
   quarantineMaxChars?: number;
   nowMs?: number;
+  /** Set false when stale data must never be resurrected (e.g. derived caches). */
+  restoreFromBackup?: boolean;
 }
 
 export function defaultSafeStorage(): SafeStorage | null {
@@ -67,6 +76,47 @@ function isEnvelope(value: unknown): value is SafeEnvelope {
   );
 }
 
+export const BACKUP_KEY_SUFFIX = '::backup';
+
+export function backupKeyFor(key: string): string {
+  return `${key}${BACKUP_KEY_SUFFIX}`;
+}
+
+/**
+ * Reads the mirrored backup slot. Returns null unless it holds a valid
+ * envelope at the expected schema version (or a successful migration).
+ */
+function readBackup<T>(storage: SafeStorage, key: string, options: SafeReadOptions<T>): { data: T; storedVersion: number | null } | null {
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(backupKeyFor(key));
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const envelope = isEnvelope(parsed) ? parsed : null;
+  const storedVersion = envelope ? envelope.schemaVersion : 0;
+  const data = envelope ? envelope.data : parsed;
+  if (storedVersion === options.schemaVersion) {
+    return { data: data as T, storedVersion };
+  }
+  if (options.migrate) {
+    try {
+      const migrated = options.migrate(data, storedVersion);
+      if (migrated != null) return { data: migrated, storedVersion };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function readSafeJson<T>(storage: SafeStorage | null, key: string, options: SafeReadOptions<T>): SafeReadResult<T> {
   const fallbackResult = (reason: SafeReadReason, recovered: boolean, storedVersion: number | null = null): SafeReadResult<T> => ({
     data: options.fallback,
@@ -82,12 +132,24 @@ export function readSafeJson<T>(storage: SafeStorage | null, key: string, option
   } catch {
     return fallbackResult('unavailable', false);
   }
-  if (!raw) return fallbackResult('missing', false);
+  if (!raw) {
+    const backup = options.restoreFromBackup === false ? null : readBackup(storage, key, options);
+    if (backup) {
+      writeSafeJson(storage, key, backup.data, options.schemaVersion, options.nowMs);
+      return { data: backup.data, recovered: true, reason: 'backup_restored', storedVersion: backup.storedVersion };
+    }
+    return fallbackResult('missing', false);
+  }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
+    const backup = options.restoreFromBackup === false ? null : readBackup(storage, key, options);
+    if (backup) {
+      writeSafeJson(storage, key, backup.data, options.schemaVersion, options.nowMs);
+      return { data: backup.data, recovered: true, reason: 'backup_restored', storedVersion: backup.storedVersion };
+    }
     quarantine(storage, key, raw, options.quarantineMaxChars ?? 4000);
     return fallbackResult('corrupt', true);
   }
@@ -112,6 +174,12 @@ export function readSafeJson<T>(storage: SafeStorage | null, key: string, option
     }
   }
 
+  const backup = options.restoreFromBackup === false ? null : readBackup(storage, key, options);
+  if (backup) {
+    writeSafeJson(storage, key, backup.data, options.schemaVersion, options.nowMs);
+    return { data: backup.data, recovered: true, reason: 'backup_restored', storedVersion: backup.storedVersion };
+  }
+
   quarantine(storage, key, raw, options.quarantineMaxChars ?? 4000);
   return fallbackResult('version_mismatch', true, storedVersion);
 }
@@ -125,13 +193,19 @@ export function writeSafeJson<T>(
 ): { ok: boolean; reason?: string } {
   if (!storage) return { ok: false, reason: 'Storage is unavailable.' };
   const envelope: SafeEnvelope<T> = { schemaVersion, savedAt: nowMs, data };
+  const serialized = JSON.stringify(envelope);
   try {
-    storage.setItem(key, JSON.stringify(envelope));
-    return { ok: true };
+    storage.setItem(key, serialized);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, reason: /quota/i.test(message) ? 'Storage is full.' : 'Could not save to storage.' };
   }
+  try {
+    storage.setItem(backupKeyFor(key), serialized);
+  } catch {
+    // The backup mirror is best-effort: a full quota must never fail the primary write.
+  }
+  return { ok: true };
 }
 
 export function readQuarantined(storage: SafeStorage | null, key: string): string | null {

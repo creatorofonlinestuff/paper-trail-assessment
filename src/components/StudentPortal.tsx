@@ -107,6 +107,8 @@ import { defaultExamDraftStore, type ExamDraft } from '../lib/storage/examDraftS
 import { LockdownBar, LockdownOverlay } from './LockdownBar';
 import { TimerChip } from './TimerChip';
 import { AnimatedCheckBadge } from './AnimatedCheckBadge';
+import { AppealStudio } from './AppealStudio';
+import { DiagnosticStudyPlanCard } from './DiagnosticStudyPlanCard';
 import {
   buildStudentCalmPaceHint,
   computeServerClockOffsetMs,
@@ -7535,6 +7537,26 @@ function PublishedResults({
             </div>
           ))}
         </section>
+      )}
+      {gradableItems.length > 0 && (
+        <DiagnosticStudyPlanCard
+          questions={gradableItems}
+          subject={results.assessment.subject || 'General'}
+          studentId={planOwnerId}
+          submittedAtMs={results.attempt?.submitted_at ? Date.parse(results.attempt.submitted_at) : undefined}
+        />
+      )}
+      {!practiceReview && !peerPublishedOnly && results.assessment.reveal_marks && gradableItems.length > 0 && (
+        <AppealStudio
+          workspace={workspace}
+          attempt={attempt}
+          assessment={results.assessment}
+          questions={gradableItems}
+          studentId={planOwnerId}
+          studentName={String(
+            results.attempt?.student_name || attempt?.student?.display_name || attempt?.student_name || 'Student',
+          )}
+        />
       )}
       {questionFilter === 'review' && visibleQuestions.length === 0 && (
         <Empty title="Nothing to retry here" text="Every marked question earned its full marks." />

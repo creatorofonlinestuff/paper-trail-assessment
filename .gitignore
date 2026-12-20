@@ -5,6 +5,9 @@ coverage/
 .DS_Store
 *.log
 # Secrets: every .env variant at any depth is ignored; only the example ships.
+prompts.env
+prompts.env.*
+!prompts.env.example
 .env
 .env.local
 .env.*

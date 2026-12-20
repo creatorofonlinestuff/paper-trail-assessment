@@ -24,6 +24,7 @@ import { burrowsDelta, merkleRoot, stylometricDriftAdvisory } from '../lib/psych
 import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/safeLocalStore';
 import { Button, Empty, Field, Notice } from './UI';
 import { AdminInvitesPanel, InviteRedeemCard } from './AdminInvitesPanel';
+import { AppealsModerationQueue } from './AppealsModerationQueue';
 
 export type AdminSection = 'people' | 'appeals' | 'vault' | 'health';
 
@@ -1132,13 +1133,20 @@ export function AdminWorkspace({
             />
           )}
           {section === 'appeals' && (
-            <AppealsSection
-              appeals={appeals}
-              audit={audit}
-              canOverride={canOverride}
-              busyId={appealBusyId}
-              onDecide={decideAppeal}
-            />
+            <>
+              <AppealsSection
+                appeals={appeals}
+                audit={audit}
+                canOverride={canOverride}
+                busyId={appealBusyId}
+                onDecide={decideAppeal}
+              />
+              <AppealsModerationQueue
+                workspace={workspace}
+                actorName={actor?.email || 'Administrator'}
+                actorRole="admin"
+              />
+            </>
           )}
           {section === 'vault' && (
             <VaultSection

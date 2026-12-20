@@ -25,6 +25,8 @@ export function readModelInsights(storage: SafeStorage | null = defaultSafeStora
   const result = readSafeJson<ModelInsight[]>(storage, INSIGHTS_KEY, {
     schemaVersion: INSIGHTS_VERSION,
     fallback: [],
+    // Insights are derived: a corrupted cache should be rebuilt, not resurrected.
+    restoreFromBackup: false,
   });
   return Array.isArray(result.data)
     ? result.data.filter((item) => item && typeof item.id === 'string' && typeof item.label === 'string')

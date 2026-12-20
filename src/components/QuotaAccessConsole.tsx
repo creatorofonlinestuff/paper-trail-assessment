@@ -173,6 +173,29 @@ export function QuotaAccessConsole() {
     }
   };
 
+  const handleReviewAccess = async (email: string, decision: 'approve' | 'decline') => {
+    setAdminBusy(true);
+    setNotice('');
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/ai/quota-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ email, decision }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data?.reason || data?.error || 'Could not review that request.');
+      setNotice(decision === 'approve' ? `Granted access for ${email}.` : `Declined ${email}.`);
+      setNoticeTone(decision === 'approve' ? 'success' : 'info');
+      await load();
+    } catch (err: any) {
+      setNotice(err?.message || 'Review failed.');
+      setNoticeTone('error');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   const handleSavePolicy = async () => {
     setAdminBusy(true);
     setNotice('');
@@ -266,7 +289,17 @@ export function QuotaAccessConsole() {
               {statusData?.existingRequest?.status === 'pending' ? (
                 <div className="notice info" style={{ marginBottom: 0 }}>
                   <span>
-                    Higher-quota request for <strong>{statusData.existingRequest.email}</strong> is pending admin review.
+                    Higher-quota request for <strong>{statusData.existingRequest.email}</strong> is pending review by a
+                    teacher or administrator.
+                  </span>
+                </div>
+              ) : statusData?.existingRequest?.status === 'declined' ? (
+                <div className="notice info" style={{ marginBottom: 0 }}>
+                  <span>
+                    Access for <strong>{statusData.existingRequest.email}</strong> was declined.
+                    {statusData.existingRequest.adminFinal
+                      ? ' An administrator made this decision and it is final.'
+                      : ' A teacher declined it; an administrator can still reconsider.'}
                   </span>
                 </div>
               ) : q.email ? (
@@ -293,6 +326,71 @@ export function QuotaAccessConsole() {
                   Guest sessions are limited to {statusData?.policySummary?.strangerDailyLimit ?? 40} AI prompts/day. Sign
                   in with Google to unlock standard access or request owner approval.
                 </p>
+              )}
+            </div>
+          )}
+
+          {/* Teacher review: grant pending access, never override an admin no */}
+          {statusData?.reviewerRole === 'teacher' && (
+            <div className="quota-admin-panel">
+              <div className="divider" />
+              <div className="quota-admin-head">
+                <Shield size={16} />
+                <strong>Teacher access review</strong>
+                <span className="muted">· an administrator&apos;s no is final</span>
+              </div>
+              {((statusData.reviewQueue || []) as any[]).filter((r) => r.status === 'pending').length === 0 ? (
+                <p className="simple-empty">No pending access requests right now.</p>
+              ) : (
+                ((statusData.reviewQueue || []) as any[])
+                  .filter((r) => r.status === 'pending')
+                  .map((r) => (
+                    <div key={r.id} className="quota-list-row">
+                      <div>
+                        <strong>{r.email}</strong>
+                        <small>{r.reason}</small>
+                      </div>
+                      <div className="quota-row-actions">
+                        <Button type="button" disabled={adminBusy} onClick={() => void handleReviewAccess(r.email, 'approve')}>
+                          <Check size={13} /> Grant
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={adminBusy}
+                          onClick={() => void handleReviewAccess(r.email, 'decline')}
+                        >
+                          <X size={13} /> Decline
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+              )}
+              {((statusData.reviewQueue || []) as any[]).filter((r) => r.status === 'declined').length > 0 && (
+                <div className="quota-list-block">
+                  <div className="eyebrow">RECENT DECLINES</div>
+                  {((statusData.reviewQueue || []) as any[])
+                    .filter((r) => r.status === 'declined')
+                    .slice(0, 4)
+                    .map((r) => (
+                      <div key={r.id} className="quota-list-row">
+                        <div>
+                          <strong>{r.email}</strong>
+                          <small>
+                            Declined by {r.reviewedBy || 'reviewer'}
+                            {r.adminFinal ? ' · administrator decision (final)' : ' · teacher decision'}
+                          </small>
+                        </div>
+                        {r.adminFinal ? (
+                          <span className="quota-final-pill">
+                            <Lock size={11} /> Admin final
+                          </span>
+                        ) : (
+                          <span className="muted small-note">Admin may reopen</span>
+                        )}
+                      </div>
+                    ))}
+                </div>
               )}
             </div>
           )}

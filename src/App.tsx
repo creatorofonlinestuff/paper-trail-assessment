@@ -34,6 +34,7 @@ import {
   parseUrlAssessmentCode,
 } from './lib/paperUtils';
 import { clearExamStorage, readPreferredView, writePreferredView } from './utils/resetSession';
+import { readWorkspaceSnapshot, saveWorkspaceSnapshot } from './lib/storage/workspaceSnapshot';
 import { AIChatbot, QueuedChatbotPrompt } from './components/AIChatbot';
 import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -42,6 +43,7 @@ import { StudentPortal } from './components/StudentPortal';
 import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
 import { PapertrailLogo, WorkspaceLoadingScreen } from './components/PapertrailBrand';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
+import { NextTierPreview } from './components/NextTierPreview';
 import { Button } from './components/UI';
 import {
   type ShortcutActionId,
@@ -361,6 +363,10 @@ export default function App() {
         });
         setProfile(res.profile);
         setTeacherExists(res.teacherExists);
+        saveWorkspaceSnapshot(activeSession.mode, activeSession.userId, {
+          profile: res.profile,
+          teacherExists: res.teacherExists,
+        });
 
         const isGuest = activeSession.mode === 'guest' || String(res.profile?.id || '').startsWith('guest_');
         const preferredView = readPreferredView();
@@ -378,8 +384,26 @@ export default function App() {
         if (!alive) return;
         console.error('[AuthInit] workspace.getMe() failed:', error);
         const classified = classifyWorkspaceError(error);
-        setProfile(null);
-        setProfileIssue(classified.userMessage);
+        const snapshot = classified.retryable
+          ? readWorkspaceSnapshot(activeSession.mode, activeSession.userId)
+          : null;
+        if (snapshot) {
+          console.info('[AuthInit] Restored the last-known-good workspace snapshot.');
+          setProfile(snapshot.profile);
+          setTeacherExists(snapshot.teacherExists);
+          const preferredView = readPreferredView();
+          const shouldOpenStudent =
+            activeSession.mode === 'guest' ||
+            String(snapshot.profile?.id || '').startsWith('guest_') ||
+            preferredView === 'student' ||
+            (!preferredView &&
+              (snapshot.profile?.active_view === 'student' || snapshot.profile?.role === 'student'));
+          setPracticeMode(Boolean(shouldOpenStudent));
+          setProfileIssue('');
+        } else {
+          setProfile(null);
+          setProfileIssue(classified.userMessage);
+        }
       } finally {
         if (alive) {
           console.info('[AuthInit] Setting loading = false.');
@@ -460,6 +484,14 @@ export default function App() {
     if (!activeSession) return;
     await signOutActiveSession(activeSession.mode);
   };
+
+  const previewNextTier =
+    import.meta.env.DEV &&
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('preview') === 'next-tier';
+  if (previewNextTier) {
+    return <NextTierPreview />;
+  }
 
   if (loading || !firebaseReady || !sbReady) {
     return (

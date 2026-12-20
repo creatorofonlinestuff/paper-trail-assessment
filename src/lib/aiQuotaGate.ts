@@ -33,6 +33,10 @@ export interface QuotaAccessRequest {
   status: 'pending' | 'approved' | 'declined';
   reviewedBy?: string;
   reviewedAt?: string;
+  /** Who last decided. Admin denials are final for teachers. */
+  decidedByRole?: 'admin' | 'teacher';
+  /** True when an administrator denied the request; teachers cannot supersede it. */
+  adminFinal?: boolean;
 }
 
 export interface QuotaAuditEntry {
@@ -211,12 +215,15 @@ export class AiQuotaManager {
     };
     this.approvedEmails.set(email, entry);
 
-    // Mark any pending access request from this email as approved
+    // Mark any pending access request from this email as approved. A declined
+    // request is never silently flipped: an administrator must reopen it first.
     const req = this.requests.get(email);
     if (req && req.status === 'pending') {
       req.status = 'approved';
       req.reviewedBy = entry.approvedBy;
       req.reviewedAt = entry.approvedAt;
+      req.decidedByRole = this.isAdminEmail(entry.approvedBy) ? 'admin' : 'teacher';
+      req.adminFinal = false;
     }
     return entry;
   }
@@ -235,13 +242,21 @@ export class AiQuotaManager {
     if (!isValidEmailFormat(email)) {
       throw new Error('A verified account email is required to request higher AI quota.');
     }
+    const existing = this.requests.get(email);
+    if (existing?.status === 'declined') {
+      // An administrator's "no" is final until an administrator reopens it.
+      return existing;
+    }
+    if (existing?.status === 'approved') return existing;
     const req: QuotaAccessRequest = {
-      id: `req_${crypto.randomBytes(6).toString('hex')}`,
+      id: existing?.id || `req_${crypto.randomBytes(6).toString('hex')}`,
       email,
       displayName: String(params.displayName || email.split('@')[0]).trim().slice(0, 80),
       reason: String(params.reason || 'Requesting elevated AI exam & study quota.').trim().slice(0, 320),
-      requestedAt: new Date().toISOString(),
+      requestedAt: existing?.requestedAt || new Date().toISOString(),
       status: this.approvedEmails.has(email) || this.isAdminEmail(email) ? 'approved' : 'pending',
+      decidedByRole: existing?.decidedByRole,
+      adminFinal: existing?.adminFinal,
     };
     this.requests.set(email, req);
     return req;
@@ -251,9 +266,70 @@ export class AiQuotaManager {
     const email = normalizeEmail(emailRaw);
     const req = this.requests.get(email);
     if (!req) return false;
+    const isAdmin = this.isAdminEmail(reviewedBy);
+    if (req.adminFinal && req.status === 'declined' && !isAdmin) return false;
     req.status = 'declined';
     req.reviewedBy = normalizeEmail(reviewedBy);
     req.reviewedAt = new Date().toISOString();
+    req.decidedByRole = isAdmin ? 'admin' : 'teacher';
+    req.adminFinal = isAdmin;
+    if (isAdmin) this.approvedEmails.delete(email);
+    return true;
+  }
+
+  /**
+   * Single review entry point. Teachers may grant/deny a pending request, but
+   * an administrator's denial is final: only an administrator can reopen it.
+   */
+  reviewAccessRequest(params: {
+    email: string;
+    decision: 'approve' | 'decline';
+    reviewerRole: 'admin' | 'teacher';
+    reviewedBy: string;
+    dailyLimit?: number;
+    perMinuteLimit?: number;
+  }): { ok: boolean; request: QuotaAccessRequest | null; reason?: string } {
+    const email = normalizeEmail(params.email);
+    const req = this.requests.get(email) || null;
+    if (!req) return { ok: false, request: null, reason: 'No access request found for that email.' };
+    if (req.adminFinal && req.status === 'declined' && params.reviewerRole !== 'admin') {
+      return {
+        ok: false,
+        request: req,
+        reason: 'An administrator denied this request. A teacher cannot supersede that decision.',
+      };
+    }
+    if (params.decision === 'decline') {
+      const ok = this.declineAccessRequest(email, params.reviewedBy);
+      return { ok, request: this.requests.get(email) || null };
+    }
+    const entry = this.approveEmail({
+      email,
+      dailyLimit: params.dailyLimit,
+      perMinuteLimit: params.perMinuteLimit,
+      approvedBy: params.reviewedBy,
+    });
+    if (req.status !== 'approved') {
+      req.status = 'approved';
+      req.reviewedBy = normalizeEmail(params.reviewedBy);
+      req.reviewedAt = entry.approvedAt;
+      req.decidedByRole = params.reviewerRole;
+      req.adminFinal = params.reviewerRole === 'admin';
+    }
+    return { ok: true, request: req };
+  }
+
+  /** Administrators can reopen a denied request so it returns to the queue. */
+  reopenAccessRequest(emailRaw: string, reviewedBy: string): boolean {
+    const email = normalizeEmail(emailRaw);
+    if (!this.isAdminEmail(reviewedBy)) return false;
+    const req = this.requests.get(email);
+    if (!req) return false;
+    req.status = 'pending';
+    req.adminFinal = false;
+    req.decidedByRole = undefined;
+    req.reviewedBy = undefined;
+    req.reviewedAt = undefined;
     return true;
   }
 

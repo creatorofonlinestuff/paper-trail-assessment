@@ -17,6 +17,7 @@ import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { DiagnosticStudyPlanCard } from './DiagnosticStudyPlanCard';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
+import { QuestionBankTrainingPanel, type QuestionBankTrainingSettings } from './QuestionBankTrainingPanel';
 import { StimulusStudio } from './StimulusStudio';
 import { DiagramStudio } from './DiagramStudio';
 import { QuestionStudioPanel } from './QuestionStudioPanel';
@@ -421,6 +422,7 @@ export function NextTierPreview() {
   const [liveOpen, setLiveOpen] = useState(true);
   const [liveSync, setLiveSync] = useState<LiveSyncSnapshot>(fallbackSync);
   const [grade, setGrade] = useState<FreeResponseGrade>(baseGrade);
+  const [trainingSettings, setTrainingSettings] = useState<QuestionBankTrainingSettings>({ enabled: false });
 
   useEffect(() => {
     let alive = true;
@@ -536,6 +538,15 @@ export function NextTierPreview() {
             </div>
           </div>
           <MarkBudgetPanel questions={budgetQuestions} onApply={() => {}} />
+          <QuestionBankTrainingPanel
+            assessmentId={assessment.id}
+            subject="Physics"
+            curriculum="IB DP"
+            questions={budgetQuestions}
+            settings={trainingSettings}
+            onChange={setTrainingSettings}
+            onApplyDraft={() => {}}
+          />
         </div>
       )}
       {view === 'versions' && (

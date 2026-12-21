@@ -12,6 +12,7 @@ import {
   type QuestionStudioState,
 } from '../lib/builder/studioState';
 import type { StimulusDraft } from '../lib/stimuli/stimulusStudio';
+import { detectCommandTerm, markAwareGenerationBrief } from '../lib/markBudgetValidator';
 
 type StudioTab = 'prompt' | 'stimulus' | 'diagram';
 
@@ -108,6 +109,17 @@ export function QuestionStudioPanel({
     });
   };
 
+  const generateMarkAware = (request: {
+    mode: 'stimulus' | 'diagram';
+    system: string;
+    user: string;
+    signal: AbortSignal;
+  }) => {
+    const marks = Math.max(1, Math.round(Number(state.prompt.marks) || Number(question?.marks) || 1));
+    const command = detectCommandTerm(state.prompt.stem || String(question?.prompt || ''), marks);
+    return onGenerate({ ...request, system: `${request.system}\n\n${markAwareGenerationBrief(marks, command)}` });
+  };
+
   return (
     <div className="question-studio-panel" data-question-key={key}>
       <div className="question-studio-summary">
@@ -197,7 +209,7 @@ export function QuestionStudioPanel({
           onDraftChange={updateStimulus}
           onApply={applyStimulus}
           onGenerated={applyStimulus}
-          onGenerate={(request) => onGenerate({ mode: 'stimulus', ...request })}
+          onGenerate={(request) => generateMarkAware({ mode: 'stimulus', ...request })}
         />
       )}
 
@@ -208,7 +220,7 @@ export function QuestionStudioPanel({
           initialSpec={state.diagram.spec}
           initialSeed={state.diagram.pcg64Seed}
           onStateChange={updateDiagram}
-          onGenerate={(request) => onGenerate({ mode: 'diagram', ...request })}
+          onGenerate={(request) => generateMarkAware({ mode: 'diagram', ...request })}
           onGenerated={(spec, seed) => {
             onStateChange({
               ...state,

@@ -422,3 +422,43 @@ export function markCalibrationContract(): string {
       `- ${tier.marksMin}–${tier.marksMax} marks (${tier.label}): ${tier.wordMin}–${tier.wordMax} words, ${tier.rubricStepsMin}–${tier.rubricStepsMax} rubric steps. ${tier.depth}`,
   ).join('\n');
 }
+
+const KNOWN_COMMAND_TERMS = Array.from(new Set(MARK_TIERS.flatMap((tier) => tier.commandTerms)))
+  .map((term) => term.replace(/_/g, ' '))
+  .sort((a, b) => b.length - a.length);
+
+/**
+ * Reads the command term a stem actually asks for. When the stem is silent the
+ * first command term of the mark band is used, so the prompt never loses the
+ * cognitive depth encoded by the marks.
+ */
+export function detectCommandTerm(text: string, marks?: number): string {
+  const normalized = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const fallback = marks ? tierForMarks(marks).commandTerms[0] : '';
+  if (!normalized) return fallback;
+  const head = ` ${normalized.split(' ').slice(0, 18).join(' ')} `;
+  for (const term of KNOWN_COMMAND_TERMS) {
+    if (head.includes(` ${term} `)) return term.replace(/\s+/g, '_');
+  }
+  return fallback;
+}
+
+/** The exact instructions an AI generator must follow for one mark weight. */
+export function markAwareGenerationBrief(marks: number, commandTerm?: string): string {
+  const safeMarks = Math.max(1, Math.min(20, Math.round(Number(marks) || 1)));
+  const tier = tierForMarks(safeMarks);
+  const command = normalizeCommandTerm(commandTerm) || detectCommandTerm('', safeMarks) || tier.commandTerms[0];
+  return [
+    `MARK-AWARE CONTRACT: this item carries exactly ${safeMarks} mark${safeMarks === 1 ? '' : 's'} (${tier.label}).`,
+    `Cognitive depth: ${tier.depth}`,
+    `Command term to use: "${command.replace(/_/g, ' ')}".`,
+    `Expected response length: ${tier.wordMin}–${tier.wordMax} words; rubric steps: ${tier.rubricStepsMin}–${tier.rubricStepsMax}.`,
+    'Every rubric line must name its mark value and kind (M1 method, A1 accuracy, R1 reasoning), and the rubric must total exactly the declared marks.',
+    'Full calibration bands:',
+    markCalibrationContract(),
+  ].join('\n');
+}

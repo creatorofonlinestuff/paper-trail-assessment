@@ -177,8 +177,9 @@ function getSavedSebPublicOrigin(): string {
 }
 import { MathText, MathToolbar } from './MathText';
 import { defaultsForTypeSwitch, profileForQuestionType } from '../lib/questionTypeProfiles';
-import { autoRebalanceMarks, validateMarkBudget, type QuestionBudgetInput } from '../lib/markBudgetValidator';
+import { autoRebalanceMarks, detectCommandTerm, markAwareGenerationBrief, validateMarkBudget, type QuestionBudgetInput } from '../lib/markBudgetValidator';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
+import { QuestionBankTrainingPanel, type QuestionBankTrainingSettings } from './QuestionBankTrainingPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
 import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { canonicalize } from '../lib/versions/testVersionHistory';
@@ -1801,6 +1802,36 @@ export function Builder({
         globalContext: form.global_context || '',
         syllabusNotes: sourceText.length >= 25 ? sourceText.slice(0, 15000) : '',
       });
+      const markBrief = [
+        markAwareGenerationBrief(
+          Math.max(1, Math.round(dynTotals.totalMarks / Math.max(1, dynTotals.totalQuestions))),
+        ),
+        'Per-question marks are authoritative: respect every slot mark in sections_spec exactly, and never emit a rubric that does not total its question marks.',
+      ].join('\n');
+      const training = form.blueprint?.question_bank_training as QuestionBankTrainingSettings | undefined;
+      const trainingBrief = training?.enabled
+        ? (() => {
+            const anchors = questions
+              .filter(
+                (question) =>
+                  question.question_type !== 'section' &&
+                  question.question_type !== 'content' &&
+                  String(question.prompt || '').trim() &&
+                  Number(question.marks) > 0,
+              )
+              .slice(0, 4);
+            if (!anchors.length) return '';
+            return [
+              'TEACHER-APPROVED STYLE ANCHORS: imitate their rigor, command-term choice and rubric granularity; never copy their content.',
+              ...anchors.map(
+                (question) =>
+                  `- ${question.marks} marks · ${detectCommandTerm(String(question.prompt), Number(question.marks))}: ${String(question.prompt).slice(0, 200)}${
+                    question.answer_key ? `\n  Rubric: ${String(question.answer_key).slice(0, 240)}` : ''
+                  }`,
+              ),
+            ].join('\n');
+          })()
+        : '';
       const data = await invokeLearningAI(workspace.rawSb, {
         task: 'paper',
         board,
@@ -1820,7 +1851,7 @@ export function Builder({
           has_video: Boolean(aiStimulusVideo),
           caption: aiStimulusCaption || undefined,
         },
-        material: `${nuanceDirective}\n\n${synthesizedNotes}`,
+        material: `${nuanceDirective}\n\n${markBrief}\n\n${trainingBrief}\n\n${synthesizedNotes}`,
         subject: subjectName,
         subject_id: form.subject_id || undefined,
         sub_subject_id: form.sub_subject_id || undefined,
@@ -3654,6 +3685,40 @@ export function Builder({
                       return change ? { ...item, marks: change.marks } : item;
                     }),
                   );
+                }}
+              />
+              <QuestionBankTrainingPanel
+                assessmentId={String((form as any)?.id || 'unsaved-draft')}
+                subject={subjects.find((item) => item.id === form.subject_id)?.name || form.subject_label || ''}
+                curriculum={`${board} ${form.ib_programme || ''}`.trim()}
+                questions={questions}
+                settings={(form.blueprint?.question_bank_training as QuestionBankTrainingSettings) || { enabled: false }}
+                onChange={(next) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    blueprint: { ...(prev.blueprint || {}), question_bank_training: next },
+                  }))
+                }
+                onApplyDraft={(draft) => {
+                  setQuestions((list) => [
+                    ...list,
+                    {
+                      label: String(list.filter((item) => item.question_type !== 'section' && item.question_type !== 'content').length + 1),
+                      prompt: draft.stem,
+                      source: '',
+                      image_data_url: '',
+                      video_data_url: '',
+                      geogebra_config: '',
+                      reference_files: [],
+                      question_type: 'short',
+                      options: [],
+                      marks: draft.marks,
+                      criteria: [],
+                      answer_key: draft.rubric.map((line) => `${line.code} (${line.marks}): ${line.text}`).join('\n'),
+                      explanation: '',
+                    },
+                  ]);
+                  showToast(`Draft question (${draft.marks} marks) added. Review it before saving.`, 'success');
                 }}
               />
               <VersionHistoryDrawer

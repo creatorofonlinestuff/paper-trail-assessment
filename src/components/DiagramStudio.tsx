@@ -181,10 +181,15 @@ export function DiagramStudio({
       onGenerated?.(nextSpec, nextSeed);
       setNotice('Diagram parameters generated. Adjust anything before inserting.');
     } catch (error: any) {
-      if (isAbortError(error)) return;
+      if (isAbortError(error)) {
+        if (requestRef.current?.didTimeOut) {
+          setNotice('The AI request timed out after 25 seconds. Nothing was lost - try again.');
+        }
+        return;
+      }
       setNotice(error instanceof StudioGenerationError ? error.message : error?.message || 'Could not generate the diagram right now.');
     } finally {
-      if (!signal.aborted) setGenerating(false);
+      setGenerating(false);
     }
   };
 

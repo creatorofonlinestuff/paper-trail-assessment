@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   MARK_TIERS,
   autoRebalanceMarks,
+  detectCommandTerm,
   expectedWordEnvelope,
+  markAwareGenerationBrief,
   markCalibrationContract,
   tierForMarks,
   validateMarkBudget,
@@ -112,4 +114,26 @@ test('the prompt contract lists every band with words and rubric steps', () => {
     assert.match(contract, new RegExp(`${tier.marksMin}–${tier.marksMax} marks`));
     assert.match(contract, new RegExp(`${tier.wordMin}–${tier.wordMax} words`));
   }
+});
+
+test('detectCommandTerm reads the real command term and falls back to the mark band', () => {
+  assert.equal(detectCommandTerm('Evaluate the impact of the policy on inequality.', 6), 'evaluate');
+  assert.equal(detectCommandTerm('Calculate the gradient of the curve at x = 2.', 2), 'calculate');
+  assert.equal(detectCommandTerm('To what extent was the treaty a turning point?', 10), 'to_what_extent');
+  assert.equal(detectCommandTerm('Describe the process of osmosis.', 4), 'describe');
+  assert.equal(detectCommandTerm('', 6), 'analyse');
+  assert.equal(detectCommandTerm('No command verb here.', 12), 'evaluate');
+});
+
+test('markAwareGenerationBrief scales the rubric demand with the mark weight', () => {
+  const one = markAwareGenerationBrief(1);
+  const six = markAwareGenerationBrief(6);
+  const twelve = markAwareGenerationBrief(12, 'evaluate');
+  assert.match(one, /exactly 1 mark/);
+  assert.match(one, /1–2 rubric steps/);
+  assert.match(six, /exactly 6 marks/);
+  assert.match(six, /4–6 rubric steps/);
+  assert.match(twelve, /exactly 12 marks/);
+  assert.match(twelve, /Command term to use: "evaluate"/);
+  assert.match(twelve, /M1 method, A1 accuracy, R1 reasoning/);
 });

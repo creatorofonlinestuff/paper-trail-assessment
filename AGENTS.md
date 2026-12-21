@@ -14,6 +14,7 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 | `npm run build` | Production Vite build |
 | `npm run lint` | `tsc --noEmit` (must be clean) |
 | `npm test` | Full TypeScript test suite (`tsx --test "src/**/*.test.ts"`) |
+| `npm run test:e2e` | Authenticated Playwright suite (needs `npx playwright install chromium`; reuses a running dev server) |
 | `npm run test:python` | Python AI backend tests (unittest) |
 | `npm run test:lockdown:web` | Lockdown web-vault tests |
 | `npm run lockdown:test` | Java JUnit + web vault tests |
@@ -244,6 +245,27 @@ update the matching section above too.
 - UI interaction layer: tactile transitions, focus rings, modal/skeleton motion and the blind/audit/admin
   styles appended to `src/styles.css`; audited with Playwright at 1440x900 and 390x844
   (`docs/visual-audit/ui-polish-*.png`, zero console errors, zero horizontal overflow).
+- Embedded Postgres row mapping: `src/db/pgliteRuntime.ts` forwards Drizzle's `rowMode: 'array'` to PGlite; without
+  it every column mapped to `undefined` and credential login always returned 401. Verify:
+  `npx tsx --test src/db/pgliteRuntime.test.ts` plus a real register -> login round-trip.
+- Smudge canvas stability: `src/components/SmudgeColorCanvas.tsx` keeps the parent extract callback in a ref and
+  coalesces pointer moves with requestAnimationFrame, so a parent render can never wipe the painted block.
+- Studio AI lifecycle: `src/lib/builder/studioAiClient.ts` enforces `STUDIO_REQUEST_TIMEOUT_MS` (25s) on
+  `StudioRequestController`, exposes `didTimeOut`, and Diagram/Stimulus studios clear their busy state in `finally`.
+  Verify: `npx tsx --test src/lib/builder/studioAiClient.test.ts`.
+- Mark-aware prompts: `markAwareGenerationBrief` + `detectCommandTerm` in `src/lib/markBudgetValidator.ts` are injected
+  into every question-studio generation and the main paper `material`; opt-in training anchors come from
+  `QuestionBankTrainingPanel`. Verify: `npx tsx --test src/lib/markBudgetValidator.test.ts`.
+- Adaptive bank + offline drafts: `src/lib/questionBank/{adaptiveBank,backgroundSynthesis}.ts`,
+  `src/lib/offline/draftStore.ts`, `src/workers/draftSynthesis.worker.ts`, UI `QuestionBankTrainingPanel.tsx`
+  (consent lives in `assessment.blueprintJson.question_bank_training`). Verify:
+  `npx tsx --test "src/lib/questionBank/*.test.ts" src/lib/offline/draftStore.test.ts` and the Mark budget preview tab.
+- Paper sync revision timeline: `src/lib/versions/{syncRevisionTimeline,syncRevisionClient}.ts`, table
+  `paper_sync_revisions`, routes `/api/cloud/assessments/:id/revisions`, surfaced as the Cloud sync tab in
+  `VersionHistoryDrawer.tsx`. Verify: `npx tsx --test src/lib/versions/syncRevisionTimeline.test.ts src/server/syncRevisionRoutes.test.ts`.
+- Authenticated E2E: `e2e/{auth,palette,studio}.spec.ts` + `playwright.config.ts` sign up a fresh teacher through the
+  real form, switch portals, persist a palette across reload, prove the AI busy state clears on failure, and exercise
+  the worker/IndexedDB draft tray. Verify: `npm run test:e2e` (6 tests).
 
 ## Current open work
 

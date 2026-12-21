@@ -83,7 +83,7 @@ export interface EmbeddedQueryResult {
   command?: string;
 }
 
-type QueryInput = string | { text: string; values?: unknown[] };
+type QueryInput = string | { text: string; values?: unknown[]; rowMode?: 'array' | 'object' };
 
 /**
  * pg.Pool-compatible facade over one PGlite connection. PGlite is
@@ -119,8 +119,16 @@ export class PglitePool {
     await ready;
     const text = typeof input === 'string' ? input : String(input?.text || '');
     const values = typeof input === 'string' ? params : input?.values ?? params;
+    const rowMode = typeof input === 'string' ? undefined : input?.rowMode;
     if (!text.trim()) return { rows: [], rowCount: 0, fields: [] };
-    const result = await instance.query(text, (values || []) as any[]);
+    // Drizzle's node-postgres session always asks for array rows and maps them
+    // by field order. Ignoring rowMode returns objects, so every mapped column
+    // becomes undefined - silently breaking reads while writes still succeed.
+    const result = await instance.query(
+      text,
+      (values || []) as any[],
+      rowMode ? ({ rowMode } as any) : undefined,
+    );
     const affected = Number((result as any).affectedRows);
     return {
       rows: result.rows as any[],

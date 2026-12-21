@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateStudioPayload, isAbortError, StudioGenerationError } from './studioAiClient';
+import { generateStudioPayload, isAbortError, StudioGenerationError, StudioRequestController } from './studioAiClient';
 import { stimulusAiPayloadSchema } from './studioSchemas';
 
 function response(status: number, body: unknown): Response {
@@ -116,4 +116,45 @@ test('abort during a request stops the retry loop', async () => {
     (error: any) => isAbortError(error),
   );
   assert.equal(calls, 1);
+});
+
+test('the request controller enforces a hard timeout and reports it', async () => {
+  const controller = new StudioRequestController();
+  const signal = controller.begin(10);
+  assert.equal(signal.aborted, false);
+  assert.equal(controller.didTimeOut, false);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(signal.aborted, true);
+  assert.equal(controller.didTimeOut, true);
+  assert.equal(controller.active, false);
+});
+
+test('a hanging studio request is aborted by the timeout instead of staying busy forever', async () => {
+  const controller = new StudioRequestController();
+  const signal = controller.begin(10);
+  let calls = 0;
+  const fetchImpl = ((_url: string, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      calls += 1;
+      init?.signal?.addEventListener('abort', () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      });
+    })) as unknown as typeof fetch;
+  await assert.rejects(
+    () => generateStudioPayload(baseOptions(fetchImpl, { signal })),
+    (error: any) => isAbortError(error),
+  );
+  assert.equal(calls, 1);
+  assert.equal(controller.didTimeOut, true);
+});
+
+test('cancelling a request clears its timeout and does not report a timeout', async () => {
+  const controller = new StudioRequestController();
+  const signal = controller.begin(10);
+  controller.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(signal.aborted, true);
+  assert.equal(controller.didTimeOut, false);
 });

@@ -60,6 +60,17 @@ test('queries return pg-shaped rows and row counts', async () => {
   assert.ok(inserted.rows[0].id);
 });
 
+test('rowMode array is honoured so Drizzle can map columns by field order', async () => {
+  const arrayMode = await pool.query({
+    text: 'SELECT 1 + 1 AS two, $1::text AS label',
+    values: ['ok'],
+    rowMode: 'array',
+  });
+  assert.deepEqual(arrayMode.rows[0], [2, 'ok']);
+  const objectMode = await pool.query({ text: 'SELECT 1 + 1 AS two', rowMode: 'object' });
+  assert.equal(objectMode.rows[0].two, 2);
+});
+
 test('keyset cursor pagination works over the embedded engine', async () => {
   const first = await pool.query(
     `SELECT id, updated_at FROM assessments

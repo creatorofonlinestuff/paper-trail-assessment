@@ -27,3 +27,6 @@ __pycache__/
 rust-integrity/target/
 rust-integrity/pkg/
 .papertrail/
+test-results/
+playwright-report/
+blob-report/

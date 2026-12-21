@@ -168,7 +168,13 @@ export function StimulusStudio({
         `Generated "${nextDraft.title || nextDraft.kind}" with ${payload.questions.length} linked question${payload.questions.length === 1 ? '' : 's'}.`,
       );
     } catch (error: any) {
-      if (isAbortError(error)) return;
+      if (isAbortError(error)) {
+        if (requestRef.current?.didTimeOut) {
+          setNoticeTone('error');
+          setNotice('The AI request timed out after 25 seconds. Nothing was lost - try again.');
+        }
+        return;
+      }
       setNoticeTone('error');
       setNotice(
         error instanceof StudioGenerationError && error.issues.length
@@ -176,7 +182,7 @@ export function StimulusStudio({
           : error?.message || 'Could not generate the stimulus right now.',
       );
     } finally {
-      if (!signal.aborted) setGenerating(false);
+      setGenerating(false);
     }
   };
 

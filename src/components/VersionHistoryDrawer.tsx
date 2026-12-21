@@ -17,6 +17,16 @@ import {
   type TestVersionHistory,
   type TestVersionSnapshot,
 } from '../lib/versions/testVersionHistory';
+import {
+  fetchPaperRevision,
+  fetchPaperRevisions,
+  pushPaperRevision,
+} from '../lib/versions/syncRevisionClient';
+import {
+  buildRevisionTimeline,
+  formatRevisionDelta,
+  type PaperRevisionMeta,
+} from '../lib/versions/syncRevisionTimeline';
 import { Badge, Dialog, Popover, StatTile, Table, TBody, TD, TH, THead, TR, Tabs, Sheet } from './ui/pt-ui';
 import { Button, Notice } from './UI';
 
@@ -42,12 +52,16 @@ export function VersionHistoryDrawer({
 }) {
   const [open, setOpen] = useState(initialOpen);
   const lastFlushRef = useRef(flushToken);
-  const [tab, setTab] = useState<'history' | 'sync'>('history');
+  const [tab, setTab] = useState<'history' | 'sync' | 'cloud'>('history');
   const [history, setHistory] = useState<TestVersionHistory>(() => historyOverride || loadVersionHistory(assessmentId));
   const [outbox, setOutbox] = useState<SyncDelta[]>(() => loadDeltaOutbox(assessmentId));
   const [preview, setPreview] = useState<TestVersionSnapshot | null>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [cloudRevisions, setCloudRevisions] = useState<PaperRevisionMeta[]>([]);
+  const [cloudPending, setCloudPending] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState('');
 
   useEffect(() => {
     if (historyOverride) setHistory(historyOverride);
@@ -129,6 +143,106 @@ export function VersionHistoryDrawer({
     setNotice('Pending deltas marked as synced.');
   };
 
+  const refreshCloud = async () => {
+    const result = await fetchPaperRevisions(assessmentId);
+    const entries = (result.data || []).map((entry) => {
+      const { status: _status, ...rest } = entry;
+      return { ...rest, pending: result.pending };
+    });
+    setCloudRevisions(buildRevisionTimeline(entries));
+    setCloudPending(result.pending);
+    if (result.error) setCloudNotice(result.error);
+    return result;
+  };
+
+  useEffect(() => {
+    if (!open || tab !== 'cloud') return;
+    let alive = true;
+    void (async () => {
+      const result = await fetchPaperRevisions(assessmentId);
+      if (!alive) return;
+      const entries = (result.data || []).map((entry) => {
+        const { status: _status, ...rest } = entry;
+        return { ...rest, pending: result.pending };
+      });
+      setCloudRevisions(buildRevisionTimeline(entries));
+      setCloudPending(result.pending);
+      if (result.error) setCloudNotice(result.error);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [open, tab, assessmentId]);
+
+  const snapshotFromCloud = (meta: PaperRevisionMeta, content: string): TestVersionSnapshot => ({
+    id: `cloud-${meta.revision}`,
+    assessmentId,
+    version: meta.revision,
+    createdAtMs: meta.createdAtMs,
+    author: meta.author || 'Cloud sync',
+    label: meta.label || `Cloud revision ${meta.revision}`,
+    content,
+    contentHash: meta.contentHash,
+    parentHash: '',
+    merkleRoot: meta.contentHash,
+    chunks: [],
+    bytes: content.length,
+  });
+
+  const pushCloud = async () => {
+    setCloudBusy(true);
+    setCloudNotice('');
+    try {
+      const head = cloudRevisions[0]?.revision;
+      const result = await pushPaperRevision(assessmentId, {
+        content,
+        author: authorName,
+        deviceId: 'this-device',
+        label: 'Teacher sync',
+        ...(head ? { expectedRevision: head } : {}),
+      });
+      if (result.ok && result.data) {
+        setCloudNotice(`Revision ${result.data.revision} synced · ${formatRevisionDelta(result.data)}`);
+        await refreshCloud();
+      } else {
+        setCloudNotice(result.error || 'Could not push this revision; it stays queued locally.');
+      }
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const previewCloud = async (meta: PaperRevisionMeta) => {
+    setCloudBusy(true);
+    try {
+      const detail = await fetchPaperRevision(assessmentId, meta.revision);
+      if (!detail.data) {
+        setCloudNotice(detail.error || 'That revision is not cached on this device.');
+        return;
+      }
+      setPreview(snapshotFromCloud(detail.data.meta, detail.data.content));
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const restoreCloud = async (meta: PaperRevisionMeta) => {
+    setCloudBusy(true);
+    try {
+      const detail = await fetchPaperRevision(assessmentId, meta.revision);
+      if (!detail.data) {
+        setCloudNotice(detail.error || 'That revision is not cached on this device.');
+        return;
+      }
+      const snapshot = snapshotFromCloud(detail.data.meta, detail.data.content);
+      onRestore(snapshot.content, snapshot);
+      setPreview(null);
+      setCloudNotice(`Restored cloud revision ${meta.revision}. Newer revisions are untouched.`);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
   const diff = preview ? summarizeVersionDiff(preview.content, content) : null;
 
   return (
@@ -159,9 +273,15 @@ export function VersionHistoryDrawer({
             items={[
               { id: 'history', label: 'History', count: history.versions.length },
               { id: 'sync', label: 'IT sync', count: pending.length },
+              { id: 'cloud', label: 'Cloud sync', count: cloudRevisions.length },
             ]}
           />
           <div className="version-history-actions">
+            {tab === 'cloud' && (
+              <Button type="button" variant="secondary" onClick={() => void pushCloud()} disabled={cloudBusy || !content}>
+                <CloudUpload size={13} /> Push current paper
+              </Button>
+            )}
             <Button type="button" variant="secondary" onClick={() => void saveNow()} disabled={busy}>
               <Save size={13} /> Save snapshot
             </Button>
@@ -223,7 +343,7 @@ export function VersionHistoryDrawer({
               </TBody>
             </Table>
           )
-        ) : (
+        ) : tab === 'sync' ? (
           <div className="version-sync-panel">
             <div className="version-sync-head">
               <div>
@@ -257,6 +377,68 @@ export function VersionHistoryDrawer({
                   </li>
                 ))}
               </ul>
+            )}
+          </div>
+        ) : (
+          <div className="version-cloud-panel">
+            {cloudNotice && (
+              <Notice tone={cloudPending ? 'info' : 'success'} onClose={() => setCloudNotice('')}>
+                {cloudNotice}
+              </Notice>
+            )}
+            {cloudRevisions.length === 0 ? (
+              <p className="simple-empty">
+                No cloud revisions yet. Push the current paper to create the first immutable snapshot.
+              </p>
+            ) : (
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Revision</TH>
+                    <TH>Saved</TH>
+                    <TH>Change</TH>
+                    <TH>Author</TH>
+                    <TH>Actions</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {cloudRevisions.map((meta) => (
+                    <TR key={meta.revision}>
+                      <TD>
+                        <strong>r{meta.revision}</strong>{' '}
+                        <Badge tone={meta.status === 'conflict' ? 'danger' : meta.status === 'pending' ? 'warning' : 'success'}>
+                          {meta.status}
+                        </Badge>
+                      </TD>
+                      <TD>
+                        {meta.createdAtMs
+                          ? `${new Date(meta.createdAtMs).toLocaleDateString()} ${new Date(meta.createdAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                          : '—'}
+                      </TD>
+                      <TD>
+                        {formatRevisionDelta(meta)}
+                        <div className="muted small-note">
+                          {meta.questionCount} question{meta.questionCount === 1 ? '' : 's'} · {meta.totalMarks} marks
+                        </div>
+                      </TD>
+                      <TD>
+                        {meta.author || 'Unknown'}
+                        <div className="muted small-note">{meta.deviceId || 'this device'}</div>
+                      </TD>
+                      <TD>
+                        <div className="version-history-row-actions">
+                          <Button type="button" variant="quiet" disabled={cloudBusy} onClick={() => void previewCloud(meta)}>
+                            <GitCompare size={12} /> Compare
+                          </Button>
+                          <Button type="button" variant="secondary" disabled={cloudBusy} onClick={() => void restoreCloud(meta)}>
+                            <RotateCcw size={12} /> Restore
+                          </Button>
+                        </div>
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
             )}
           </div>
         )}

@@ -809,6 +809,39 @@ export const userPalettes = pgTable(
 );
 
 /*
+ * Append-only paper sync revision timeline. Each row is one immutable paper
+ * snapshot with a server-computed content hash and a summary of the diff from
+ * the previous revision; the client mirrors the metadata locally for offline
+ * history. `content` is never returned by the list route.
+ */
+
+export const paperSyncRevisions = pgTable(
+  'paper_sync_revisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    assessmentId: uuid('assessment_id').notNull(),
+    ownerUid: text('owner_uid').notNull(),
+    revision: integer('revision').notNull(),
+    contentHash: text('content_hash').notNull(),
+    author: text('author').notNull().default(''),
+    deviceId: text('device_id').notNull().default(''),
+    label: text('label').notNull().default(''),
+    questionCount: integer('question_count').notNull().default(0),
+    totalMarks: integer('total_marks').notNull().default(0),
+    addedCount: integer('added_count').notNull().default(0),
+    modifiedCount: integer('modified_count').notNull().default(0),
+    removedCount: integer('removed_count').notNull().default(0),
+    markDelta: integer('mark_delta').notNull().default(0),
+    content: text('content').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('paper_sync_revisions_assessment_revision_idx').on(table.assessmentId, table.revision),
+    index('paper_sync_revisions_owner_created_idx').on(table.ownerUid, table.createdAt),
+  ],
+);
+
+/*
  * Durable admin event ledger. The BIGSERIAL id is the cross-instance cursor
  * that clients replay from; payloads carry ids and statuses, never secrets.
  */

@@ -131,6 +131,14 @@ export function SmudgeColorCanvas({
   const drawingRef = useRef(false);
   const lastPosRef = useRef<{ x: number; y: number } | null>(null);
   const extractTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingPointRef = useRef<{ x: number; y: number } | null>(null);
+  // The parent passes a fresh inline callback on every render. Keeping it in a
+  // ref stops that from re-creating the render pipeline and wiping the canvas.
+  const extractColorsRef = useRef(onExtractColors);
+  useEffect(() => {
+    extractColorsRef.current = onExtractColors;
+  }, [onExtractColors]);
 
   const [tool, setTool] = useState<'paint' | 'smudge'>('smudge');
   const [pigment, setPigment] = useState('#457B9D');
@@ -138,21 +146,18 @@ export function SmudgeColorCanvas({
   const [swatches, setSwatches] = useState<string[]>(SMUDGE_PRESETS[0].colors);
   const [activePreset, setActivePreset] = useState<string>(SMUDGE_PRESETS[0].id);
 
-  const scheduleExtract = useCallback(
-    (label = 'Smudged color block') => {
-      if (extractTimerRef.current) window.clearTimeout(extractTimerRef.current);
-      extractTimerRef.current = window.setTimeout(() => {
-        const c = canvasRef.current;
-        if (!c) return;
-        const next = extractDominantColors(c, 5);
-        if (next.length > 0) {
-          setSwatches(next);
-          onExtractColors(next, label);
-        }
-      }, 120);
-    },
-    [onExtractColors],
-  );
+  const scheduleExtract = useCallback((label = 'Smudged color block') => {
+    if (extractTimerRef.current) window.clearTimeout(extractTimerRef.current);
+    extractTimerRef.current = window.setTimeout(() => {
+      const c = canvasRef.current;
+      if (!c) return;
+      const next = extractDominantColors(c, 5);
+      if (next.length > 0) {
+        setSwatches(next);
+        extractColorsRef.current(next, label);
+      }
+    }, 120);
+  }, []);
 
   const pushHistory = useCallback(() => {
     const c = canvasRef.current;
@@ -213,6 +218,7 @@ export function SmudgeColorCanvas({
     renderPresetWash(SMUDGE_PRESETS[0], false);
     return () => {
       if (extractTimerRef.current) window.clearTimeout(extractTimerRef.current);
+      if (rafRef.current != null) window.cancelAnimationFrame(rafRef.current);
     };
   }, [renderPresetWash]);
 
@@ -282,17 +288,33 @@ export function SmudgeColorCanvas({
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return;
     const pt = getCanvasPoint(e);
-    const prev = lastPosRef.current || pt;
-    if (tool === 'paint') {
-      paintBlob(pt.x, pt.y, pigment, brushSize, 0.42);
-    } else {
-      smudgeStep(prev, pt, brushSize);
-    }
-    lastPosRef.current = pt;
+    pendingPointRef.current = pt;
+    if (rafRef.current != null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      const next = pendingPointRef.current;
+      pendingPointRef.current = null;
+      if (!drawingRef.current || !next) return;
+      const prev = lastPosRef.current || next;
+      if (tool === 'paint') {
+        paintBlob(next.x, next.y, pigment, brushSize, 0.42);
+      } else {
+        smudgeStep(prev, next, brushSize);
+      }
+      lastPosRef.current = next;
+    });
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (rafRef.current != null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    pendingPointRef.current = null;
     drawingRef.current = false;
     lastPosRef.current = null;
     scheduleExtract('Custom smudged canvas');

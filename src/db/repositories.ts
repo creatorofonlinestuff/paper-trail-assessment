@@ -10,6 +10,7 @@ import {
   criteria,
   examMessages,
   gradingPrompts,
+  paperSyncRevisions,
   peerReviews,
   proctoringEvents,
   questions,
@@ -4094,5 +4095,197 @@ export async function getAttemptRevisionDiff(ownerUid: string, attemptId: string
     if (error?.message === 'Attempt not found.') throw error;
     throw wrapDbError('get attempt revision diff', error);
   }
+}
+
+/* ---------- Paper Sync Revision Timeline ---------- */
+
+export type PaperSyncRevisionRow = typeof paperSyncRevisions.$inferSelect;
+export type PaperSyncRevisionMetaRow = Omit<PaperSyncRevisionRow, 'content'>;
+export type PaperSyncDatabase = typeof db;
+
+export interface AppendPaperSyncRevisionInput {
+  assessmentId: string;
+  content: string;
+  contentHash?: string;
+  author?: string;
+  deviceId?: string;
+  label?: string;
+  questionCount?: number;
+  totalMarks?: number;
+  addedCount?: number;
+  modifiedCount?: number;
+  removedCount?: number;
+  markDelta?: number;
+  /** Reject the append with a 409 when the latest stored revision differs. */
+  expectedRevision?: number;
+}
+
+function paperSyncConflictError(message = 'The paper has newer revisions. Reload before saving.'): Error {
+  const conflict: any = new Error(message);
+  conflict.status = 409;
+  conflict.errorKind = 'conflict';
+  return conflict;
+}
+
+function normalizeRevisionCount(value: unknown): number {
+  const count = Number(value);
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Math.min(2_147_483_647, Math.round(count));
+}
+
+function normalizeRevisionDelta(value: unknown): number {
+  const delta = Number(value);
+  if (!Number.isFinite(delta)) return 0;
+  return Math.max(-2_147_483_648, Math.min(2_147_483_647, Math.round(delta)));
+}
+
+function isPaperSyncUniqueViolation(error: any): boolean {
+  return error?.code === '23505' || /duplicate key|unique constraint/i.test(String(error?.message || ''));
+}
+
+/** Metadata-only, owner-scoped, newest revision first. Content never leaves this call. */
+export async function listPaperSyncRevisions(
+  database: PaperSyncDatabase,
+  ownerUid: string,
+  assessmentId: string,
+  limit = 50,
+): Promise<PaperSyncRevisionMetaRow[]> {
+  try {
+    const owner = String(ownerUid || '').trim();
+    const assessment = String(assessmentId || '').trim();
+    if (!owner || !assessment) return [];
+    const safeLimit = Math.max(1, Math.min(200, Math.round(Number(limit) || 50)));
+    return await database
+      .select({
+        id: paperSyncRevisions.id,
+        assessmentId: paperSyncRevisions.assessmentId,
+        ownerUid: paperSyncRevisions.ownerUid,
+        revision: paperSyncRevisions.revision,
+        contentHash: paperSyncRevisions.contentHash,
+        author: paperSyncRevisions.author,
+        deviceId: paperSyncRevisions.deviceId,
+        label: paperSyncRevisions.label,
+        questionCount: paperSyncRevisions.questionCount,
+        totalMarks: paperSyncRevisions.totalMarks,
+        addedCount: paperSyncRevisions.addedCount,
+        modifiedCount: paperSyncRevisions.modifiedCount,
+        removedCount: paperSyncRevisions.removedCount,
+        markDelta: paperSyncRevisions.markDelta,
+        createdAt: paperSyncRevisions.createdAt,
+      })
+      .from(paperSyncRevisions)
+      .where(and(eq(paperSyncRevisions.ownerUid, owner), eq(paperSyncRevisions.assessmentId, assessment)))
+      .orderBy(desc(paperSyncRevisions.revision))
+      .limit(safeLimit);
+  } catch (error) {
+    throw wrapDbError('list paper sync revisions', error);
+  }
+}
+
+/** Full revision (including content), scoped to its owner. */
+export async function getPaperSyncRevision(
+  database: PaperSyncDatabase,
+  ownerUid: string,
+  assessmentId: string,
+  revision: number,
+): Promise<PaperSyncRevisionRow | null> {
+  try {
+    const owner = String(ownerUid || '').trim();
+    const assessment = String(assessmentId || '').trim();
+    const safeRevision = Math.round(Number(revision));
+    if (!owner || !assessment || !Number.isFinite(safeRevision) || safeRevision < 1) return null;
+    const [row] = await database
+      .select()
+      .from(paperSyncRevisions)
+      .where(
+        and(
+          eq(paperSyncRevisions.ownerUid, owner),
+          eq(paperSyncRevisions.assessmentId, assessment),
+          eq(paperSyncRevisions.revision, safeRevision),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  } catch (error) {
+    throw wrapDbError('get paper sync revision', error);
+  }
+}
+
+/**
+ * Appends revision = max + 1 in one transaction. A concurrent append that
+ * loses the unique-index race is retried; an explicit `expectedRevision` that
+ * no longer matches raises a 409 before anything is written.
+ */
+export async function appendPaperSyncRevision(
+  database: PaperSyncDatabase,
+  ownerUid: string,
+  input: AppendPaperSyncRevisionInput,
+): Promise<PaperSyncRevisionRow> {
+  const owner = String(ownerUid || '').trim();
+  if (!owner) {
+    const unauthorized: any = new Error('An owner is required.');
+    unauthorized.status = 401;
+    throw unauthorized;
+  }
+  const assessmentId = String(input?.assessmentId || '').trim();
+  if (!assessmentId) {
+    const invalid: any = new Error('An assessment id is required.');
+    invalid.status = 400;
+    throw invalid;
+  }
+  const content = typeof input?.content === 'string' ? input.content : String(input?.content ?? '');
+  const contentHash =
+    String(input?.contentHash || '').trim() || crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+  const rawExpected = input?.expectedRevision;
+  const expectedRevision =
+    rawExpected == null ? undefined : Math.round(Number(rawExpected));
+  if (expectedRevision !== undefined && (!Number.isFinite(expectedRevision) || expectedRevision < 0)) {
+    const invalid: any = new Error('expectedRevision must be a non-negative integer.');
+    invalid.status = 400;
+    throw invalid;
+  }
+
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await database.transaction(async (tx) => {
+        const [latest] = await tx
+          .select({ revision: paperSyncRevisions.revision })
+          .from(paperSyncRevisions)
+          .where(and(eq(paperSyncRevisions.ownerUid, owner), eq(paperSyncRevisions.assessmentId, assessmentId)))
+          .orderBy(desc(paperSyncRevisions.revision))
+          .limit(1);
+        const latestRevision = Number(latest?.revision || 0);
+        if (expectedRevision !== undefined && expectedRevision !== latestRevision) {
+          throw paperSyncConflictError();
+        }
+        const [created] = await tx
+          .insert(paperSyncRevisions)
+          .values({
+            assessmentId,
+            ownerUid: owner,
+            revision: latestRevision + 1,
+            contentHash,
+            author: String(input?.author || '').trim().slice(0, 80),
+            deviceId: String(input?.deviceId || '').trim().slice(0, 120),
+            label: String(input?.label || '').trim().slice(0, 120),
+            questionCount: normalizeRevisionCount(input?.questionCount),
+            totalMarks: normalizeRevisionCount(input?.totalMarks),
+            addedCount: normalizeRevisionCount(input?.addedCount),
+            modifiedCount: normalizeRevisionCount(input?.modifiedCount),
+            removedCount: normalizeRevisionCount(input?.removedCount),
+            markDelta: normalizeRevisionDelta(input?.markDelta),
+            content,
+          })
+          .returning();
+        return created as PaperSyncRevisionRow;
+      });
+    } catch (error: any) {
+      lastError = error;
+      if (error?.status === 409 || error?.errorKind === 'conflict') throw error;
+      if (!isPaperSyncUniqueViolation(error)) break;
+    }
+  }
+  throw wrapDbError('append paper sync revision', lastError);
 }
 

@@ -139,22 +139,40 @@ export async function generateStudioPayload<T>(options: StudioGenerateOptions<T>
   throw new StudioGenerationError('AI generation failed after retries.');
 }
 
+/** Hard ceiling for one studio generation round-trip (including retries of a single attempt). */
+export const STUDIO_REQUEST_TIMEOUT_MS = 25_000;
+
 /** Small controller helper so studios can cancel on unmount and re-trigger. */
 export class StudioRequestController {
   private controller: AbortController | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timedOut = false;
 
-  begin(): AbortSignal {
+  begin(timeoutMs: number = STUDIO_REQUEST_TIMEOUT_MS): AbortSignal {
     this.cancel();
     this.controller = new AbortController();
+    this.timedOut = false;
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      this.timer = setTimeout(() => {
+        this.timedOut = true;
+        this.controller?.abort();
+      }, timeoutMs);
+    }
     return this.controller.signal;
   }
 
   cancel(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.controller?.abort();
     this.controller = null;
   }
 
   get active(): boolean {
     return Boolean(this.controller && !this.controller.signal.aborted);
+  }
+
+  get didTimeOut(): boolean {
+    return this.timedOut;
   }
 }

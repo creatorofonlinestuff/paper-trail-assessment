@@ -590,6 +590,27 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         `CREATE INDEX IF NOT EXISTS user_palettes_owner_updated_idx ON user_palettes(owner_uid, updated_at DESC);`,
         `DROP TRIGGER IF EXISTS user_palettes_touch_updated_at ON user_palettes;`,
         `CREATE TRIGGER user_palettes_touch_updated_at BEFORE UPDATE ON user_palettes FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Append-only paper sync revision timeline (no updated_at trigger).
+        `CREATE TABLE IF NOT EXISTS paper_sync_revisions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL,
+          owner_uid TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          content_hash TEXT NOT NULL,
+          author TEXT NOT NULL DEFAULT '',
+          device_id TEXT NOT NULL DEFAULT '',
+          label TEXT NOT NULL DEFAULT '',
+          question_count INTEGER NOT NULL DEFAULT 0,
+          total_marks INTEGER NOT NULL DEFAULT 0,
+          added_count INTEGER NOT NULL DEFAULT 0,
+          modified_count INTEGER NOT NULL DEFAULT 0,
+          removed_count INTEGER NOT NULL DEFAULT 0,
+          mark_delta INTEGER NOT NULL DEFAULT 0,
+          content TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS paper_sync_revisions_assessment_revision_idx ON paper_sync_revisions(assessment_id, revision);`,
+        `CREATE INDEX IF NOT EXISTS paper_sync_revisions_owner_created_idx ON paper_sync_revisions(owner_uid, created_at DESC);`,
         // Durable admin event ledger consumed by the real-time poll/SSE routes.
         `CREATE TABLE IF NOT EXISTS admin_events (
           id BIGSERIAL PRIMARY KEY,

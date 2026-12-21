@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { applyCustomPaletteToDom } from '../lib/customPaletteEngine';
 import { applySemanticPaletteToDom } from '../lib/hybridPaletteEngine';
-import { clearPersistedActiveTheme, persistActiveThemeLocally } from '../lib/themePersistenceEngine';
+import { clearPersistedActiveTheme, persistActiveThemeLocally, readPersistedActiveTheme } from '../lib/themePersistenceEngine';
 import { transcribeAudio } from '../lib/geminiClient';
 import { UPGRADE_SQL } from '../lib/supabaseResilience';
 import {
@@ -919,7 +919,15 @@ export function Shell({
   const teacherAvatar = useTeacherAvatar(undefined, profile.display_name);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [paletteStudioOpen, setPaletteStudioOpen] = useState(false);
-  const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(null);
+  // Hydrate from the persisted theme so a reload never shows a preset as
+  // selected while the custom palette is actually applied.
+  const paletteOwnerId = profile.id || profile.display_name || 'workspace';
+  const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(
+    () => readPersistedActiveTheme(paletteOwnerId)?.id ?? null,
+  );
+  useEffect(() => {
+    setActiveCustomPaletteId(readPersistedActiveTheme(paletteOwnerId)?.id ?? null);
+  }, [paletteOwnerId]);
   const paletteUserId = profile.id || profile.display_name || 'workspace';
   const [paletteCatalog, setPaletteCatalog] = useState<CatalogPalette[]>(() => paletteCatalogSnapshot(paletteUserId));
 

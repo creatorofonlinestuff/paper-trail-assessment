@@ -137,6 +137,21 @@ update the matching section above too.
   Verify: `npx tsx --test src/lib/math/variantEngine.test.ts src/lib/math/gradebookMatrix.test.ts`.
 - Concurrent dev servers: `HMR_PORT` overrides Vite's HMR port (default 24678) so a second instance can run
   beside another one; `PORT` still selects the HTTP port.
+- Embedded Postgres tests: `src/db/ddl.ts` is the single source of the idempotent DDL, shared by the live boot
+  (`src/db/index.ts`) and `src/db/pgliteHarness.test.ts`, which boots `@electric-sql/pglite` twice and asserts
+  index-only keyset plans, `updated_at` triggers and delta-outbox rollback/replay.
+  Verify: `npx tsx --test src/db/pgliteHarness.test.ts`.
+- Tier-2 psychometrics: `src/lib/math/mirtDiagnosis.ts` (M-CIRT Fisher scoring + DINA Q-matrix bitmasks),
+  `compressedSensing.ts` (OMP sparse screener), `pomdpKnapsack.ts` (belief update, information-gain policy,
+  0-1 multidimensional knapsack), `growthKalman.ts` (2D Kalman + absorbing Markov, <150 B state),
+  `streamingSketches.ts` (t-Digest, Count-Min Sketch, HyperLogLog) and `semanticHash.ts` (Product Quantization
+  + 64-bit SimHash). Verify: `npx tsx --test "src/lib/math/*.test.ts"`.
+- Zero-leak exam envelope: `src/lib/security/examEnvelope.ts` (HKDF per-attempt keys, AES-GCM-256 grading
+  payloads, HMAC-SHA256 commitments, Merkle proofs, deep grading-field stripping and leak audits).
+  Verify: `npx tsx --test src/lib/security/examEnvelope.test.ts`.
+- Mastery & cohort surfaces: `StudentMasteryPortal.tsx` and `TeacherCohortTelemetry.tsx` (strictly `pt-ui`),
+  reachable from `/?preview=next-tier` under the Student mastery and Cohort telemetry tabs. The design system
+  lives at `src/components/ui/pt-ui.tsx`; there is no shadcn installation and none should be added.
 
 ## Current open work
 

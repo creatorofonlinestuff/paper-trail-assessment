@@ -21,6 +21,8 @@ import { StimulusStudio } from './StimulusStudio';
 import { DiagramStudio } from './DiagramStudio';
 import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
+import { StudentMasteryPortal } from './StudentMasteryPortal';
+import { TeacherCohortTelemetry } from './TeacherCohortTelemetry';
 import type { TestVersionHistory } from '../lib/versions/testVersionHistory';
 import { createQuestionStudioState, type QuestionStudioState } from '../lib/builder/studioState';
 import { Tabs } from './ui/pt-ui';
@@ -160,7 +162,7 @@ const studioQuestion = {
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
   const [view, setView] = useState<
-    'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions' | 'studio'
+    'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions' | 'studio' | 'mastery' | 'telemetry'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const previewHistory: TestVersionHistory = {
@@ -214,6 +216,8 @@ export function NextTierPreview() {
           { id: 'plan', label: 'Diagnostic plan' },
           { id: 'command', label: 'Command center' },
           { id: 'moderation', label: 'Moderation queue' },
+          { id: 'mastery', label: 'Student mastery' },
+          { id: 'telemetry', label: 'Cohort telemetry' },
         ]}
       />
       {view === 'studio' && (
@@ -293,6 +297,8 @@ export function NextTierPreview() {
       {view === 'moderation' && (
         <AppealsModerationQueue workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" actorRole="teacher" />
       )}
+      {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}
+      {view === 'telemetry' && <TeacherCohortTelemetry databaseMode="degraded" outboxDepth={3} />}
     </div>
   );
 }

@@ -105,8 +105,9 @@ update the matching section above too.
   Verify: `npx tsx --test src/lib/stimuli/stimulusStudio.test.ts`.
 - Deterministic diagrams: `src/lib/diagrams/technicalDiagram.ts` (spec -> escaped inline SVG: axes, free body,
   incline, conical pendulum, circuit, geometry). Verify: `npx tsx --test src/lib/diagrams/technicalDiagram.test.ts`.
-- Database degradation: `/api/health` reports `database: ready|degraded`; `databaseConfigSummary()` names redacted
-  env vars without values. `PORT` is env-driven. Verify: `npx tsx --test src/db/databaseConfig.test.ts`.
+- Database runtime: `/api/health` reports `database: ready|degraded` plus `engine`, `mode` and `label`
+  (`live (embedded-postgres)` when no external Postgres is configured); `databaseConfigSummary()` names redacted
+  env vars without values. `PORT` is env-driven. Verify: `npx tsx --test src/db/databaseConfig.test.ts src/db/pgliteRuntime.test.ts`.
 - Test version history + IT sync: `src/lib/versions/testVersionHistory.ts` (SHA-256 Merkle DAG, Rabin chunks,
   immutable restore, delta outbox merge/ack), UI `VersionHistoryDrawer.tsx`, wired into `Builder.tsx`.
   Verify: `npx tsx --test src/lib/versions/testVersionHistory.test.ts`.
@@ -152,6 +153,21 @@ update the matching section above too.
 - Mastery & cohort surfaces: `StudentMasteryPortal.tsx` and `TeacherCohortTelemetry.tsx` (strictly `pt-ui`),
   reachable from `/?preview=next-tier` under the Student mastery and Cohort telemetry tabs. The design system
   lives at `src/components/ui/pt-ui.tsx`; there is no shadcn installation and none should be added.
+- Embedded runtime: `src/db/pgliteRuntime.ts` runs @electric-sql/pglite as the zero-config Postgres (filesystem in
+  `.papertrail/pglite`, memory when the filesystem cannot persist, `PAPERTRAIL_EMBEDDED_DB=false` opts out);
+  `src/db/ddl.ts` is the single DDL source. Verify: `npx tsx --test src/db/pgliteRuntime.test.ts`.
+- Adaptive exam + grading: `src/lib/exam/adaptiveSession.ts` (PCG64 variants, Cuckoo seen set, KL routing, POMDP
+  hints, byte-for-byte checkpoints), `src/lib/security/gradingPipeline.ts` (sealed envelope, replay rejection,
+  M-CIRT/DINA/Kalman/Markov/FSRS in one transaction), routes in `src/server/adaptiveExamRoutes.ts`
+  (`/api/exam/adaptive/*`), runner `src/components/exam/AdaptiveExamRunner.tsx`.
+  Verify: `npx tsx --test src/lib/exam/adaptiveSession.test.ts src/lib/security/gradingPipeline.test.ts`.
+- Boards & interoperability: `src/lib/curriculum/boardEngine.ts` (IB MYP A–D, DP, AP, IGCSE, custom),
+  `src/lib/interop/qti.ts` (QTI 2.1 package export/import with SVG, stimuli and rubric), `src/lib/interop/lti13.ts`
+  (RS256 launch verification + AGS grade passback); UI `BoardInteropPanel.tsx`.
+  Verify: `npx tsx --test src/lib/curriculum/boardEngine.test.ts src/lib/interop/interop.test.ts`.
+- Visual audit: `docs/visual-audit/adaptive-exam-desktop-1440.png` and `adaptive-exam-mobile-390.png` were captured
+  with Playwright after a live start -> answer -> reload/resume -> submit flow (zero console errors, zero
+  horizontal overflow, no answer keys in the captured network payloads).
 
 ## Current open work
 

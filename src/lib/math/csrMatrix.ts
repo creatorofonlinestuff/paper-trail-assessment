@@ -264,6 +264,7 @@ export function csrStats(matrix: CsrMatrix): CsrStats {
     density: matrix.rows && matrix.cols ? Number((nonZeros / (matrix.rows * matrix.cols)).toFixed(4)) : 0,
     bytes,
     denseJsonBytes: denseBytes,
-    reductionPercent: denseBytes > 0 ? Number((((denseBytes - bytes) / denseBytes) * 100).toFixed(2)) : 0,
+    reductionPercent:
+      denseBytes > 0 && nonZeros > 0 ? Number((((denseBytes - bytes) / denseBytes) * 100).toFixed(2)) : 0,
   };
 }

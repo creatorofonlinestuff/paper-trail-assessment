@@ -2,6 +2,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
 import { SCHEMA_DDL_STATEMENTS } from './ddl.ts';
+import { createEmbeddedPool, embeddedDatabaseEnabled, isPglitePool } from './pgliteRuntime.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
@@ -57,7 +58,9 @@ export function databaseConfigSummary(env: Record<string, string | undefined> = 
     return `${unusable.map((entry) => `${entry.key} is ${entry.state}`).join(', ')}. Replace the placeholder in .env (vercel env pull) or set a full DATABASE_URL.`;
   }
   if (!usable.length) {
-    return 'No database variables are set. Add POSTGRES_URL or DATABASE_URL.';
+    return embeddedDatabaseEnabled()
+      ? 'No database variables are set; using embedded PGlite (zero-config).'
+      : 'No database variables are set. Add POSTGRES_URL or DATABASE_URL.';
   }
   return `Configured (${usable.map((entry) => entry.key).join(', ')}).`;
 }
@@ -200,10 +203,27 @@ class ResilientPool {
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    global._postgresPool = new ResilientPool(databaseCandidates()) as unknown as Pool;
+    const candidates = databaseCandidates();
+    global._postgresPool = (
+      candidates.length
+        ? new ResilientPool(candidates)
+        : embeddedDatabaseEnabled()
+          ? createEmbeddedPool()
+          : new ResilientPool(candidates)
+    ) as unknown as Pool;
   }
   return global._postgresPool;
 };
+
+/** Which engine actually backs this process. */
+export function databaseEngine(): 'embedded-postgres' | 'postgres' {
+  return isPglitePool(global._postgresPool) ? 'embedded-postgres' : 'postgres';
+}
+
+/** Persistence details for the embedded engine, or null for external Postgres. */
+export function databaseRuntimeDetail() {
+  return isPglitePool(global._postgresPool) ? global._postgresPool.description : null;
+}
 
 const pool = createPool();
 export const db = drizzle(pool, { schema });

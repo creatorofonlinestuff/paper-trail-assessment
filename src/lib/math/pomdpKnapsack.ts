@@ -185,7 +185,7 @@ export function solveKnapsack(items: readonly KnapsackItem[], constraints: Knaps
   const clean = items.map((item) => ({
     id: String(item.id),
     value: Number(item.value) || 0,
-    time: Math.max(0, Math.min(capacity, Math.round(Number(item.timeMinutes) || 0))),
+    time: Math.max(0, Math.round(Number(item.timeMinutes) || 0)),
     category: item.category && categories.includes(item.category) ? item.category : '',
   }));
 

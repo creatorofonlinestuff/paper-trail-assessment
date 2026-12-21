@@ -50,7 +50,8 @@ import {
   type MediaSelectivityMode,
 } from './src/lib/mediaSelectivity.ts';
 import { fetchRecentNews } from './src/server/newsResearchService.ts';
-import { databaseConfigSummary, ensureDatabaseSchema } from './src/db/index.ts';
+import { databaseConfigSummary, databaseEngine, databaseRuntimeDetail, ensureDatabaseSchema } from './src/db/index.ts';
+import { registerAdaptiveExamRoutes } from './src/server/adaptiveExamRoutes.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -1984,6 +1985,9 @@ async function startServer() {
     await ensureDatabaseSchema();
     databaseReady = true;
     databaseIssue = '';
+    console.info(
+      `[database] ${databaseEngine() === 'embedded-postgres' ? 'Live on embedded PGlite' : 'Connected to Postgres'}.`,
+    );
   } catch (err: any) {
     // Degraded mode: the workspace, exam shell and local backup must still
     // launch. Database-backed routes return their own JSON errors.
@@ -1999,14 +2003,21 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '30mb' }));
   app.get('/api/health', (_req, res) => {
+    const engine = databaseEngine();
+    const runtime = databaseRuntimeDetail();
     res.json({
       ok: true,
       database: databaseReady ? 'ready' : 'degraded',
+      engine,
+      mode: databaseReady ? 'live' : 'degraded',
+      label: databaseReady ? (engine === 'embedded-postgres' ? 'live (embedded-postgres)' : 'live (postgres)') : 'degraded',
+      storage: runtime?.backend,
       detail: databaseReady ? undefined : databaseIssue,
       uptimeSeconds: Math.round(process.uptime()),
     });
   });
   app.use(aiQuotaEnforcementMiddleware());
+  registerAdaptiveExamRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 

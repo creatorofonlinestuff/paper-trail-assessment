@@ -23,6 +23,8 @@ import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
 import { StudentMasteryPortal } from './StudentMasteryPortal';
 import { TeacherCohortTelemetry } from './TeacherCohortTelemetry';
+import { AdaptiveExamRunner } from './exam/AdaptiveExamRunner';
+import { BoardInteropPanel } from './BoardInteropPanel';
 import type { TestVersionHistory } from '../lib/versions/testVersionHistory';
 import { createQuestionStudioState, type QuestionStudioState } from '../lib/builder/studioState';
 import { Tabs } from './ui/pt-ui';
@@ -162,7 +164,7 @@ const studioQuestion = {
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
   const [view, setView] = useState<
-    'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions' | 'studio' | 'mastery' | 'telemetry'
+    'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions' | 'studio' | 'mastery' | 'telemetry' | 'exam' | 'boards'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const previewHistory: TestVersionHistory = {
@@ -218,6 +220,8 @@ export function NextTierPreview() {
           { id: 'moderation', label: 'Moderation queue' },
           { id: 'mastery', label: 'Student mastery' },
           { id: 'telemetry', label: 'Cohort telemetry' },
+          { id: 'exam', label: 'Adaptive exam' },
+          { id: 'boards', label: 'Boards & interop' },
         ]}
       />
       {view === 'studio' && (
@@ -299,6 +303,8 @@ export function NextTierPreview() {
       )}
       {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}
       {view === 'telemetry' && <TeacherCohortTelemetry databaseMode="degraded" outboxDepth={3} />}
+      {view === 'exam' && <AdaptiveExamRunner />}
+      {view === 'boards' && <BoardInteropPanel />}
     </div>
   );
 }

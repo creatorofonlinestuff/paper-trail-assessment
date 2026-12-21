@@ -99,6 +99,28 @@ test('start schedules with exponential backoff and stop clears the timer', async
   assert.equal(client.pendingDelayMs(), null);
 });
 
+test('an unauthorized poll stops the loop instead of retrying forever', async () => {
+  const timers: Array<{ handler: () => void; timeout: number }> = [];
+  let calls = 0;
+  const client = createAdminRealtimeClient({
+    fetchEvents: async () => {
+      calls += 1;
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    },
+    onEvents: () => {},
+    setTimeoutImpl: (handler, timeout) => {
+      timers.push({ handler, timeout });
+      return timers.length;
+    },
+    clearTimeoutImpl: () => {},
+  });
+  client.start();
+  await flush();
+  assert.equal(calls, 1);
+  assert.equal(timers.length, 0, 'no retry is scheduled after a 403');
+  assert.equal(client.status(), 'offline');
+});
+
 test('publishAdminEvent posts once and never throws offline', async () => {
   const calls: Array<{ url: string; init: any }> = [];
   const fetchImpl = (async (url: string, init: any) => {

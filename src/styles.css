@@ -29271,3 +29271,19 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   .bank-training-head { flex-direction: column; }
   .bank-training-toggle { max-width: none; }
 }
+.bank-training-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.bank-training-target select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}

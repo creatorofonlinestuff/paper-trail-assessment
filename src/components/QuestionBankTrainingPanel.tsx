@@ -22,6 +22,8 @@ import {
 } from '../lib/offline/draftStore';
 import { createPcg64, seedFromString, seedToHex } from '../lib/math/pcg64';
 import { detectCommandTerm } from '../lib/markBudgetValidator';
+import { refineDraftInCloud } from '../lib/offline/draftRefinementClient';
+import { startDraftRefinementLoop } from '../lib/offline/draftRefinementRunner';
 
 export interface QuestionBankTrainingSettings {
   enabled: boolean;
@@ -74,17 +76,19 @@ function requestFor(
   prior: BankPrior,
   index: number,
   nonce: number,
+  targetMarks = 0,
 ): SynthesisRequest {
   const rng = createPcg64(seedToHex(seedFromString(`${assessmentId}:${index}:${nonce}`)));
   const target = sampleBankTarget(prior, () => rng.next());
+  const marks = Math.max(1, Math.min(20, Math.round(Number(targetMarks) || target.marks)));
   return {
     subject,
     curriculum,
-    marks: target.marks,
+    marks,
     commandTerm: target.commandTerm,
     topic: target.topic,
     difficulty: target.difficulty,
-    seed: seedToHex(seedFromString(`${assessmentId}:${index}:${nonce}:${target.topic}:${target.marks}`)),
+    seed: seedToHex(seedFromString(`${assessmentId}:${index}:${nonce}:${target.topic}:${marks}`)),
   };
 }
 
@@ -165,6 +169,7 @@ export function QuestionBankTrainingPanel({
   }, [exemplars, settings?.prior]);
   const ranked = useMemo(() => rankBankExemplars(prior, exemplars, 3), [prior, exemplars]);
   const [drafts, setDrafts] = useState<OfflineDraftRecord[]>([]);
+  const [targetMarks, setTargetMarks] = useState(0);
   const [generating, setGenerating] = useState(false);
   const [notice, setNotice] = useState('');
   const nonceRef = useRef(0);
@@ -191,7 +196,7 @@ export function QuestionBankTrainingPanel({
       try {
         const nonce = ++nonceRef.current;
         const requests = Array.from({ length: Math.max(1, Math.min(8, count)) }, (_, index) =>
-          requestFor(assessmentId, subject, curriculum, prior, index, nonce),
+          requestFor(assessmentId, subject, curriculum, prior, index, nonce, targetMarks),
         );
         const synthesized = await synthesizeDrafts(requests);
         const now = Date.now();
@@ -211,13 +216,24 @@ export function QuestionBankTrainingPanel({
         if (mountedRef.current) setGenerating(false);
       }
     },
-    [assessmentId, curriculum, generating, namespace, prior, refresh, subject],
+    [assessmentId, curriculum, generating, namespace, prior, refresh, subject, targetMarks],
   );
 
   const generateRef = useRef(generate);
   useEffect(() => {
     generateRef.current = generate;
   }, [generate]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    return startDraftRefinementLoop({
+      namespace,
+      refine: refineDraftInCloud,
+      onUpdate: (records) => {
+        if (mountedRef.current) setDrafts(records);
+      },
+    });
+  }, [enabled, namespace]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -304,6 +320,21 @@ export function QuestionBankTrainingPanel({
             </Button>
             <Badge tone="neutral">{exemplars.length} approved</Badge>
             <Badge tone={queued.length ? 'warning' : 'success'}>{queued.length} queued</Badge>
+            <label className="bank-training-target">
+              <span>Target marks</span>
+              <select
+                aria-label="Draft target marks"
+                value={targetMarks}
+                onChange={(event) => setTargetMarks(Number(event.target.value) || 0)}
+              >
+                <option value={0}>Auto (from the bank)</option>
+                {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((marks) => (
+                  <option key={marks} value={marks}>
+                    {marks} marks
+                  </option>
+                ))}
+              </select>
+            </label>
             <Popover
               ariaLabel="How the adaptive bank learns"
               align="end"
@@ -350,6 +381,11 @@ export function QuestionBankTrainingPanel({
                     <Badge tone="accent">{draft.marks} marks</Badge>
                     <Badge tone="neutral">{draft.commandTerm.replace(/_/g, ' ')}</Badge>
                     <Badge tone="neutral">b = {draft.difficulty.toFixed(1)}</Badge>
+                    {draft.refinement && (
+                      <Badge tone={draft.refinement.state === 'REFINED' ? 'success' : draft.refinement.state === 'RETRY_WAIT' ? 'warning' : 'neutral'}>
+                        {draft.refinement.state.replace(/_/g, ' ').toLowerCase()}
+                      </Badge>
+                    )}
                     <span className="muted small-note">{draft.topic}</span>
                   </div>
                   <p className="bank-draft-stem">{draft.stem}</p>

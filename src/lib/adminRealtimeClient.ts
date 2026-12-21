@@ -112,8 +112,16 @@ export function createAdminRealtimeClient(options: AdminRealtimeClientOptions): 
       cursor = next;
       setStatus('live');
       options.onEvents(result.events || [], cursor);
-    } catch {
+    } catch (error) {
       if (controller?.signal.aborted) return;
+      const status = Number((error as any)?.status ?? (error as any)?.statusCode);
+      if (status === 401 || status === 403) {
+        // An expired role or signed-out tab is terminal: retrying can never
+        // succeed and would hammer a forbidden endpoint forever.
+        stopped = true;
+        setStatus('offline');
+        return;
+      }
       failures += 1;
       setStatus(failures >= 3 ? 'offline' : 'polling');
     } finally {

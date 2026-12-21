@@ -5141,6 +5141,84 @@ async function startServer() {
     }
   });
 
+  /* ---------- Offline draft cloud refinement (mark-conserving) ---------- */
+  app.post('/api/ai/refine-draft', async (req, res) => {
+    try {
+      const marks = Math.max(1, Math.min(20, Math.round(Number(req.body?.marks) || 1)));
+      const stem = String(req.body?.stem || '').trim().slice(0, 4000);
+      if (!stem) {
+        res.status(400).json({ error: 'A draft stem is required.' });
+        return;
+      }
+      const rubric = (Array.isArray(req.body?.rubric) ? req.body.rubric : []).slice(0, 24).map((line: any) => ({
+        code: ['M1', 'A1', 'R1'].includes(String(line?.code)) ? String(line.code) : 'A1',
+        text: String(line?.text || '').slice(0, 600),
+        marks: Math.max(0, Math.round(Number(line?.marks) || 0)),
+      }));
+      const commandTerm = String(req.body?.commandTerm || '').slice(0, 40);
+      const topic = String(req.body?.topic || '').slice(0, 200);
+      const subject = String(req.body?.subject || '').slice(0, 80);
+      const curriculum = String(req.body?.curriculum || '').slice(0, 80);
+
+      const ai = createGeminiClient();
+      const response = await generateWithFallback(ai, {
+        contents: [
+          `Subject: ${subject || 'general'} | Curriculum: ${curriculum || 'school'}`,
+          `Target marks: ${marks} | Command term: ${commandTerm || 'explain'} | Topic: ${topic || 'general'}`,
+          `Current draft stem: ${stem}`,
+          `Current rubric: ${JSON.stringify(rubric)}`,
+        ].join('\n'),
+        systemInstruction:
+          'You are Papertrail\'s assessment item refiner. Improve the wording and rubric precision of one draft question without changing its cognitive demand. ' +
+          `HARD INVARIANT: the item keeps exactly ${marks} marks. Every rubric line is tagged M1 (method), A1 (accuracy) or R1 (reasoning), and the rubric marks MUST sum to exactly ${marks}. ` +
+          'Return JSON only: {"stem": string, "rubric": [{"code": "M1"|"A1"|"R1", "text": string, "marks": integer}]}. Never add prose outside the JSON.',
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            stem: { type: Type.STRING },
+            rubric: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  code: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                  marks: { type: Type.NUMBER },
+                },
+                required: ['code', 'text', 'marks'],
+              },
+            },
+          },
+          required: ['stem', 'rubric'],
+        },
+      });
+
+      const raw = extractJsonFromText(response.text || '{}');
+      const nextStem = String(raw.stem || '').trim().slice(0, 4000);
+      const nextRubric = (Array.isArray(raw.rubric) ? raw.rubric : [])
+        .slice(0, 24)
+        .map((line: any) => ({
+          code: ['M1', 'A1', 'R1'].includes(String(line?.code)) ? (String(line.code) as 'M1' | 'A1' | 'R1') : 'A1',
+          text: String(line?.text || '').trim().slice(0, 600),
+          marks: Math.max(0, Math.round(Number(line?.marks) || 0)),
+        }))
+        .filter((line: any) => line.text && line.marks > 0);
+      const total = nextRubric.reduce((sum: number, line: any) => sum + line.marks, 0);
+      if (!nextStem || !nextRubric.length || total !== marks) {
+        res.status(502).json({
+          error: `The refined rubric did not conserve the mark budget (expected ${marks}, got ${total}).`,
+        });
+        return;
+      }
+      res.json({ payload: { stem: nextStem, rubric: nextRubric } });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Cloud draft refinement failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   /* ---------- Multi-File Document/Image Analyzer, Decisions API & Accessible Text Translator ---------- */
 
   app.post('/api/ai/analyze-file', async (req, res) => {

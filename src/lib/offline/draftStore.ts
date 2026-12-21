@@ -16,6 +16,7 @@ import {
   isDraftStructurallyValid,
   type DraftQuestion,
 } from '../questionBank/backgroundSynthesis.ts';
+import type { DraftRefinementMeta, DraftRefinementState } from './draftRefinement.ts';
 
 export const DRAFT_STORE_SCHEMA = 1;
 export const DEFAULT_DRAFT_CAP = 200;
@@ -30,6 +31,7 @@ const MAX_RUBRIC_LINES = 24;
 export interface OfflineDraftRecord extends DraftQuestion {
   status: 'queued' | 'reviewed' | 'discarded';
   updatedAtMs: number;
+  refinement?: DraftRefinementMeta;
 }
 
 export interface DraftStoreOptions {
@@ -108,12 +110,33 @@ function sanitizeRubric(raw: unknown): DraftQuestion['rubric'] {
   return lines;
 }
 
+const REFINEMENT_STATES: DraftRefinementState[] = ['LOCAL_SYNTH', 'REFINING', 'REFINED', 'RETRY_WAIT'];
+
+function sanitizeRefinement(raw: unknown): DraftRefinementMeta | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const record = raw as Record<string, unknown>;
+  const state = REFINEMENT_STATES.includes(record.state as DraftRefinementState)
+    ? (record.state as DraftRefinementState)
+    : 'LOCAL_SYNTH';
+  const key = boundedText(record.idempotencyKey, 64);
+  const lastError = boundedText(record.lastError, 200);
+  return {
+    state,
+    attempts: Math.round(boundedNumber(record.attempts, 0, 12, 0)),
+    nextRetryAtMs: boundedNumber(record.nextRetryAtMs, 0, Number.MAX_SAFE_INTEGER, 0),
+    startedAtMs: boundedNumber(record.startedAtMs, 0, Number.MAX_SAFE_INTEGER, 0),
+    idempotencyKey: /^[0-9a-f]{1,64}$/i.test(key) ? key : '',
+    ...(lastError ? { lastError } : {}),
+  };
+}
+
 function sanitizeRecord(raw: unknown): OfflineDraftRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
   const status = record.status;
   if (status !== 'queued' && status !== 'reviewed' && status !== 'discarded') return null;
   const source = record.source === 'ai-upgrade' ? 'ai-upgrade' : 'local';
+  const refinement = sanitizeRefinement(record.refinement);
   const candidate: OfflineDraftRecord = {
     id: boundedText(record.id, 120),
     stem: boundedText(record.stem, 4000),
@@ -126,6 +149,7 @@ function sanitizeRecord(raw: unknown): OfflineDraftRecord | null {
     source,
     status,
     updatedAtMs: boundedNumber(record.updatedAtMs, 0, Number.MAX_SAFE_INTEGER, 0),
+    ...(refinement ? { refinement } : {}),
   };
   return isDraftStructurallyValid(candidate) ? candidate : null;
 }
@@ -373,6 +397,30 @@ export async function clearReviewedDrafts(options: DraftStoreOptions = {}): Prom
   const removed = records.length - kept.length;
   if (removed === 0) return 0;
   return (await writeAll(options, kept)) ? removed : 0;
+}
+
+/** Atomically merges a patch into one draft and returns the stored record. */
+export async function updateDraftRecord(
+  id: string,
+  patch: Partial<Omit<OfflineDraftRecord, 'id'>>,
+  options: DraftStoreOptions = {},
+): Promise<OfflineDraftRecord | null> {
+  const key = boundedText(id, 120);
+  if (!key) return null;
+  const records = await readAll(options);
+  const index = records.findIndex((record) => record.id === key);
+  if (index < 0) return null;
+  const current = records[index];
+  const merged = sanitizeRecord({
+    ...current,
+    ...patch,
+    id: key,
+    updatedAtMs: Math.max(current.updatedAtMs, Number(patch.updatedAtMs) || Date.now()),
+  });
+  if (!merged) return null;
+  const next = [...records];
+  next[index] = merged;
+  return (await writeAll(options, next)) ? merged : null;
 }
 
 export function draftStoreMemoryFallbackForTests(): DraftStoreOptions {

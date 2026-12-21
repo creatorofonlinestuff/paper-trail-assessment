@@ -43,6 +43,23 @@ function teardownDom(dom: JSDOM) {
   }
 }
 
+/**
+ * Unmount inside React's act scope before removing the JSDOM globals. Without
+ * this, React flushes passive effects after teardown and touches a deleted
+ * `window`, which surfaces as asynchronous activity after the test ended.
+ */
+async function settleDom(
+  act: (callback: () => Promise<void>) => Promise<void>,
+  cleanup: () => void,
+  dom: JSDOM,
+) {
+  await act(async () => {
+    cleanup();
+    await Promise.resolve();
+  });
+  teardownDom(dom);
+}
+
 function actor(role: RbacActor['role'], permissions: string[] = []): RbacActor {
   return {
     uid: `uid_${role}`,
@@ -81,20 +98,19 @@ function mockWorkspace(currentActor: RbacActor, overrides: Record<string, unknow
 }
 
 test('member sees a clean access screen and no admin data', async () => {
-  const { dom, render, waitFor, cleanup } = await setupDom();
+  const { dom, render, waitFor, cleanup, act } = await setupDom();
   const { AdminRolesPanel } = await import('./AdminRolesPanel');
   try {
     const view = render(React.createElement(AdminRolesPanel, { workspace: mockWorkspace(actor('member')) }));
     await waitFor(() => assert.match(view.container.textContent || '', /Admin access required/));
     assert.equal((view.container.textContent || '').includes('Appeals'), false);
   } finally {
-    cleanup();
-    teardownDom(dom);
+    await settleDom(act, cleanup, dom);
   }
 });
 
 test('sub-admin with partial permissions renders without crashing', async () => {
-  const { dom, render, waitFor, cleanup } = await setupDom();
+  const { dom, render, waitFor, cleanup, act } = await setupDom();
   const { AdminRolesPanel } = await import('./AdminRolesPanel');
   try {
     const workspace = mockWorkspace(actor('sub_admin', ['can_review_appeals']), {
@@ -110,13 +126,12 @@ test('sub-admin with partial permissions renders without crashing', async () => 
     assert.match(text, /Review & override restriction appeals/);
     assert.equal(text.includes('Audit trail'), false);
   } finally {
-    cleanup();
-    teardownDom(dom);
+    await settleDom(act, cleanup, dom);
   }
 });
 
 test('admin sees appeals and the audit trail', async () => {
-  const { dom, render, waitFor, cleanup } = await setupDom();
+  const { dom, render, waitFor, cleanup, act } = await setupDom();
   const { AdminRolesPanel } = await import('./AdminRolesPanel');
   try {
     const view = render(React.createElement(AdminRolesPanel, { workspace: mockWorkspace(actor('admin')) }));
@@ -126,13 +141,12 @@ test('admin sees appeals and the audit trail', async () => {
     assert.match(text, /Approve & restore/);
     assert.match(text, /Deny/);
   } finally {
-    cleanup();
-    teardownDom(dom);
+    await settleDom(act, cleanup, dom);
   }
 });
 
 test('owner sees the protected owner row', async () => {
-  const { dom, render, waitFor, cleanup } = await setupDom();
+  const { dom, render, waitFor, cleanup, act } = await setupDom();
   const { AdminRolesPanel } = await import('./AdminRolesPanel');
   try {
     const view = render(React.createElement(AdminRolesPanel, { workspace: mockWorkspace(actor('owner')) }));
@@ -140,13 +154,12 @@ test('owner sees the protected owner row', async () => {
     assert.match(view.container.textContent || '', /Signed in as/);
     assert.match(view.container.textContent || '', /owner/);
   } finally {
-    cleanup();
-    teardownDom(dom);
+    await settleDom(act, cleanup, dom);
   }
 });
 
 test('workspace errors render a notice instead of crashing', async () => {
-  const { dom, render, waitFor, cleanup } = await setupDom();
+  const { dom, render, waitFor, cleanup, act } = await setupDom();
   const { AdminRolesPanel } = await import('./AdminRolesPanel');
   try {
     const workspace = mockWorkspace(actor('member'), {
@@ -158,7 +171,6 @@ test('workspace errors render a notice instead of crashing', async () => {
     await waitFor(() => assert.match(view.container.textContent || '', /Network unavailable/));
     assert.match(view.container.textContent || '', /Admin access required/);
   } finally {
-    cleanup();
-    teardownDom(dom);
+    await settleDom(act, cleanup, dom);
   }
 });

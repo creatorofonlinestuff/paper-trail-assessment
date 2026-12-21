@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { signInNewTeacher } from './helpers';
 
 test('the diagram AI button clears its busy state when generation fails', async ({ page }) => {
   await page.goto('/?preview=next-tier');
@@ -33,4 +34,29 @@ test('the preview page has no horizontal overflow at 390x844', async ({ page }) 
   await page.goto('/?preview=next-tier');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   expect(overflow).toBe(false);
+});
+
+test('an authenticated teacher can synthesize a 12-mark extended rubric that conserves marks', async ({ page, request }) => {
+  await signInNewTeacher(page, request);
+  await page.goto('/?preview=next-tier');
+  await page.getByRole('tab', { name: 'Mark budget' }).click();
+  await page.getByRole('checkbox', { name: /Allow AI training/ }).check();
+  await page.getByLabel('Draft target marks').selectOption('12');
+  const synthesize = page.getByRole('button', { name: /Synthesize drafts now/ });
+  await expect(synthesize).toBeEnabled({ timeout: 30_000 });
+  await synthesize.click();
+  await expect(page.getByRole('button', { name: /Synthesizing/ })).toHaveCount(0, { timeout: 30_000 });
+  await expect(synthesize).toBeEnabled();
+
+  const card = page.locator('.bank-draft-card').filter({ hasText: '12 marks' }).first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  const lines = card.locator('.bank-draft-rubric li');
+  expect(await lines.count()).toBeGreaterThanOrEqual(6);
+  const markTexts = await lines.locator('em').allInnerTexts();
+  const total = markTexts.reduce((sum, text) => sum + (Number(text.replace(/[^0-9.]/g, '')) || 0), 0);
+  expect(total).toBe(12);
+  const codes = await lines.locator('code').allInnerTexts();
+  expect(codes).toContain('M1');
+  expect(codes).toContain('A1');
+  expect(codes).toContain('R1');
 });

@@ -264,8 +264,20 @@ update the matching section above too.
   `paper_sync_revisions`, routes `/api/cloud/assessments/:id/revisions`, surfaced as the Cloud sync tab in
   `VersionHistoryDrawer.tsx`. Verify: `npx tsx --test src/lib/versions/syncRevisionTimeline.test.ts src/server/syncRevisionRoutes.test.ts`.
 - Authenticated E2E: `e2e/{auth,palette,studio}.spec.ts` + `playwright.config.ts` sign up a fresh teacher through the
-  real form, switch portals, persist a palette across reload, prove the AI busy state clears on failure, and exercise
-  the worker/IndexedDB draft tray. Verify: `npm run test:e2e` (6 tests).
+  real form, switch portals, persist a palette across reload, prove the AI busy state clears on failure, exercise
+  the worker/IndexedDB draft tray, and synthesize a 12-mark extended rubric with a conserved mark sum.
+  Verify: `npm run test:e2e` (7 tests).
+- Semantic bank + MMR anchors: `src/lib/questionBank/adaptiveBank.ts` adds L2-normalized local embeddings,
+  a centroid semantic index, joint posterior mass and consent-gated MMR anchor selection (returns [] without
+  consent). Verify: `npx tsx --test src/lib/questionBank/adaptiveBank.test.ts`.
+- Cloud draft refinement: `src/lib/offline/draftRefinement.ts` (state machine, idempotency key, backoff,
+  mark-conservation gate), `draftRefinementRunner.ts` (online-event/periodic tick + cross-tab lease),
+  `draftRefinementClient.ts` and `POST /api/ai/refine-draft` (server re-validates the rubric sum).
+  Verify: `npx tsx --test src/lib/offline/draftRefinement*.test.ts`.
+- Admin realtime auth failures are terminal: a 401/403 stops the poller instead of retrying forever.
+  Verify: `npx tsx --test src/lib/adminRealtimeClient.test.ts`.
+- Admin panel test teardown unmounts inside `act` before deleting the JSDOM globals, removing the post-test
+  `window is not defined` race. Verify: 15 consecutive `npx tsx --test src/components/AdminRolesPanel.test.ts` runs.
 
 ## Current open work
 

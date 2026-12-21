@@ -4,7 +4,7 @@
  * production build (guarded by import.meta.env.DEV in App).
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { WorkspaceClient } from '../lib/cloudClient';
 import {
   createAppealRequest,
@@ -25,9 +25,27 @@ import { StudentMasteryPortal } from './StudentMasteryPortal';
 import { TeacherCohortTelemetry } from './TeacherCohortTelemetry';
 import { AdaptiveExamRunner } from './exam/AdaptiveExamRunner';
 import { BoardInteropPanel } from './BoardInteropPanel';
+import {
+  TeacherLiveSessionDrawer,
+  readLiveSyncSnapshot,
+  type LiveAttemptRow,
+  type LiveExportPayload,
+  type LiveFreeResponseAlert,
+  type LiveSyncSnapshot,
+} from './TeacherLiveSessionDrawer';
+import { Badge, Progress, StatTile, Tabs } from './ui/pt-ui';
+import { IdbTransport } from '../lib/sync/idbTransport';
+import { FirebaseBridge, type FirestoreLike } from '../lib/sync/firebaseBridge';
+import type { SafeStorage } from '../lib/storage/safeLocalStore';
+import type { QtiAssessment } from '../lib/interop/qti';
+import {
+  applyTeacherOverride,
+  gradeFreeResponse,
+  mypRubric,
+  type FreeResponseGrade,
+} from '../lib/exam/freeResponseGrader';
 import type { TestVersionHistory } from '../lib/versions/testVersionHistory';
 import { createQuestionStudioState, type QuestionStudioState } from '../lib/builder/studioState';
-import { Tabs } from './ui/pt-ui';
 
 const NOW = Date.now();
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
@@ -161,12 +179,256 @@ const studioQuestion = {
   answer_key: 'N perpendicular to the plane; mg vertically down; components mg sin θ and mg cos θ.',
 };
 
+/* ------------------------- live session + FR grading ------------------------- */
+
+const liveAttempts: LiveAttemptRow[] = [
+  {
+    attemptId: 'att_1',
+    studentId: 'stu_1',
+    studentName: 'Avery Chen',
+    answered: 7,
+    totalQuestions: 10,
+    progress: 70,
+    status: 'in_progress',
+    secondsRemaining: 22 * 60,
+    focusLosses: 6,
+    lastSeenAtMs: NOW - 45_000,
+  },
+  {
+    attemptId: 'att_2',
+    studentId: 'stu_2',
+    studentName: 'Bilal Osman',
+    answered: 9,
+    totalQuestions: 10,
+    progress: 90,
+    status: 'flagged',
+    secondsRemaining: 11 * 60,
+    focusLosses: 2,
+    lastSeenAtMs: NOW - 12_000,
+    extraMinutes: 5,
+  },
+  {
+    attemptId: 'att_3',
+    studentId: 'stu_3',
+    studentName: 'Cora Diaz',
+    answered: 4,
+    totalQuestions: 10,
+    progress: 40,
+    status: 'in_progress',
+    secondsRemaining: 31 * 60,
+    lastSeenAtMs: NOW - 80_000,
+  },
+  {
+    attemptId: 'att_4',
+    studentId: 'stu_4',
+    studentName: 'Dev Patel',
+    answered: 10,
+    totalQuestions: 10,
+    progress: 100,
+    status: 'submitted',
+    secondsRemaining: 0,
+    lastSeenAtMs: NOW - 5 * 60_000,
+  },
+  {
+    attemptId: 'att_5',
+    studentId: 'stu_5',
+    studentName: 'Elena Rossi',
+    answered: 2,
+    totalQuestions: 10,
+    progress: 20,
+    status: 'paused',
+    secondsRemaining: 28 * 60,
+    lastSeenAtMs: NOW - 3 * 60_000,
+  },
+];
+
+const liveAlerts: LiveFreeResponseAlert[] = [
+  {
+    id: 'alert_1',
+    attemptId: 'att_2',
+    studentName: 'Bilal Osman',
+    questionLabel: 'Q4',
+    criterionName: 'Criterion D · Critical thinking',
+    awarded: 3,
+    maxMarks: 8,
+    confidence: 0.38,
+    kind: 'low_confidence',
+  },
+  {
+    id: 'alert_2',
+    attemptId: 'att_3',
+    studentName: 'Cora Diaz',
+    questionLabel: 'Q6',
+    criterionName: 'Criterion C · Communicating',
+    awarded: 5,
+    maxMarks: 8,
+    confidence: 0.62,
+    kind: 'collusion',
+  },
+  {
+    id: 'alert_3',
+    attemptId: 'att_1',
+    studentName: 'Avery Chen',
+    questionLabel: 'Q2',
+    criterionName: 'Criterion A · Knowing and understanding',
+    awarded: 4,
+    maxMarks: 8,
+    confidence: 0.51,
+    kind: 'plagiarism',
+  },
+];
+
+const qtiPayload: QtiAssessment = {
+  id: assessment.id,
+  title: assessment.title,
+  metadata: { subject: 'Biology', board: 'IB MYP' },
+  items: questions.map((question) => ({
+    id: question.id,
+    title: `Question ${question.label}`,
+    prompt: question.prompt,
+    questionType: 'short_answer',
+    marks: question.marks,
+    options: [],
+    correctAnswer: 'Teacher-marked free response',
+    rubric: question.criteria.map((criterion) => ({ criterion: criterion.name, maxMarks: criterion.max_marks })),
+    metadata: { bloom: question.bloom_level },
+  })),
+};
+
+const ltiPayload = {
+  userId: 'stu_1',
+  scoreGiven: 28,
+  scoreMaximum: 40,
+  comment: 'Biology Paper 2 · live grade passback',
+};
+
+const fallbackSync: LiveSyncSnapshot = {
+  bridge: {
+    namespace: 'preview',
+    deviceId: 'preview-laptop',
+    pendingDeltas: 2,
+    lastHydratedAtMs: NOW - 30_000,
+    lastError: null,
+  },
+  pglite: { engine: 'embedded-postgres', backend: 'filesystem', label: 'live (embedded-postgres)', outboxDepth: 2 },
+  capturedAtMs: NOW,
+};
+
+function memoryStorage(): SafeStorage {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, value),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+async function buildPreviewSync(): Promise<LiveSyncSnapshot> {
+  const transport = await IdbTransport.open({ indexedDB: null, storage: memoryStorage() });
+  const firestore: FirestoreLike = {
+    get: async () => null,
+    set: async () => undefined,
+    query: async () => [],
+  };
+  const bridge = new FirebaseBridge({
+    firestore,
+    transport,
+    namespace: 'preview',
+    deviceId: 'preview-laptop',
+    nowMs: () => NOW,
+  });
+  await bridge.mirrorDeltas('preview_assessment', [
+    {
+      id: 'delta-a',
+      assessmentId: 'preview_assessment',
+      baseHash: 'base-a',
+      targetHash: 'target-a',
+      deviceId: 'preview-laptop',
+      createdAtMs: NOW - 60_000,
+      ops: [],
+    },
+    {
+      id: 'delta-b',
+      assessmentId: 'preview_assessment',
+      baseHash: 'base-b',
+      targetHash: 'target-b',
+      deviceId: 'preview-laptop',
+      createdAtMs: NOW - 20_000,
+      ops: [],
+    },
+  ]);
+  await bridge.hydrate('preview_assessment');
+  return readLiveSyncSnapshot({
+    bridge,
+    assessmentId: 'preview_assessment',
+    pglite: { engine: 'embedded-postgres', backend: 'filesystem', label: 'live (embedded-postgres)', outboxDepth: 2 },
+    nowMs: NOW,
+  });
+}
+
+function downloadTextFile(filename: string, text: string): void {
+  if (typeof document === 'undefined') return;
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const gradingRubric = mypRubric();
+const GRADED_TEXT =
+  'Diffusion is the net movement of particles from a region of higher concentration to a lower concentration, down the gradient. Osmosis is a special case: water moves across a partially permeable membrane from higher water potential to lower water potential. The rate increases with temperature and surface area because the particles have more kinetic energy and more collisions happen.';
+const PEER_TEXT =
+  'Diffusion is the net movement of particles from high concentration to low concentration. Osmosis is water moving across a partially permeable membrane from high water potential to low water potential. Temperature and surface area increase the rate because particles have more kinetic energy.';
+const baseGrade: FreeResponseGrade = gradeFreeResponse(
+  {
+    responseId: 'fr_preview',
+    studentId: 'stu_1',
+    text: GRADED_TEXT,
+    rubric: gradingRubric,
+    peerResponses: [{ responseId: 'fr_peer', studentId: 'stu_2', text: PEER_TEXT }],
+  },
+  { nowMs: NOW },
+);
+
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
   const [view, setView] = useState<
-    'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions' | 'studio' | 'mastery' | 'telemetry' | 'exam' | 'boards'
+    | 'appeals'
+    | 'plan'
+    | 'command'
+    | 'moderation'
+    | 'budget'
+    | 'stimulus'
+    | 'diagram'
+    | 'versions'
+    | 'studio'
+    | 'mastery'
+    | 'telemetry'
+    | 'exam'
+    | 'boards'
+    | 'live'
+    | 'grading'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
+  const [liveOpen, setLiveOpen] = useState(true);
+  const [liveSync, setLiveSync] = useState<LiveSyncSnapshot>(fallbackSync);
+  const [grade, setGrade] = useState<FreeResponseGrade>(baseGrade);
+
+  useEffect(() => {
+    let alive = true;
+    buildPreviewSync()
+      .then((snapshot) => {
+        if (alive) setLiveSync(snapshot);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
   const previewHistory: TestVersionHistory = {
     assessmentId: assessment.id,
     head: 'ver_3',
@@ -220,6 +482,8 @@ export function NextTierPreview() {
           { id: 'moderation', label: 'Moderation queue' },
           { id: 'mastery', label: 'Student mastery' },
           { id: 'telemetry', label: 'Cohort telemetry' },
+          { id: 'live', label: 'Live session' },
+          { id: 'grading', label: 'FR grading' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
         ]}
@@ -303,6 +567,125 @@ export function NextTierPreview() {
       )}
       {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}
       {view === 'telemetry' && <TeacherCohortTelemetry databaseMode="degraded" outboxDepth={3} />}
+      {view === 'live' && (
+        <div className="section-card">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">TEACHER LIVE SESSION</div>
+              <h2>Attempts, dual-sync and FR confidence</h2>
+              <p>pt-ui drawer fed by FirebaseBridge.health(), the PGlite descriptor and the free-response grader.</p>
+            </div>
+          </div>
+          <button type="button" className="text-button" onClick={() => setLiveOpen(true)}>
+            Open live-session drawer
+          </button>
+          <TeacherLiveSessionDrawer
+            open={liveOpen}
+            onClose={() => setLiveOpen(false)}
+            assessmentTitle={assessment.title}
+            attempts={liveAttempts}
+            alerts={liveAlerts}
+            sync={liveSync}
+            session={{ displayName: 'Ms. Rao', role: 'teacher', tier: 'offline_session', degraded: true }}
+            qti={qtiPayload}
+            lti={ltiPayload}
+            onExport={(result: LiveExportPayload) => {
+              downloadTextFile(
+                result.kind === 'qti' ? `${assessment.id}-qti21.json` : `${assessment.id}-ags-score.json`,
+                JSON.stringify(result.payload, null, 2),
+              );
+            }}
+            onRefreshSync={buildPreviewSync}
+            onGrantTime={() => undefined}
+            onReviewAlert={() => setView('grading')}
+            actorName="Ms. Rao"
+          />
+        </div>
+      )}
+      {view === 'grading' && (
+        <div className="section-card">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">PQ + 64-BIT SIMHASH AUTO-GRADER</div>
+              <h2>Free-response review</h2>
+              <p>
+                Rubric centroids are PQ-encoded, confidence is a Wilson interval, and near-duplicate responses raise
+                collusion flags. The teacher keeps the final mark.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Badge tone="accent">IB MYP A–D</Badge>
+              <Badge tone={grade.needsTeacherReview ? 'warning' : 'success'}>
+                {grade.needsTeacherReview ? 'Teacher review' : 'Cleared'}
+              </Badge>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+            <StatTile label="Awarded" value={`${grade.totalAwarded}/${grade.totalMax}`} tone="accent" />
+            <StatTile label="Percentage" value={`${grade.percentage}%`} />
+            <StatTile label="SimHash" value={<span style={{ fontSize: 11, fontFamily: 'monospace' }}>{grade.simhash}</span>} />
+            <StatTile label="Integrity flags" value={grade.integrity.length} tone={grade.integrity.length ? 'danger' : 'success'} />
+          </div>
+          {grade.integrity.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+              {grade.integrity.map((match) => (
+                <Badge key={match.referenceId} tone="danger">
+                  {match.kind} · {Math.round(match.similarity * 100)}% · {match.severity}
+                </Badge>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'grid', gap: 12, marginTop: 14 }}>
+            {grade.criteria.map((criterion) => (
+              <div key={criterion.criterionId} className="section-card" style={{ margin: 0, padding: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 13 }}>{criterion.criterionName}</strong>
+                  <Badge tone={criterion.needsReview ? 'warning' : 'success'}>
+                    {criterion.awarded}/{criterion.maxMarks} · {criterion.bandLabel}
+                  </Badge>
+                </div>
+                <Progress
+                  value={Math.round(criterion.similarity * 100)}
+                  tone={criterion.confidence >= 0.6 ? 'success' : 'warning'}
+                  label={`${criterion.criterionName} similarity`}
+                />
+                <small className="muted">
+                  Similarity {Math.round(criterion.similarity * 100)}% · 95% CI{' '}
+                  {Math.round(criterion.confidenceLow * 100)}–{Math.round(criterion.confidenceHigh * 100)}% · confidence{' '}
+                  {Math.round(criterion.confidence * 100)}%
+                </small>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                  {criterion.topBands.map((band) => (
+                    <Badge key={`${band.label}-${band.marks}`} tone="outline">
+                      {band.label} · {Math.round(band.similarity * 100)}%
+                    </Badge>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() =>
+                      setGrade((current) =>
+                        applyTeacherOverride(current, {
+                          criterionId: criterion.criterionId,
+                          marks: Math.min(criterion.maxMarks, criterion.awarded + 1),
+                          teacherId: 'Ms. Rao',
+                          note: 'Preview override after reviewing the evidence.',
+                          atMs: NOW,
+                        }),
+                      )
+                    }
+                  >
+                    +1 mark override
+                  </button>
+                  {criterion.override && <Badge tone="accent">overridden by {criterion.override.teacherId}</Badge>}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {view === 'exam' && <AdaptiveExamRunner />}
       {view === 'boards' && <BoardInteropPanel />}
     </div>

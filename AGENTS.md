@@ -172,6 +172,15 @@ update the matching section above too.
   session snapshots to the IndexedDB transport first, then mirrors them to namespaced Firestore collections and
   hydrates a cold start back from them (independent per-collection failure handling, mirrored acks).
   Verify: `npx tsx --test src/lib/sync/firebaseBridge.test.ts`.
+- Firebase session + offline role claims: `src/lib/auth/firebaseSession.ts` (custom-claim role parsing, WebCrypto
+  HMAC offline restore, `users/<uid>/` Firestore scoping), SDK edge in `firebaseAuthAdapter.ts`.
+  Verify: `npx tsx --test src/lib/auth/firebaseSession.test.ts`.
+- Free-response auto-grader: `src/lib/exam/freeResponseGrader.ts` (MYP/AP/custom rubrics, PQ band centroids, Wilson
+  confidence intervals, 64-bit SimHash plagiarism/collusion, teacher override hooks).
+  Verify: `npx tsx --test src/lib/exam/freeResponseGrader.test.ts`.
+- Live-session telemetry drawer: `src/components/TeacherLiveSessionDrawer.tsx` (active attempts, Firebase + PGlite
+  health, FR confidence alerts, QTI 2.1 / LTI 1.3 export) shown under `/?preview=next-tier` in the Live session and
+  FR grading tabs. Verify: `npm run dev` + the preview tabs, `npm run lint`.
 
 ## Current open work
 

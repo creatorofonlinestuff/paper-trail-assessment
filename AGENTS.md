@@ -198,6 +198,17 @@ update the matching section above too.
 - Proctoring console: `src/components/LiveProctoringConsole.tsx` (strictly pt-ui) under `/?preview=next-tier`
   in the Proctoring & DIF tab; blueprint `docs/modules/07-live-proctoring-and-dif-fairness.md`.
   Verify: `npm run dev` + the tab, Playwright 1440x900/390x844, `npm run lint`.
+- Authenticated live SSE edge: `src/server/liveClassroomRoutes.ts` + `liveClassroomService.ts` behind
+  `requireAuth`, durable frames in `src/lib/sync/liveClassroomStore.ts` (PGlite first, Firestore mirror and
+  cold-start hydration via the `firebaseBridge.ts` FirestoreLike contract).
+  Verify: `npx tsx --test src/lib/sync/liveClassroomStore.test.ts src/server/liveClassroomService.test.ts src/server/liveClassroomRoutes.test.ts`.
+- Prerequisite remediation: `src/lib/math/knowledgeGraph.ts` (Tarjan SCC guard, BKT, exact/PCG64-sampled
+  Shapley, remediation micro-quizzes). Verify: `npx tsx --test src/lib/math/knowledgeGraph.test.ts`.
+- Printable booklet + OMR: `src/lib/print/examBookletEngine.ts` (PCG64-seeded booklet/OMR template) and
+  `src/lib/print/omrDecoder.ts` (Otsu + homography bubble decoding, <50 ms budget). UI
+  `LearningRecoveryConsole.tsx` in the `/?preview=next-tier` BKT & Print/OMR tab.
+  Verify: `npx tsx --test src/lib/print/examBookletEngine.test.ts src/lib/print/omrDecoder.test.ts`.
+- Module blueprint 08: `docs/modules/08-sse-edge-bkt-and-omr.md`.
 
 ## Current open work
 

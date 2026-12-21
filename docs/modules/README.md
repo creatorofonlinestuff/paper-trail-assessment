@@ -17,6 +17,7 @@ source tree.
 | 05 | [Curriculum & Interop](./05-curriculum-and-interop.md) | MYP/DP/AP/IGCSE boards, CSR gradebooks, QTI 2.1, LTI 1.3 | `src/lib/curriculum/`, `src/lib/math/csrMatrix.ts`, `src/lib/interop/` | `npx tsx --test src/lib/curriculum/*.test.ts src/lib/math/csrMatrix.test.ts src/lib/interop/interop.test.ts` |
 | 06 | [pt-ui Design System](./06-pt-ui-design-system.md) | Primitives, responsive invariants, accessibility | `src/components/ui/pt-ui.tsx`, `src/styles.css` | `npm run lint` + Playwright at 1440x900 / 390x844 |
 | 07 | [Live Proctoring, DIF Fairness & Co-Authoring](./07-live-proctoring-and-dif-fairness.md) | SSE stream, Mantel-Haenszel/LR DIF, EWMA/CUSUM leak detection, CRDT co-authoring | `src/lib/math/itemFairness.ts`, `src/lib/sync/liveClassroomStream.ts`, `src/lib/sync/coAuthorCrdt.ts` | `npx tsx --test src/lib/math/itemFairness.test.ts src/lib/sync/liveClassroomStream.test.ts src/lib/sync/coAuthorCrdt.test.ts` |
+| 08 | [SSE Edge, BKT Remediation & Printable OMR](./08-sse-edge-bkt-and-omr.md) | Authenticated SSE edge with PGlite/Firestore backing, prerequisite DAG + BKT + Shapley remediation, deterministic booklet/OMR | `src/server/liveClassroom*.ts`, `src/lib/sync/liveClassroomStore.ts`, `src/lib/math/knowledgeGraph.ts`, `src/lib/print/` | `npx tsx --test src/lib/sync/liveClassroomStore.test.ts src/server/liveClassroomService.test.ts src/server/liveClassroomRoutes.test.ts src/lib/math/knowledgeGraph.test.ts src/lib/print/examBookletEngine.test.ts src/lib/print/omrDecoder.test.ts` |
 
 ## Dependency direction
 

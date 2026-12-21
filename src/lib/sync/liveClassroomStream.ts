@@ -144,6 +144,16 @@ export class LiveStreamEncoder {
     this.sinceKeyframe.clear();
   }
 
+  /**
+   * Continues a persisted stream: the next frame id follows the stored one and
+   * every attempt restarts as a keyframe (delta baselines cannot be rebuilt
+   * from encoded frames alone).
+   */
+  resume(lastEventId: number): void {
+    this.counter = Math.max(this.counter, Math.trunc(Number(lastEventId) || 0));
+    this.reset();
+  }
+
   get lastEventId(): number {
     return this.counter;
   }
@@ -339,6 +349,8 @@ export interface LiveFrameLogOptions {
   storage?: SafeStorage | null;
   key?: string;
   maxFrames?: number;
+  /** Seeds the log (server cold start) instead of reading storage. */
+  initial?: PersistedLiveFrame[];
 }
 
 const LOG_SCHEMA = 1;
@@ -355,7 +367,8 @@ export class LiveFrameLog {
     this.key = options.key || LIVE_LOG_KEY;
     this.maxFrames = Math.max(1, Math.trunc(Number(options.maxFrames) || LIVE_MAX_FRAMES));
     const stored = readSafeJson<PersistedLiveFrame[]>(this.storage, this.key, { schemaVersion: LOG_SCHEMA, fallback: [] });
-    this.frames = Array.isArray(stored.data) ? stored.data.filter((frame) => frame && Number.isFinite(Number(frame.id))) : [];
+    const seed = Array.isArray(options.initial) ? options.initial : stored.data;
+    this.frames = Array.isArray(seed) ? seed.filter((frame) => frame && Number.isFinite(Number(frame.id))) : [];
   }
 
   append(frame: PersistedLiveFrame): void {
@@ -486,7 +499,8 @@ export class LiveClassroomHub {
 
   subscribe(listener: LiveFrameListener, options: { lastEventId?: number } = {}): () => void {
     const cursor = Math.max(0, Math.trunc(Number(options.lastEventId) || 0));
-    if (cursor > 0) {
+    // An explicit cursor (even 0) means "replay from here"; omitting it means live only.
+    if (options.lastEventId !== undefined) {
       for (const frame of this.log.since(cursor)) listener(this.decodeFrame(frame));
     }
     const id = this.nextListenerId++;

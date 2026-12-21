@@ -52,6 +52,7 @@ import {
 import { fetchRecentNews } from './src/server/newsResearchService.ts';
 import { databaseConfigSummary, databaseEngine, databaseRuntimeDetail, ensureDatabaseSchema } from './src/db/index.ts';
 import { registerAdaptiveExamRoutes } from './src/server/adaptiveExamRoutes.ts';
+import { registerLiveClassroomRoutes } from './src/server/liveClassroomRoutes.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -2018,6 +2019,7 @@ async function startServer() {
   });
   app.use(aiQuotaEnforcementMiddleware());
   registerAdaptiveExamRoutes(app);
+  registerLiveClassroomRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 

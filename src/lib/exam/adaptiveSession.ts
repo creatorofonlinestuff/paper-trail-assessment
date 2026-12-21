@@ -18,6 +18,7 @@ import { CuckooFilter } from '../math/cuckooFilter.ts';
 import { Pcg64, createPcg64, parseSeed, seedToHex } from '../math/pcg64.ts';
 import { selectNextItem, updateGlicko2, type Glicko2Player, type Irt3PlItem } from '../math/adaptiveEngine.ts';
 import { estimateMirtTheta, type MirtItem } from '../math/mirtDiagnosis.ts';
+import { estimateThetaEap, selectNextItemByInformation, subjectAdaptiveProfile, applySubjectPriors } from '../math/subjectAdaptivity.ts';
 import { choosePedagogicalAction, type PomdpModel } from '../math/pomdpKnapsack.ts';
 import { renderDiagramSvg, type DiagramSpec } from '../diagrams/technicalDiagram.ts';
 import { sha256Hex, canonicalize } from '../versions/testVersionHistory.ts';
@@ -69,6 +70,8 @@ export interface AdaptiveSessionConfig {
   glicko?: Glicko2Player;
   pomdp?: PomdpModel;
   artifactId?: string;
+  /** Subject label; enables subject-specific priors and Fisher selection. */
+  subject?: string;
   nowMs?: number;
 }
 
@@ -93,6 +96,8 @@ export interface AdaptiveSessionState {
   submittedAtMs: number | null;
   targetAbilityDelta: number;
   artifactId: string;
+  /** Subject label; empty keeps the neutral cohort-wide behaviour. */
+  subject: string;
 }
 
 export interface Checkpoint {
@@ -126,6 +131,8 @@ export function createAdaptiveSession(config: AdaptiveSessionConfig): AdaptiveSe
   const nowMs = Number(config.nowMs) || 0;
   const generator = createPcg64(config.seed, parseSeed('adaptive-session'));
   const seedHex = seedToHex(generator.nextUint64());
+  const subject = String(config.subject || '').trim().slice(0, 80);
+  const prior = subject ? subjectAdaptiveProfile(subject).thetaPrior : { mean: 0, sd: 1 };
   return {
     v: ADAPTIVE_SESSION_VERSION,
     assessmentId: String(config.assessmentId || 'draft'),
@@ -133,7 +140,7 @@ export function createAdaptiveSession(config: AdaptiveSessionConfig): AdaptiveSe
     seedHex,
     generator: generator.snapshot(),
     seen: new CuckooFilter({ bucketCount: 128 }).serialize(),
-    theta: 0,
+    theta: prior.mean,
     glicko: config.glicko ? { ...config.glicko } : { rating: 1500, rd: 200, volatility: 0.06 },
     served: [],
     responses: [],
@@ -147,6 +154,7 @@ export function createAdaptiveSession(config: AdaptiveSessionConfig): AdaptiveSe
     submittedAtMs: null,
     targetAbilityDelta: Math.max(0.2, Math.min(3, Number(config.targetAbilityDelta) || 1)),
     artifactId: String(config.artifactId || ''),
+    subject,
   };
 }
 
@@ -181,10 +189,17 @@ export function serveNextItem(state: AdaptiveSessionState, bank: readonly Adapti
   if (timed.served.length >= timed.maxItems) return { state: timed, item: null, reason: 'Every planned item has been served.' };
 
   const filter = filterOf(timed);
-  const ranked = selectNextItem(bank, timed.theta, timed.theta + timed.targetAbilityDelta, {
-    seen: new Set(timed.served.map((item) => item.id)),
-    limit: 12,
-  });
+  const seen = new Set(timed.served.map((item) => item.id));
+  const profile = timed.subject ? subjectAdaptiveProfile(timed.subject) : null;
+  const ranked = profile
+    ? selectNextItemByInformation(bank, timed.theta, {
+        seen,
+        limit: 12,
+        profile,
+        maxExposure: 3,
+        exposureCounts: timed.served.reduce((counts, item) => counts.set(item.id, (counts.get(item.id) ?? 0) + 1), new Map<string, number>()),
+      })
+    : selectNextItem(bank, timed.theta, timed.theta + timed.targetAbilityDelta, { seen, limit: 12 });
   const chosen = ranked[0]?.item;
   if (!chosen) return { state: timed, item: null, reason: 'No unseen items remain in the bank.' };
 
@@ -242,13 +257,26 @@ export function recordResponse(
     .map((entry) => ({ served: entry, bankItem: bank.find((candidate) => candidate.id === entry.id) }))
     .filter((entry): entry is { served: ServedItem; bankItem: AdaptiveBankItem } => Boolean(entry.bankItem) && answered.some((response) => response.itemId === entry.served.id));
 
-  const mirtItems: MirtItem[] = answerable.map(({ bankItem }) => {
-    const a = Number(bankItem.a) || 1;
-    return { id: bankItem.id, a: [a], d: -a * (Number(bankItem.b) || 0), c: Number(bankItem.c) || 0 };
-  });
   const responses = answerable.map(({ served: entry }) => (answered.find((response) => response.itemId === entry.id)!.correct ? 1 : 0));
-  const estimate = estimateMirtTheta(mirtItems, responses, { dimensions: 1, priorPrecision: 0.5, initial: [state.theta] });
-  const theta = clampTheta(estimate.theta[0] ?? state.theta);
+  const profile = state.subject ? subjectAdaptiveProfile(state.subject) : null;
+  const theta = profile
+    ? clampTheta(
+        estimateThetaEap(
+          answerable.map(({ bankItem }) => applySubjectPriors(bankItem, profile)),
+          responses,
+          { priorMean: profile.thetaPrior.mean, priorSd: profile.thetaPrior.sd },
+        ).theta,
+      )
+    : clampTheta(
+        estimateMirtTheta(
+          answerable.map(({ bankItem }): MirtItem => {
+            const a = Number(bankItem.a) || 1;
+            return { id: bankItem.id, a: [a], d: -a * (Number(bankItem.b) || 0), c: Number(bankItem.c) || 0 };
+          }),
+          responses,
+          { dimensions: 1, priorPrecision: 0.5, initial: [state.theta] },
+        ).theta[0] ?? state.theta,
+      );
 
   const opponentRating = 1500 + (Number(item.b) || 0) * 100;
   const glicko = updateGlicko2(state.glicko, [{ opponentRating, opponentRd: 120, score }]);

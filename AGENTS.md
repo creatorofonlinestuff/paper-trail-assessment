@@ -209,6 +209,15 @@ update the matching section above too.
   `LearningRecoveryConsole.tsx` in the `/?preview=next-tier` BKT & Print/OMR tab.
   Verify: `npx tsx --test src/lib/print/examBookletEngine.test.ts src/lib/print/omrDecoder.test.ts`.
 - Module blueprint 08: `docs/modules/08-sse-edge-bkt-and-omr.md`.
+- Subject-aware adaptivity: `src/lib/math/subjectAdaptivity.ts` (subject profiles, EAP/MAP 3PL estimation,
+  GPCM partial credit, Fisher-information selection, BKT + Ebbinghaus review scheduling), wired into
+  `src/lib/exam/adaptiveSession.ts` through the optional `subject` config.
+  Verify: `npx tsx --test src/lib/math/subjectAdaptivity.test.ts src/lib/exam/adaptiveSession.test.ts`.
+- Context-locked studio assets: `src/lib/stimuli/contextLock.ts` and `assetRegistry.ts` validate a
+  stimulus/diagram against the question text, then version it; tables `stimulus_assets`/`diagram_assets`
+  in `src/db/schema.ts` + `src/db/ddl.ts`; routes in `src/server/studioAssetRoutes.ts`
+  (`POST/GET /api/studio/assets`). `DiagramStudio.tsx` blocks insert on a context mismatch.
+  Verify: `npx tsx --test src/lib/stimuli/contextLock.test.ts src/server/studioAssetRoutes.test.ts`.
 
 ## Current open work
 

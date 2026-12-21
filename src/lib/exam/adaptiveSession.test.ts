@@ -204,3 +204,29 @@ test('POMDP scaffolding recommends an action and records hints', () => {
   assert.equal(hinted.hints[0].action, suggestion.action);
   assert.equal(hinted.hints[0].itemId, 'q0');
 });
+
+test('subject-aware sessions start at the subject prior and checkpoint it', async () => {
+  let state = createAdaptiveSession({ ...config, subject: 'Mathematics' });
+  assert.equal(state.subject, 'Mathematics');
+  assert.ok(Math.abs(state.theta - 0.1) < 1e-9, `theta ${state.theta}`);
+
+  const served = serveNextItem(state, bank, NOW);
+  state = served.state;
+  assert.ok(served.item);
+  assert.equal(new Set(state.served.map((entry) => entry.id)).size, state.served.length);
+
+  const answered = recordResponse(state, bank, state.served[0].id, { correct: true, nowMs: NOW + 1000 });
+  assert.equal(answered.accepted, true);
+  assert.ok(answered.state.theta > state.theta, `${answered.state.theta} should exceed ${state.theta}`);
+
+  const checkpoint = await createCheckpoint(answered.state);
+  const restored = await restoreCheckpoint(checkpoint);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.state!.subject, 'Mathematics');
+  assert.deepEqual(restored.state, answered.state);
+
+  const language = createAdaptiveSession({ ...config, subject: 'English Language' });
+  assert.equal(language.subject, 'English Language');
+  const languageNext = serveNextItem(language, bank, NOW);
+  assert.ok(languageNext.item);
+});

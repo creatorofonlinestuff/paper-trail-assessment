@@ -17,3 +17,4 @@ export * from './streamingSketches.ts';
 export * from './semanticHash.ts';
 export * from './variantEngine.ts';
 export * from './gradebookMatrix.ts';
+export * from './subjectAdaptivity.ts';

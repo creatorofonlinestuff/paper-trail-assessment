@@ -7,6 +7,7 @@
  */
 
 import { renderPrompt, type PromptTemplate, type PromptKey } from '../ai/promptRegistry.ts';
+import { lockStimulusContext } from './contextLock.ts';
 
 export type StimulusKind = 'primary_source' | 'data_table' | 'lab_setup' | 'case_study';
 
@@ -168,7 +169,19 @@ export function validateStimulusDraft(draft: StimulusDraft): StimulusValidation 
     errors.push('A thumbnail without a video URL is confusing - add the URL or remove it.');
   }
 
-  return { ok: errors.length === 0, errors, warnings, wordCount };
+  const questionContext = (draft.questions || [])
+    .map((entry) => String(entry.label || ''))
+    .filter(Boolean)
+    .join('\n');
+  if (questionContext) {
+    const lock = lockStimulusContext(questionContext, draft);
+    for (const entry of lock.issues) {
+      if (entry.severity === 'error') errors.push(entry.message);
+      else warnings.push(entry.message);
+    }
+  }
+
+  return { ok: errors.length === 0, errors: [...new Set(errors)], warnings: [...new Set(warnings)], wordCount };
 }
 
 export interface OneGoStimulusInput {

@@ -362,6 +362,7 @@ export function registerAdaptiveExamRoutes(app: Express): void {
         items: DEMO_EXAM_BANK,
         maxItems: MAX_ITEMS,
         timeLimitSeconds: TIME_LIMIT_SECONDS,
+        subject: String(req.body?.subject || 'Biology').slice(0, 80),
         nowMs: Date.now(),
       });
       state = serveNextItem(state, DEMO_EXAM_BANK, Date.now()).state;

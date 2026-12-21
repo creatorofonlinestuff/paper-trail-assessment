@@ -713,3 +713,72 @@ export const responsesRelations = relations(responses, ({ one }) => ({
     references: [questions.id],
   }),
 }));
+
+/*
+ * Versioned studio assets: immutable append-only versions of a stimulus or
+ * diagram specification, each locked to the question text it was validated
+ * against. `superseded` marks the previous active version; nothing is deleted.
+ */
+
+export const stimulusAssets = pgTable(
+  'stimulus_assets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    assessmentId: uuid('assessment_id')
+      .references(() => assessments.id, { onDelete: 'cascade' })
+      .notNull(),
+    questionId: uuid('question_id')
+      .references(() => questions.id, { onDelete: 'cascade' })
+      .notNull(),
+    version: integer('version').notNull().default(1),
+    kind: text('kind').notNull().default('primary_source'),
+    specJson: jsonb('spec_json').$type<Record<string, any>>().notNull(),
+    contentHash: text('content_hash').notNull(),
+    lockFingerprint: text('lock_fingerprint').notNull().default(''),
+    validationJson: jsonb('validation_json')
+      .$type<{ ok: boolean; issues: Array<{ severity: string; code: string; message: string; field?: string }> }>()
+      .notNull()
+      .default({ ok: true, issues: [] }),
+    superseded: boolean('superseded').notNull().default(false),
+    createdBy: text('created_by').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('stimulus_assets_question_version_idx').on(table.questionId, table.version),
+    index('stimulus_assets_question_created_idx').on(table.questionId, table.createdAt),
+    index('stimulus_assets_assessment_created_idx').on(table.assessmentId, table.createdAt),
+  ],
+);
+
+export const diagramAssets = pgTable(
+  'diagram_assets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    assessmentId: uuid('assessment_id')
+      .references(() => assessments.id, { onDelete: 'cascade' })
+      .notNull(),
+    questionId: uuid('question_id')
+      .references(() => questions.id, { onDelete: 'cascade' })
+      .notNull(),
+    version: integer('version').notNull().default(1),
+    kind: text('kind').notNull().default('axes_chart'),
+    specJson: jsonb('spec_json').$type<Record<string, any>>().notNull(),
+    renderedSvg: text('rendered_svg').notNull().default(''),
+    contentHash: text('content_hash').notNull(),
+    lockFingerprint: text('lock_fingerprint').notNull().default(''),
+    validationJson: jsonb('validation_json')
+      .$type<{ ok: boolean; issues: Array<{ severity: string; code: string; message: string; field?: string }> }>()
+      .notNull()
+      .default({ ok: true, issues: [] }),
+    superseded: boolean('superseded').notNull().default(false),
+    createdBy: text('created_by').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('diagram_assets_question_version_idx').on(table.questionId, table.version),
+    index('diagram_assets_question_created_idx').on(table.questionId, table.createdAt),
+    index('diagram_assets_assessment_created_idx').on(table.assessmentId, table.createdAt),
+  ],
+);

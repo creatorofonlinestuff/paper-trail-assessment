@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CircleDot, Copy, GitBranch, LineChart, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Zap } from 'lucide-react';
 import { renderDiagramSvg, type DiagramForce, type DiagramKind, type DiagramSpec } from '../lib/diagrams/technicalDiagram';
+import { lockDiagramContext } from '../lib/stimuli/contextLock';
 import { isAbortError, StudioGenerationError, StudioRequestController } from '../lib/builder/studioAiClient';
 import { diagramAiPayloadSchema, repairJsonText } from '../lib/builder/studioSchemas';
 import { applyDiagramSeed, pqFingerprint } from '../lib/builder/studioState';
@@ -46,6 +47,7 @@ export function DiagramStudio({
   onGenerated,
   onStateChange,
   compact = false,
+  questionContext = '',
 }: {
   initialSpec?: DiagramSpec;
   initialSeed?: string;
@@ -54,6 +56,8 @@ export function DiagramStudio({
   onGenerated?: (spec: DiagramSpec, seed: string) => void;
   onStateChange?: (state: { spec: DiagramSpec; seed: string; ariaTitle: string; ariaDescription: string }) => void;
   compact?: boolean;
+  /** The question stem this diagram must stay consistent with. */
+  questionContext?: string;
 }) {
   const [group, setGroup] = useState<'physics' | 'charts' | 'geometry'>(
     initialSpec?.kind === 'axes_chart' ? 'charts' : initialSpec?.kind === 'geometry' ? 'geometry' : 'physics',
@@ -113,6 +117,11 @@ export function DiagramStudio({
     ariaDescription: ariaDescription || spec.caption,
   };
   const rendered = useMemo(() => renderDiagramSvg(effectiveSpec), [effectiveSpec]);
+  const contextLock = useMemo(
+    () => lockDiagramContext([questionContext, describeText].filter(Boolean).join('\n'), effectiveSpec),
+    [questionContext, describeText, effectiveSpec],
+  );
+  const contextErrors = contextLock.issues.filter((entry) => entry.severity === 'error');
 
   const reRoll = () => {
     const nextSeed = seedToHex(createPcg64(seed).nextUint64());
@@ -451,6 +460,10 @@ export function DiagramStudio({
                   setNotice(rendered.issues.join(' '));
                   return;
                 }
+                if (contextErrors.length) {
+                  setNotice(contextErrors.map((entry) => entry.message).join(' '));
+                  return;
+                }
                 onInsert?.(rendered.svg, effectiveSpec, {
                   seed,
                   ariaTitle: ariaTitle || effectiveSpec.title || 'Technical diagram',
@@ -476,6 +489,20 @@ export function DiagramStudio({
           <small className="muted small-note">
             {rendered.width}×{rendered.height} viewBox · {rendered.ok ? 'inline SVG, print-safe' : 'no output yet'}
           </small>
+          {contextLock.issues.length > 0 && (
+            <div className="muted small-note" aria-live="polite">
+              <Badge tone={contextLock.ok ? 'neutral' : 'danger'}>
+                {contextLock.ok ? 'Context locked' : 'Context mismatch'}
+              </Badge>
+              <ul>
+                {contextLock.issues.slice(0, 6).map((entry, index) => (
+                  <li key={`${entry.code}-${index}`} style={entry.severity === 'error' ? { color: 'var(--pt-danger, #b42318)' } : undefined}>
+                    {entry.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       </div>
     </section>

@@ -82,10 +82,16 @@ test('the full production DDL applies twice without error', async () => {
     `SELECT COUNT(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public'`,
   );
   assert.ok(tables.rows[0].count > 30, `only ${tables.rows[0].count} tables`);
-  const triggers = await db.query<{ count: number }>(
-    `SELECT COUNT(*)::int AS count FROM information_schema.triggers WHERE trigger_name LIKE '%_touch_updated_at'`,
+  const triggers = await db.query<{ trigger_name: string }>(
+    `SELECT trigger_name FROM information_schema.triggers WHERE trigger_name LIKE '%_touch_updated_at' ORDER BY trigger_name`,
   );
-  assert.equal(triggers.rows[0].count, 3);
+  assert.deepEqual(triggers.rows.map((entry) => entry.trigger_name), [
+    'attempts_touch_updated_at',
+    'diagram_assets_touch_updated_at',
+    'grading_prompts_touch_updated_at',
+    'questions_touch_updated_at',
+    'stimulus_assets_touch_updated_at',
+  ]);
 });
 
 test('assessments keyset pages through an index, never a sequential scan', async () => {

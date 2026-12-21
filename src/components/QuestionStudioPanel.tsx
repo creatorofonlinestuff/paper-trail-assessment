@@ -204,6 +204,7 @@ export function QuestionStudioPanel({
       {tab === 'diagram' && (
         <DiagramStudio
           compact
+          questionContext={String(question.prompt || '')}
           initialSpec={state.diagram.spec}
           initialSeed={state.diagram.pcg64Seed}
           onStateChange={updateDiagram}

@@ -466,6 +466,104 @@ export async function acknowledgeOutboxDeltas(
   return { deltas: acknowledged, result };
 }
 
+export interface OutboxDrainOptions {
+  /** Sends one batch. Re-sending an already-acked batch must be safe. */
+  send: (batch: SyncDelta[]) => Promise<{ ackedIds?: string[] } | void>;
+  isOnline?: () => boolean;
+  /** Last server heartbeat, epoch ms. Omit to skip heartbeat gating. */
+  lastHeartbeatMs?: number;
+  heartbeatMaxAgeMs?: number;
+  nowMs?: number;
+  batchSize?: number;
+  /** Known head hash; a delta may only leave once its base is reachable. */
+  headHash?: string;
+}
+
+export interface OutboxDrainResult {
+  sent: number;
+  acked: string[];
+  pending: number;
+  skipped: 'offline' | 'stale-heartbeat' | null;
+  blockedBy: string | null;
+  errors: string[];
+}
+
+/**
+ * Idempotent, causal drain of the delta outbox.
+ *
+ * - Gated by connectivity and a fresh server heartbeat.
+ * - Sends in created-at order, one batch at a time, and stops at the first
+ *   failure so a later delta can never overtake an earlier one.
+ * - A delta is only eligible once its base hash is a known head, which keeps
+ *   the outbox a causal chain even after a restore.
+ * - Acknowledging is monotonic: re-draining an already-acked batch is a no-op.
+ */
+export async function drainOutbox(
+  transport: IdbTransport,
+  assessmentId: string,
+  options: OutboxDrainOptions,
+): Promise<OutboxDrainResult> {
+  const nowMs = Number(options.nowMs) || Date.now();
+  const errors: string[] = [];
+  const all = await loadOutboxDeltas(transport, assessmentId);
+  const pending = all.filter((delta) => !delta.ackedAtMs);
+  const baseline: OutboxDrainResult = { sent: 0, acked: [], pending: pending.length, skipped: null, blockedBy: null, errors };
+
+  const online =
+    typeof options.isOnline === 'function'
+      ? options.isOnline()
+      : typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!online) return { ...baseline, skipped: 'offline' };
+
+  if (options.lastHeartbeatMs !== undefined) {
+    const maxAge = Math.max(1_000, Number(options.heartbeatMaxAgeMs) || 60_000);
+    if (nowMs - Number(options.lastHeartbeatMs) > maxAge) return { ...baseline, skipped: 'stale-heartbeat' };
+  }
+
+  const batchSize = Math.max(1, Math.min(200, Math.trunc(Number(options.batchSize) || 25)));
+  const heads = new Set<string>([String(options.headHash || ''), ...all.filter((delta) => delta.ackedAtMs).map((delta) => delta.targetHash)]);
+  const acked: string[] = [];
+  let sent = 0;
+  let cursor = 0;
+
+  while (cursor < pending.length) {
+    const prospective = new Set(heads);
+    const batch: SyncDelta[] = [];
+    let lookahead = cursor;
+    while (lookahead < pending.length && batch.length < batchSize) {
+      const item = pending[lookahead];
+      const base = String(item.baseHash || '');
+      if (base && !prospective.has(base)) break;
+      batch.push(item);
+      if (item.targetHash) prospective.add(item.targetHash);
+      lookahead += 1;
+    }
+    if (!batch.length) {
+      return { ...baseline, sent, acked, pending: pending.length - acked.length, blockedBy: pending[cursor].id };
+    }
+    try {
+      const response = await options.send(batch);
+      const acknowledged = Array.isArray((response as { ackedIds?: string[] })?.ackedIds)
+        ? (response as { ackedIds: string[] }).ackedIds.map(String)
+        : batch.map((item) => item.id);
+      await acknowledgeOutboxDeltas(transport, assessmentId, acknowledged, nowMs);
+      for (const item of batch) {
+        if (acknowledged.includes(item.id)) {
+          heads.add(item.targetHash);
+          acked.push(item.id);
+        }
+      }
+      sent += batch.length;
+      cursor += batch.length;
+    } catch (error) {
+      errors.push((error as Error)?.message || 'Delta send failed.');
+      break;
+    }
+  }
+
+  return { ...baseline, sent, acked, pending: Math.max(0, pending.length - acked.length) };
+}
+
 /* ------------------------- domain wiring: merkle blocks ------------------------- */
 export async function persistMerkleBlocks(
   transport: IdbTransport,

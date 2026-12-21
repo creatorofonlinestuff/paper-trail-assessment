@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   IdbTransport,
   acknowledgeOutboxDeltas,
+  drainOutbox,
   loadOutboxDeltas,
   loadSessionSnapshot,
   persistMerkleBlocks,
@@ -339,4 +340,91 @@ test('session snapshots persist and reload the last-known-good head', async () =
   const [entry] = await transport.entries('session_snapshots');
   storage.setItem(`papertrail:transport:session_snapshots:${entry.key}`, '{corrupt');
   assert.deepEqual(await loadSessionSnapshot(transport, 'snap-1'), snapshot);
+});
+
+function chained(id: string, baseHash: string, targetHash: string, createdAtMs: number): SyncDelta {
+  return { id, assessmentId: 'paper-1', baseHash, targetHash, deviceId: 'device-a', createdAtMs, ops: [{ op: 'put', path: `lines/${id}`, value: id }] };
+}
+
+test('outbox drain is gated by connectivity and heartbeat freshness', async () => {
+  const transport = await IdbTransport.open({ indexedDB: fakeIndexedDb(), storage: null });
+  await persistOutboxDeltas(transport, 'paper-1', [chained('a', 'head', 't1', 10)]);
+  let sent = 0;
+  const offline = await drainOutbox(transport, 'paper-1', { isOnline: () => false, send: async () => void (sent += 1) });
+  assert.equal(offline.skipped, 'offline');
+  assert.equal(offline.pending, 1);
+  assert.equal(sent, 0);
+
+  const stale = await drainOutbox(transport, 'paper-1', {
+    isOnline: () => true,
+    lastHeartbeatMs: 1_000,
+    heartbeatMaxAgeMs: 5_000,
+    nowMs: 60_000,
+    send: async () => void (sent += 1),
+  });
+  assert.equal(stale.skipped, 'stale-heartbeat');
+  assert.equal(sent, 0);
+
+  const fresh = await drainOutbox(transport, 'paper-1', {
+    isOnline: () => true,
+    headHash: 'head',
+    lastHeartbeatMs: 59_000,
+    heartbeatMaxAgeMs: 5_000,
+    nowMs: 60_000,
+    send: async () => void (sent += 1),
+  });
+  assert.equal(fresh.skipped, null);
+  assert.equal(sent, 1);
+  assert.equal(fresh.pending, 0);
+});
+
+test('outbox drain respects causal order and stops at a blocked delta', async () => {
+  const transport = await IdbTransport.open({ indexedDB: fakeIndexedDb(), storage: null });
+  await persistOutboxDeltas(transport, 'paper-1', [
+    chained('a', 'head', 't1', 10),
+    chained('c', 'unknown-base', 't3', 30),
+  ]);
+  const result = await drainOutbox(transport, 'paper-1', {
+    headHash: 'head',
+    send: async (batch) => ({ ackedIds: batch.map((item) => item.id) }),
+  });
+  assert.equal(result.blockedBy, 'c');
+  assert.deepEqual(result.acked, ['a']);
+  assert.equal(result.pending, 1);
+});
+
+test('outbox drain batches, survives a send failure and is idempotent', async () => {
+  const transport = await IdbTransport.open({ indexedDB: fakeIndexedDb(), storage: null });
+  await persistOutboxDeltas(transport, 'paper-1', [
+    chained('a', 'head', 't1', 10),
+    chained('b', 't1', 't2', 20),
+    chained('c', 't2', 't3', 30),
+  ]);
+  const batches: string[][] = [];
+  let calls = 0;
+  const flaky = await drainOutbox(transport, 'paper-1', {
+    headHash: 'head',
+    batchSize: 2,
+    send: async (batch) => {
+      batches.push(batch.map((item) => item.id));
+      calls += 1;
+      if (calls === 2) throw new Error('network down');
+      return { ackedIds: batch.map((item) => item.id) };
+    },
+  });
+  assert.deepEqual(batches, [['a', 'b'], ['c']]);
+  assert.deepEqual(flaky.acked, ['a', 'b']);
+  assert.equal(flaky.pending, 1);
+  assert.equal(flaky.errors.length, 1);
+
+  const retry = await drainOutbox(transport, 'paper-1', {
+    headHash: 'head',
+    send: async (batch) => ({ ackedIds: batch.map((item) => item.id) }),
+  });
+  assert.deepEqual(retry.acked, ['c']);
+  assert.equal(retry.pending, 0);
+
+  const idle = await drainOutbox(transport, 'paper-1', { send: async () => ({}) });
+  assert.equal(idle.sent, 0);
+  assert.equal(idle.pending, 0);
 });

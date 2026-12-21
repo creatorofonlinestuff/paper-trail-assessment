@@ -131,6 +131,12 @@ update the matching section above too.
 - Visual audit harness: `/?preview=next-tier` includes the Question studio view; screenshots
   `docs/visual-audit/question-studio-1440x900.png` and `docs/visual-audit/question-studio-390x844.png`
   were captured with Playwright at 1440x900 and 390x844 (zero console errors, zero horizontal overflow).
+- Variant planner + sparse gradebook: `src/lib/math/variantEngine.ts` (returnable per-student variants,
+  option orders and diagram seeds from one master seed, Cuckoo-filter dedupe, serializable state) and
+  `gradebookMatrix.ts` (CSR gradebook rows/summary, partial-page merge, corrupt-payload fallback).
+  Verify: `npx tsx --test src/lib/math/variantEngine.test.ts src/lib/math/gradebookMatrix.test.ts`.
+- Concurrent dev servers: `HMR_PORT` overrides Vite's HMR port (default 24678) so a second instance can run
+  beside another one; `PORT` still selects the HTTP port.
 
 ## Current open work
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAdminRealtimeClient, type AdminEventRecord, type AdminRealtimeStatus } from './adminRealtimeClient';
+import { createAdminRealtimeClient, publishAdminEvent, type AdminEventRecord, type AdminRealtimeStatus } from './adminRealtimeClient';
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
@@ -64,8 +64,7 @@ test('failures degrade to polling then offline after three attempts', async () =
   assert.deepEqual(statuses, ['polling', 'offline']);
 });
 
-test('start schedules with exponential backoff and stop clears the timer', async () => {
-  const timers: Array<{ handler: () => void; timeout: number }> = [];
+test('start schedules with exponential backoff and stop clears the timer', async () => {  const timers: Array<{ handler: () => void; timeout: number }> = [];
   let fetchCalls = 0;
   const client = createAdminRealtimeClient({
     fetchEvents: async () => {
@@ -98,4 +97,29 @@ test('start schedules with exponential backoff and stop clears the timer', async
   client.stop();
   assert.equal(client.status(), 'idle');
   assert.equal(client.pendingDelayMs(), null);
+});
+
+test('publishAdminEvent posts once and never throws offline', async () => {
+  const calls: Array<{ url: string; init: any }> = [];
+  const fetchImpl = (async (url: string, init: any) => {
+    calls.push({ url, init });
+    return { ok: true, json: async () => ({ event: { id: 3, channel: 'admin', action: 'role.change' } }) };
+  }) as unknown as typeof fetch;
+
+  const event = await publishAdminEvent(
+    { action: 'role.change', payload: { userUid: 'u1' } },
+    { fetchImpl, headers: { Authorization: 'Bearer token' } },
+  );
+  assert.equal(event?.id, 3);
+  assert.equal(calls[0].url, '/api/admin/events');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer token');
+  assert.equal(JSON.parse(calls[0].init.body).payload.userUid, 'u1');
+
+  const rejecting = (async () => ({ ok: false, json: async () => ({}) })) as unknown as typeof fetch;
+  assert.equal(await publishAdminEvent({ action: 'x' }, { fetchImpl: rejecting }), null);
+  const throwing = (async () => {
+    throw new Error('offline');
+  }) as unknown as typeof fetch;
+  assert.equal(await publishAdminEvent({ action: 'x' }, { fetchImpl: throwing }), null);
 });

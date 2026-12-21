@@ -39,6 +39,30 @@ export interface AdminRealtimeClient {
   pendingDelayMs(): number | null;
 }
 
+/**
+ * Publishes one admin state change to the durable ledger. Returns the stored
+ * event, or null when the caller is offline/unauthorized; callers must never
+ * fail their primary action because the notification could not be sent.
+ */
+export async function publishAdminEvent(
+  event: { channel?: string; action: string; payload?: Record<string, unknown> },
+  options: { fetchImpl?: typeof fetch; headers?: Record<string, string> } = {},
+): Promise<AdminEventRecord | null> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const response = await fetchImpl('/api/admin/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(event),
+    });
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null);
+    return payload?.event ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export const ADMIN_POLL_INTERVAL_MS = 1000;
 export const ADMIN_MAX_BACKOFF_MS = 15000;
 

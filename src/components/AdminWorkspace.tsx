@@ -25,7 +25,7 @@ import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/
 import { Button, Empty, Field, Notice } from './UI';
 import { AdminInvitesPanel, InviteRedeemCard } from './AdminInvitesPanel';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
-import { createAdminRealtimeClient, type AdminRealtimeStatus } from '../lib/adminRealtimeClient';
+import { createAdminRealtimeClient, publishAdminEvent, type AdminRealtimeStatus } from '../lib/adminRealtimeClient';
 import { getAuthHeaders } from '../lib/authHeaders';
 
 export type AdminSection = 'people' | 'appeals' | 'vault' | 'health';
@@ -1105,6 +1105,14 @@ export function AdminWorkspace({
     try {
       await workspace.assignUserRole({ userUid: person.userUid, role: draft.role, permissions, email: person.email });
       setNotice({ tone: 'success', text: `Updated ${person.displayName || person.email || person.userUid}.` });
+      void getAuthHeaders()
+        .then((headers) =>
+          publishAdminEvent(
+            { channel: 'admin', action: 'role.change', payload: { userUid: person.userUid, role: draft.role } },
+            { headers },
+          ),
+        )
+        .catch(() => {});
       await loadReal(search);
     } catch (error: any) {
       enqueue('role_change', person.userUid, { role: draft.role, permissions, email: person.email });

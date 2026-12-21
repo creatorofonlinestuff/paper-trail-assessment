@@ -24,6 +24,11 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 
 ## Architecture
 
+- `docs/modules/` - portable blueprint library. Start at `docs/modules/README.md`;
+  each self-contained `.md` carries contracts, equations, core code and test
+  invariants for one subsystem (builder/studios, psychometrics, sync,
+  exam security, curriculum/interop, pt-ui). Read the targeted blueprint
+  instead of scanning the source tree.
 - `docs/ARCHITECTURE_FAILOVER.md` - layers, Vercel topology, auth/DB failover.
 - `docs/API_CONTRACTS.md` - strict JSON payloads and error shapes.
 - `src/lib/contracts/apiContracts.ts` - Zod contracts; validate with `validateContract`.
@@ -181,6 +186,9 @@ update the matching section above too.
 - Live-session telemetry drawer: `src/components/TeacherLiveSessionDrawer.tsx` (active attempts, Firebase + PGlite
   health, FR confidence alerts, QTI 2.1 / LTI 1.3 export) shown under `/?preview=next-tier` in the Live session and
   FR grading tabs. Verify: `npm run dev` + the preview tabs, `npm run lint`.
+- Modular blueprint library: `docs/modules/README.md` indexes six code-complete `.md` modules; barrel boundaries
+  live in `src/lib/{auth,math,sync,exam,interop,curriculum}/index.ts` and `src/components/ui/index.ts`.
+  Verify: `npx tsx scripts/check-module-cycles.ts src/lib src/components/ui`.
 
 ## Current open work
 

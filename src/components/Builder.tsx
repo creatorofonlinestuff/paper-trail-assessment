@@ -180,9 +180,19 @@ import { defaultsForTypeSwitch, profileForQuestionType } from '../lib/questionTy
 import { autoRebalanceMarks, validateMarkBudget, type QuestionBudgetInput } from '../lib/markBudgetValidator';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
-import { StimulusStudio } from './StimulusStudio';
-import { DiagramStudio } from './DiagramStudio';
+import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { canonicalize } from '../lib/versions/testVersionHistory';
+import {
+  createQuestionStudioState,
+  normalizeStudioStateMap,
+  promptSpecFromQuestion,
+  questionStudioKey,
+  type QuestionStudioState,
+  type StudioStateMap,
+} from '../lib/builder/studioState';
+import { generateStudioPayload } from '../lib/builder/studioAiClient';
+import { diagramAiPayloadSchema, stimulusAiPayloadSchema } from '../lib/builder/studioSchemas';
+import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/safeLocalStore';
 import {
   MediaStimulusUploader,
   mediaLooksLikeImageLink,
@@ -345,6 +355,14 @@ export function Builder({
     },
   ]);
   const [openQuestion, setOpenQuestion] = useState(0);
+  const studioStorageKey = `papertrail:builder-studio:${String(assessment?.id || 'draft')}`;
+  const [studioStates, setStudioStates] = useState<StudioStateMap>(() =>
+    normalizeStudioStateMap(
+      readSafeJson<StudioStateMap>(defaultSafeStorage(), studioStorageKey, { schemaVersion: 1, fallback: {} }).data,
+    ),
+  );
+  const studioStatesRef = useRef<StudioStateMap>(studioStates);
+  const [studioRevision, setStudioRevision] = useState(0);
   const [sectionFilterId, setSectionFilterId] = useState<string>('all');
   const [addItemMenuOpen, setAddItemMenuOpen] = useState(false);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<{
@@ -781,6 +799,14 @@ export function Builder({
           }),
         );
         setOpenQuestion(0);
+        const storedStudio = normalizeStudioStateMap(
+          readSafeJson<StudioStateMap>(defaultSafeStorage(), `papertrail:builder-studio:${paper.id}`, {
+            schemaVersion: 1,
+            fallback: {},
+          }).data,
+        );
+        studioStatesRef.current = storedStudio;
+        setStudioStates(storedStudio);
         setAccessCode(paper.code || '');
         const p = String(paper.ib_programme || '').toLowerCase();
         if (p.includes('cambridge') || p.includes('igcse') || p.includes('a-level')) setBoard('Cambridge');
@@ -1027,6 +1053,48 @@ export function Builder({
 
   const updateQuestion = (index: number, change: Record<string, any>) =>
     setQuestions((list) => list.map((item, i) => (i === index ? { ...item, ...change } : item)));
+
+  const studioStateFor = (question: any, index: number): QuestionStudioState => {
+    const key = questionStudioKey(question, index);
+    const existing = studioStates[key];
+    if (!existing) return createQuestionStudioState(question, index);
+    const derivedPrompt = promptSpecFromQuestion(question);
+    return { ...existing, prompt: { ...derivedPrompt, difficultySeed: existing.prompt?.difficultySeed || derivedPrompt.difficultySeed } };
+  };
+
+  const commitStudioState = (key: string, next: QuestionStudioState) => {
+    const merged = { ...studioStatesRef.current, [key]: next };
+    studioStatesRef.current = merged;
+    setStudioStates(merged);
+    writeSafeJson(defaultSafeStorage(), studioStorageKey, merged, 1);
+    setStudioRevision((revision) => revision + 1);
+  };
+
+  const handleStudioGenerate = async (request: {
+    mode: 'stimulus' | 'diagram';
+    system: string;
+    user: string;
+    signal: AbortSignal;
+  }): Promise<unknown> => {
+    if (request.mode === 'stimulus') {
+      const result = await generateStudioPayload({
+        schema: stimulusAiPayloadSchema,
+        mode: request.mode,
+        system: request.system,
+        user: request.user,
+        signal: request.signal,
+      });
+      return result.data;
+    }
+    const result = await generateStudioPayload({
+      schema: diagramAiPayloadSchema,
+      mode: request.mode,
+      system: request.system,
+      user: request.user,
+      signal: request.signal,
+    });
+    return result.data;
+  };
 
   const toggleCriterion = (index: number, criterion: any) => {
     const current = questions[index].criteria || [];
@@ -3590,13 +3658,20 @@ export function Builder({
               />
               <VersionHistoryDrawer
                 assessmentId={String((form as any)?.id || 'unsaved-draft')}
-                content={canonicalize({ form, questions })}
+                content={canonicalize({ form, questions, studio: studioStates })}
                 authorName="Teacher"
+                flushToken={studioRevision}
                 onRestore={(restored) => {
                   try {
                     const parsed = JSON.parse(restored);
                     if (parsed?.form) setForm(parsed.form);
                     if (Array.isArray(parsed?.questions)) setQuestions(parsed.questions);
+                    if (parsed?.studio && typeof parsed.studio === 'object') {
+                      const normalized = normalizeStudioStateMap(parsed.studio);
+                      studioStatesRef.current = normalized;
+                      setStudioStates(normalized);
+                      writeSafeJson(defaultSafeStorage(), studioStorageKey, normalized, 1);
+                    }
                   } catch {
                     // A malformed snapshot never replaces the live draft.
                   }
@@ -4045,34 +4120,19 @@ export function Builder({
                               })()}
                             </Field>
                             {!isSection && !isContent && (
-                              <details className="question-studio-inline">
-                                <summary>
-                                  <Sparkles size={13} /> Stimulus &amp; diagram studio
-                                </summary>
-                                <div className="question-studio-inline-body">
-                                  <StimulusStudio
-                                    compact
-                                    subject={String((form as any)?.subject || 'General')}
-                                    curriculum={String((form as any)?.curriculum || (form as any)?.board || 'General')}
-                                    onApply={(draft) =>
-                                      updateQuestion(index, {
-                                        source: draft.content || question.source,
-                                        media_caption: draft.title || question.media_caption,
-                                        youtube_url: draft.videoUrl || question.youtube_url,
-                                        image_data_url: draft.videoThumbnailUrl || question.image_data_url,
-                                      })
-                                    }
-                                  />
-                                  <DiagramStudio
-                                    compact
-                                    onInsert={(svg) =>
-                                      updateQuestion(index, {
-                                        image_data_url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-                                      })
-                                    }
-                                  />
-                                </div>
-                              </details>
+                              <QuestionStudioPanel
+                                question={question}
+                                index={index}
+                                subject={String((form as any)?.subject_label || (form as any)?.subject || 'General')}
+                                curriculum={String(
+                                  (form as any)?.curriculum || (form as any)?.ib_programme || (form as any)?.board || 'General',
+                                )}
+                                state={studioStateFor(question, index)}
+                                onStateChange={(next) => commitStudioState(questionStudioKey(question, index), next)}
+                                onQuestionPatch={(patch) => updateQuestion(index, patch)}
+                                onGenerate={handleStudioGenerate}
+                                onVersionFlush={() => setStudioRevision((revision) => revision + 1)}
+                              />
                             )}
                             {!isSection && !isContent ? (
                               <div className="question-marks">

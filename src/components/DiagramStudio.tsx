@@ -1,6 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { CircleDot, Copy, GitBranch, LineChart, Plus, RotateCcw, Trash2, Zap } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CircleDot, Copy, GitBranch, LineChart, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Zap } from 'lucide-react';
 import { renderDiagramSvg, type DiagramForce, type DiagramKind, type DiagramSpec } from '../lib/diagrams/technicalDiagram';
+import { isAbortError, StudioGenerationError, StudioRequestController } from '../lib/builder/studioAiClient';
+import { diagramAiPayloadSchema, repairJsonText } from '../lib/builder/studioSchemas';
+import { applyDiagramSeed, pqFingerprint } from '../lib/builder/studioState';
+import { createPcg64, seedFromString, seedToHex } from '../lib/math/pcg64';
 import { Badge, Popover, Tabs } from './ui/pt-ui';
 import { Button, Field, Notice } from './UI';
 
@@ -36,11 +40,19 @@ function textToPoints(text: string): Array<{ x: number; y: number }> {
 
 export function DiagramStudio({
   initialSpec,
+  initialSeed,
   onInsert,
+  onGenerate,
+  onGenerated,
+  onStateChange,
   compact = false,
 }: {
   initialSpec?: DiagramSpec;
-  onInsert?: (svg: string, spec: DiagramSpec) => void;
+  initialSeed?: string;
+  onInsert?: (svg: string, spec: DiagramSpec, meta?: { seed: string; ariaTitle: string; ariaDescription: string }) => void;
+  onGenerate?: (request: { system: string; user: string; signal: AbortSignal }) => Promise<unknown>;
+  onGenerated?: (spec: DiagramSpec, seed: string) => void;
+  onStateChange?: (state: { spec: DiagramSpec; seed: string; ariaTitle: string; ariaDescription: string }) => void;
   compact?: boolean;
 }) {
   const [group, setGroup] = useState<'physics' | 'charts' | 'geometry'>(
@@ -56,9 +68,33 @@ export function DiagramStudio({
       caption: 'Resolve weight into components along and perpendicular to the plane.',
     },
   );
+  const [seed, setSeed] = useState(initialSeed || seedToHex(seedFromString(`${initialSpec?.kind || 'diagram'}:${initialSpec?.title || ''}`)));
+  const [ariaTitle, setAriaTitle] = useState(String(initialSpec?.title || 'Technical diagram'));
+  const [ariaDescription, setAriaDescription] = useState(String(initialSpec?.ariaDescription || initialSpec?.caption || ''));
+  const [describeText, setDescribeText] = useState('');
+  const [generating, setGenerating] = useState(false);
   const [notice, setNotice] = useState('');
   const [demandText, setDemandText] = useState('0, 80\n40, 40\n80, 5');
   const [supplyText, setSupplyText] = useState('0, 5\n40, 40\n80, 85');
+  const requestRef = useRef<StudioRequestController | null>(null);
+  const propagatedRef = useRef(false);
+  const initialKey = JSON.stringify({ spec: initialSpec || null, seed: initialSeed || '' });
+
+  useEffect(() => {
+    if (initialSpec) setSpec(initialSpec);
+    if (initialSeed) setSeed(initialSeed);
+    // Restores arrive as a new serialized value; local edits do not recreate it.
+  }, [initialKey]);
+
+  useEffect(() => {
+    if (!propagatedRef.current) {
+      propagatedRef.current = true;
+      return;
+    }
+    onStateChange?.({ spec, seed, ariaTitle, ariaDescription });
+  }, [spec, seed, ariaTitle, ariaDescription]);
+
+  useEffect(() => () => requestRef.current?.cancel(), []);
 
   const patch = (change: Partial<DiagramSpec>) => setSpec((current) => ({ ...current, ...change }));
   const setForce = (index: number, change: Partial<DiagramForce>) =>
@@ -72,8 +108,76 @@ export function DiagramStudio({
       { name: 'Supply', points: textToPoints(supplyText), kind: 'dashed' },
     ],
   };
-  const effectiveSpec = spec.kind === 'axes_chart' ? chartSpec : spec;
+  const effectiveSpec: DiagramSpec = {
+    ...(spec.kind === 'axes_chart' ? chartSpec : spec),
+    ariaDescription: ariaDescription || spec.caption,
+  };
   const rendered = useMemo(() => renderDiagramSvg(effectiveSpec), [effectiveSpec]);
+
+  const reRoll = () => {
+    const nextSeed = seedToHex(createPcg64(seed).nextUint64());
+    setSeed(nextSeed);
+    setSpec((current) => applyDiagramSeed(current, nextSeed));
+    setNotice('Parameters re-rolled deterministically from the new PCG64 seed.');
+  };
+
+  const generate = async () => {
+    if (!onGenerate) return;
+    if (!describeText.trim()) {
+      setNotice('Describe the diagram you want first.');
+      return;
+    }
+    const controller = requestRef.current ?? (requestRef.current = new StudioRequestController());
+    const signal = controller.begin();
+    setGenerating(true);
+    try {
+      const reply = await onGenerate({
+        system:
+          'You design deterministic technical diagrams for a school assessment builder. Return JSON only with a diagram kind and numeric parameters. Never return SVG markup or prose.',
+        user: describeText.trim(),
+        signal,
+      });
+      if (signal.aborted) return;
+      const parsed = diagramAiPayloadSchema.safeParse(repairJsonText(reply));
+      if (!parsed.success) {
+        const issues = parsed.error.issues.slice(0, 6).map((issue) => `${issue.path.join('.') || 'payload'}: ${issue.message}`);
+        setNotice(`The AI diagram needs a fix: ${issues.join('; ')}`);
+        return;
+      }
+      const payload = parsed.data;
+      const nextSeed = payload.seed && /^[0-9a-f]{1,32}$/i.test(payload.seed) ? payload.seed : seed;
+      const nextSpec: DiagramSpec = {
+        kind: payload.kind,
+        title: payload.title,
+        caption: payload.caption,
+        width: payload.width,
+        height: payload.height,
+        xLabel: payload.xLabel,
+        yLabel: payload.yLabel,
+        xUnit: payload.xUnit,
+        yUnit: payload.yUnit,
+        series: payload.series,
+        annotations: payload.annotations,
+        angleDeg: payload.angleDeg,
+        forces: payload.forces,
+        bodyLabel: payload.bodyLabel,
+        circuit: payload.circuit,
+        geometry: payload.geometry,
+        ariaDescription: payload.ariaDescription || payload.caption,
+      };
+      setSpec(nextSpec);
+      setSeed(nextSeed);
+      setAriaTitle(payload.ariaTitle || payload.title || 'Technical diagram');
+      setAriaDescription(payload.ariaDescription || payload.caption || describeText);
+      onGenerated?.(nextSpec, nextSeed);
+      setNotice('Diagram parameters generated. Adjust anything before inserting.');
+    } catch (error: any) {
+      if (isAbortError(error)) return;
+      setNotice(error instanceof StudioGenerationError ? error.message : error?.message || 'Could not generate the diagram right now.');
+    } finally {
+      if (!signal.aborted) setGenerating(false);
+    }
+  };
 
   const switchKind = (kind: DiagramKind) => {
     setNotice('');
@@ -287,6 +391,55 @@ export function DiagramStudio({
             </Field>
           )}
 
+          {onGenerate && (
+            <div className="diagram-ai-row">
+              <Field label="Describe a diagram (AI drafts the parameters, the SVG engine draws it)">
+                <input
+                  value={describeText}
+                  onChange={(event) => setDescribeText(event.target.value)}
+                  placeholder="Free-body diagram of a 2 kg block on a 30° incline with friction…"
+                  maxLength={400}
+                />
+              </Field>
+              <div className="diagram-studio-actions">
+                <Button type="button" onClick={() => void generate()} disabled={generating}>
+                  <Sparkles size={13} /> {generating ? 'Generating…' : 'Draft parameters'}
+                </Button>
+                {generating && (
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    onClick={() => {
+                      requestRef.current?.cancel();
+                      setGenerating(false);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="diagram-seed-row">
+            <Field label="PCG64 seed">
+              <input value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={32} />
+            </Field>
+            <Button type="button" variant="secondary" onClick={reRoll}>
+              <RefreshCw size={13} /> Re-roll parameters
+            </Button>
+            <Badge tone="neutral">PQ {pqFingerprint(JSON.stringify(spec)) || '—'}</Badge>
+          </div>
+
+          <div className="form-grid">
+            <Field label="ARIA title">
+              <input value={ariaTitle} onChange={(event) => setAriaTitle(event.target.value)} maxLength={160} />
+            </Field>
+            <Field label="ARIA description">
+              <textarea rows={2} value={ariaDescription} onChange={(event) => setAriaDescription(event.target.value)} maxLength={400} />
+            </Field>
+          </div>
+
           <div className="diagram-studio-actions">
             <Button type="button" variant="secondary" onClick={() => setSpec(initialSpec || { kind: 'incline', angleDeg: 30, forces: DEFAULT_FORCES })}>
               <RotateCcw size={13} /> Reset
@@ -298,7 +451,11 @@ export function DiagramStudio({
                   setNotice(rendered.issues.join(' '));
                   return;
                 }
-                onInsert?.(rendered.svg, effectiveSpec);
+                onInsert?.(rendered.svg, effectiveSpec, {
+                  seed,
+                  ariaTitle: ariaTitle || effectiveSpec.title || 'Technical diagram',
+                  ariaDescription: ariaDescription || effectiveSpec.caption || '',
+                });
               }}
               disabled={!rendered.ok}
             >

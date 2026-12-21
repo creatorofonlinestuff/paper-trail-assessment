@@ -806,6 +806,32 @@ export async function ensureDatabaseSchema(): Promise<void> {
           expires_at TIMESTAMP,
           used_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        // Keyset/covering indexes for the hot list and matrix reads.
+        `CREATE INDEX IF NOT EXISTS assessments_owner_keyset_idx ON assessments(owner_uid, updated_at DESC, id DESC);`,
+        `CREATE INDEX IF NOT EXISTS assessments_owner_created_idx ON assessments(owner_uid, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS questions_assessment_position_idx ON questions(assessment_id, position);`,
+        `CREATE INDEX IF NOT EXISTS attempts_assessment_joined_idx ON attempts(assessment_id, joined_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS attempts_student_joined_idx ON attempts(student_uid, joined_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS attempts_assessment_status_idx ON attempts(assessment_id, status);`,
+        `CREATE INDEX IF NOT EXISTS responses_attempt_idx ON responses(attempt_id);`,
+        `CREATE INDEX IF NOT EXISTS responses_student_updated_idx ON responses(student_uid, updated_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS responses_question_idx ON responses(question_id);`,
+        `CREATE INDEX IF NOT EXISTS proctoring_events_attempt_created_idx ON proctoring_events(attempt_id, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS peer_reviews_attempt_idx ON peer_reviews(attempt_id);`,
+        // Keyset pagination for the composite (updated_at, id) cursor.
+        `ALTER TABLE questions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW();`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW();`,
+        `ALTER TABLE grading_prompts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW();`,
+        `CREATE INDEX IF NOT EXISTS questions_assessment_updated_keyset_idx ON questions(assessment_id, updated_at DESC, id DESC) INCLUDE (position, label, question_type, marks);`,
+        `CREATE INDEX IF NOT EXISTS attempts_assessment_updated_keyset_idx ON attempts(assessment_id, updated_at DESC, id DESC) INCLUDE (student_uid, student_name, status, marking_status);`,
+        `CREATE INDEX IF NOT EXISTS grading_prompts_owner_updated_keyset_idx ON grading_prompts(owner_uid, updated_at DESC, id DESC) INCLUDE (title);`,
+        `CREATE OR REPLACE FUNCTION papertrail_touch_updated_at() RETURNS TRIGGER AS $$ BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $$ LANGUAGE plpgsql;`,
+        `DROP TRIGGER IF EXISTS questions_touch_updated_at ON questions;`,
+        `CREATE TRIGGER questions_touch_updated_at BEFORE UPDATE ON questions FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        `DROP TRIGGER IF EXISTS attempts_touch_updated_at ON attempts;`,
+        `CREATE TRIGGER attempts_touch_updated_at BEFORE UPDATE ON attempts FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        `DROP TRIGGER IF EXISTS grading_prompts_touch_updated_at ON grading_prompts;`,
+        `CREATE TRIGGER grading_prompts_touch_updated_at BEFORE UPDATE ON grading_prompts FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
       ];
 
       const adminPool =

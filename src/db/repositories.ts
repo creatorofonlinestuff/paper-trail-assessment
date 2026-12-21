@@ -42,6 +42,14 @@ import {
 } from '../lib/paperRandomizationEngine.ts';
 import { computeResponseDiffs } from '../lib/diffAuditEngine.ts';
 import {
+  decodeKeysetCursor,
+  keysetOrderBy,
+  keysetPredicate,
+  keysetWhere,
+  normalizeKeysetLimit,
+  toKeysetPage,
+} from './keysetPagination.ts';
+import {
   answerChangedSinceReturn,
   buildReturnReport,
   clampReturnMinutes,
@@ -391,6 +399,31 @@ export async function deleteCriterion(ownerUid: string, id: string) {
 
 /* ---------- Assessments & Questions ---------- */
 
+async function hydrateTeacherAssessments(ownerUid: string, paperRows: any[]) {
+  const paperIds = paperRows.map((paper) => paper.id);
+  if (!paperIds.length) return [];
+
+  const [qRows, aRows, subjRows] = await Promise.all([
+    db.select().from(questions).where(inArray(questions.assessmentId, paperIds)),
+    db.select().from(attempts).where(inArray(attempts.assessmentId, paperIds)),
+    db.select().from(subjects).where(eq(subjects.ownerUid, ownerUid)),
+  ]);
+
+  return paperRows.map((paper) => {
+    const paperQs = qRows.filter((q) => q.assessmentId === paper.id && isGradableQuestion({ question_type: q.questionType }));
+    const paperAttempts = aRows.filter((a) => a.assessmentId === paper.id);
+    return {
+      ...paper,
+      subjectName: subjRows.find((s) => s.id === paper.subjectId)?.name || paper.subjectLabel || 'No subject',
+      questionCount: paperQs.length,
+      totalMarks: paperQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
+      attemptCount: paperAttempts.filter((a) => a.studentUid !== paper.ownerUid && a.status !== 'joined').length,
+      joinedCount: paperAttempts.filter((a) => a.status === 'joined').length,
+      submissionCount: paperAttempts.filter((a) => a.status === 'submitted').length,
+    };
+  });
+}
+
 export async function listTeacherAssessments(ownerUid: string) {
   try {
     const paperRows = await db
@@ -398,31 +431,40 @@ export async function listTeacherAssessments(ownerUid: string) {
       .from(assessments)
       .where(eq(assessments.ownerUid, ownerUid))
       .orderBy(desc(assessments.createdAt));
-
-    const paperIds = paperRows.map((p) => p.id);
-    if (!paperIds.length) return [];
-
-    const [qRows, aRows, subjRows] = await Promise.all([
-      db.select().from(questions).where(inArray(questions.assessmentId, paperIds)),
-      db.select().from(attempts).where(inArray(attempts.assessmentId, paperIds)),
-      db.select().from(subjects).where(eq(subjects.ownerUid, ownerUid)),
-    ]);
-
-    return paperRows.map((paper) => {
-      const paperQs = qRows.filter((q) => q.assessmentId === paper.id && isGradableQuestion({ question_type: q.questionType }));
-      const paperAttempts = aRows.filter((a) => a.assessmentId === paper.id);
-      return {
-        ...paper,
-        subjectName: subjRows.find((s) => s.id === paper.subjectId)?.name || paper.subjectLabel || 'No subject',
-        questionCount: paperQs.length,
-        totalMarks: paperQs.reduce((sum, q) => sum + Number(q.marks || 0), 0),
-        attemptCount: paperAttempts.filter((a) => a.studentUid !== paper.ownerUid && a.status !== 'joined').length,
-        joinedCount: paperAttempts.filter((a) => a.status === 'joined').length,
-        submissionCount: paperAttempts.filter((a) => a.status === 'submitted').length,
-      };
-    });
+    return await hydrateTeacherAssessments(ownerUid, paperRows);
   } catch (error) {
     throw wrapDbError('list assessments', error);
+  }
+}
+
+/**
+ * Keyset page over `(updated_at, id)`: constant cost for page N and stable when
+ * papers are edited between requests.
+ */
+export async function listTeacherAssessmentsPage(
+  ownerUid: string,
+  options: { limit?: number; cursor?: string } = {},
+) {
+  try {
+    const limit = normalizeKeysetLimit(options.limit);
+    const cursor = decodeKeysetCursor(options.cursor);
+    const where = keysetWhere(
+      eq(assessments.ownerUid, ownerUid),
+      keysetPredicate({ updatedAt: assessments.updatedAt, id: assessments.id }, cursor),
+    );
+    const rows = await db
+      .select()
+      .from(assessments)
+      .where(where)
+      .orderBy(...keysetOrderBy({ updatedAt: assessments.updatedAt, id: assessments.id }))
+      .limit(limit + 1);
+    const page = toKeysetPage(rows, limit, (row) => ({
+      updatedAtMs: new Date(row.updatedAt).getTime(),
+      id: row.id,
+    }));
+    return { items: await hydrateTeacherAssessments(ownerUid, page.items), nextCursor: page.nextCursor, hasMore: page.hasMore };
+  } catch (error) {
+    throw wrapDbError('list assessments page', error);
   }
 }
 

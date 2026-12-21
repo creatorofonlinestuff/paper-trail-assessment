@@ -1,3 +1,5 @@
+import { createPcg64 } from './math/pcg64.ts';
+
 export type RandomizationMode = 'fixed' | 'shuffle' | 'ai_variants';
 
 export function hashSeed(seedStr: string): number {
@@ -300,7 +302,7 @@ export function applyPaperRandomization<T extends Record<string, any>>(
   }
 
   // Step 3: Deterministically shuffle unlocked units within each section
-  const rng = createSeededRng(`${options.seed}:order`);
+  const rng = createPcg64(`${options.seed}:order`);
   const ordered: T[] = [];
 
   for (const sec of sections) {
@@ -314,7 +316,7 @@ export function applyPaperRandomization<T extends Record<string, any>>(
       }
     });
     for (let i = unlockedUnits.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(rng() * (i + 1));
+      const j = rng.nextInt(i + 1);
       [unlockedUnits[i], unlockedUnits[j]] = [unlockedUnits[j], unlockedUnits[i]];
     }
     const arranged = [...sec.units];
@@ -333,9 +335,9 @@ export function applyPaperRandomization<T extends Record<string, any>>(
     const qId = String(item.id || item.client_id || '');
     const opts = Array.isArray(item.options) ? [...item.options] : [];
     if (shouldShuffleChoices && qType === 'mcq' && opts.length > 1 && !item.lock_choices) {
-      const choiceRng = createSeededRng(`${options.seed}:choices:${qId}`);
+      const choiceRng = createPcg64(`${options.seed}:choices:${qId}`);
       for (let i = opts.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(choiceRng() * (i + 1));
+        const j = choiceRng.nextInt(i + 1);
         [opts[i], opts[j]] = [opts[j], opts[i]];
       }
     }

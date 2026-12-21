@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CloudOff, CloudUpload, GitCompare, History, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import {
   acknowledgeDeltas,
@@ -28,6 +28,7 @@ export function VersionHistoryDrawer({
   autoRecord = true,
   historyOverride,
   initialOpen = false,
+  flushToken = 0,
 }: {
   assessmentId: string;
   content: string;
@@ -36,8 +37,11 @@ export function VersionHistoryDrawer({
   autoRecord?: boolean;
   historyOverride?: TestVersionHistory;
   initialOpen?: boolean;
+  /** Changing this token records a snapshot immediately (AI generation, restore). */
+  flushToken?: number;
 }) {
   const [open, setOpen] = useState(initialOpen);
+  const lastFlushRef = useRef(flushToken);
   const [tab, setTab] = useState<'history' | 'sync'>('history');
   const [history, setHistory] = useState<TestVersionHistory>(() => historyOverride || loadVersionHistory(assessmentId));
   const [outbox, setOutbox] = useState<SyncDelta[]>(() => loadDeltaOutbox(assessmentId));
@@ -51,20 +55,22 @@ export function VersionHistoryDrawer({
 
   useEffect(() => {
     if (!autoRecord || !content) return;
+    const flush = flushToken !== lastFlushRef.current;
+    lastFlushRef.current = flushToken;
     const timer = setTimeout(() => {
       void (async () => {
         const { history: next, duplicate } = await recordTestVersion(history, {
           content,
           author: authorName,
-          label: 'Auto-saved edit',
+          label: flush ? 'AI generation snapshot' : 'Auto-saved edit',
           assessmentId,
         });
         if (duplicate) return;
         if (persistVersionHistory(next).ok) setHistory(next);
       })();
-    }, 4000);
+    }, flush ? 0 : 4000);
     return () => clearTimeout(timer);
-  }, [content, assessmentId, authorName, autoRecord, history]);
+  }, [content, assessmentId, authorName, autoRecord, history, flushToken]);
 
   const stats = useMemo(() => versionHistoryStats(history), [history]);
   const pending = pendingSyncDeltas(outbox);

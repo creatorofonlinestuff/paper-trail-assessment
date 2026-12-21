@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Database, FlaskConical, FolderSearch, Sparkles, Table2, Wand2 } from 'lucide-react';
+import { isAbortError, StudioGenerationError, StudioRequestController } from '../lib/builder/studioAiClient';
+import { repairJsonText, stimulusAiPayloadSchema } from '../lib/builder/studioSchemas';
 import {
   applyStructureToBlueprint,
   buildOneGoStimulusPrompt,
@@ -45,16 +47,25 @@ export function StimulusStudio({
   curriculum,
   onApply,
   onGenerate,
+  onGenerated,
+  onDraftChange,
+  initialDraft,
   compact = false,
 }: {
   subject: string;
   curriculum: string;
   onApply?: (draft: StimulusDraft) => void;
-  onGenerate?: (prompt: { system: string; user: string }) => Promise<string>;
+  onGenerate?: (prompt: { system: string; user: string; signal: AbortSignal }) => Promise<unknown>;
+  onGenerated?: (draft: StimulusDraft) => void;
+  onDraftChange?: (draft: StimulusDraft) => void;
+  initialDraft?: Partial<StimulusDraft>;
   compact?: boolean;
 }) {
   const storage = useMemo(() => defaultSafeStorage(), []);
-  const [draft, setDraft] = useState<StimulusDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<StimulusDraft>({ ...EMPTY_DRAFT, ...(initialDraft || {}) });
+  const requestRef = useRef<StudioRequestController | null>(null);
+  const propagatedRef = useRef(false);
+  const initialKey = JSON.stringify(initialDraft || {});
   const [library, setLibrary] = useState<SavedPromptStructure[]>(() =>
     readSafeJson<SavedPromptStructure[]>(storage, SAVED_PROMPT_LIBRARY_KEY, {
       schemaVersion: LIBRARY_SCHEMA,
@@ -80,6 +91,21 @@ export function StimulusStudio({
   useEffect(() => {
     writeSafeJson(storage, SAVED_PROMPT_LIBRARY_KEY, library, LIBRARY_SCHEMA);
   }, [library, storage]);
+
+  useEffect(() => {
+    setDraft({ ...EMPTY_DRAFT, ...(initialDraft || {}) });
+    // Restores arrive as a new serialized value; keystrokes do not recreate it.
+  }, [initialKey]);
+
+  useEffect(() => {
+    if (!propagatedRef.current) {
+      propagatedRef.current = true;
+      return;
+    }
+    onDraftChange?.(draft);
+  }, [draft]);
+
+  useEffect(() => () => requestRef.current?.cancel(), []);
 
   const recommendations = recommendStructures(library, { subject, curriculum, topic });
 
@@ -109,16 +135,48 @@ export function StimulusStudio({
     setGeneratedPrompt(prompt.user);
     setPromptOpen(true);
     if (!onGenerate) return;
+    const controller = requestRef.current ?? (requestRef.current = new StudioRequestController());
+    const signal = controller.begin();
     setGenerating(true);
     try {
-      const reply = await onGenerate({ system: prompt.system, user: prompt.user });
+      const reply = await onGenerate({ system: prompt.system, user: prompt.user, signal });
+      if (signal.aborted) return;
+      const parsed = stimulusAiPayloadSchema.safeParse(repairJsonText(reply));
+      if (!parsed.success) {
+        const issues = parsed.error.issues.slice(0, 6).map((issue) => `${issue.path.join('.') || 'payload'}: ${issue.message}`);
+        setNoticeTone('error');
+        setNotice(`The AI draft needs a fix: ${issues.join('; ')}`);
+        return;
+      }
+      const payload = parsed.data;
+      const nextDraft: StimulusDraft = {
+        ...draft,
+        kind: payload.kind,
+        title: payload.title || draft.title,
+        content: payload.content || draft.content,
+        author: payload.author || draft.author,
+        year: payload.year || draft.year,
+        provenance: payload.provenance || draft.provenance,
+        rawData: payload.rawData || draft.rawData,
+        dataFormat: payload.dataFormat || draft.dataFormat,
+        table: payload.table?.columns.length ? payload.table : draft.table,
+      };
+      setDraft(nextDraft);
+      onGenerated?.(nextDraft);
       setNoticeTone('success');
-      setNotice(reply.slice(0, 240) || 'Stimulus generated.');
+      setNotice(
+        `Generated "${nextDraft.title || nextDraft.kind}" with ${payload.questions.length} linked question${payload.questions.length === 1 ? '' : 's'}.`,
+      );
     } catch (error: any) {
+      if (isAbortError(error)) return;
       setNoticeTone('error');
-      setNotice(error?.message || 'Could not generate the stimulus right now.');
+      setNotice(
+        error instanceof StudioGenerationError && error.issues.length
+          ? `${error.message}`
+          : error?.message || 'Could not generate the stimulus right now.',
+      );
     } finally {
-      setGenerating(false);
+      if (!signal.aborted) setGenerating(false);
     }
   };
 
@@ -315,6 +373,18 @@ export function StimulusStudio({
             <Button type="button" onClick={() => void oneGo()} disabled={generating}>
               <Sparkles size={14} /> {generating ? 'Generating…' : 'Generate Stimulus in One Go'}
             </Button>
+            {generating && (
+              <Button
+                type="button"
+                variant="quiet"
+                onClick={() => {
+                  requestRef.current?.cancel();
+                  setGenerating(false);
+                }}
+              >
+                Cancel
+              </Button>
+            )}
           </div>
 
           <div className="stimulus-validation">

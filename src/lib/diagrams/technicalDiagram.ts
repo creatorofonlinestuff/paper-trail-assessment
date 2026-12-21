@@ -36,6 +36,8 @@ export interface DiagramSpec {
   kind: DiagramKind;
   title?: string;
   caption?: string;
+  /** Accessible long description rendered as <desc> and aria-describedby. */
+  ariaDescription?: string;
   width?: number;
   height?: number;
   xLabel?: string;
@@ -280,9 +282,11 @@ export function renderDiagramSvg(spec: DiagramSpec): DiagramRenderResult {
     return { ok: false, svg: '', width, height, issues };
   }
 
+  const ariaDescription = String(spec.ariaDescription || '').trim();
   const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="auto" role="img" aria-label="${escapeXml(spec.title || spec.caption || spec.kind.replace(/_/g, ' '))}" style="color: var(--ink, #1f1a16); background: var(--surface, transparent); font-family: var(--ui-font, system-ui)">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeXml(spec.title || spec.caption || spec.kind.replace(/_/g, ' '))}"${ariaDescription ? ' aria-describedby="diagram-desc"' : ''} style="color: var(--ink, #1f1a16); background: var(--surface, transparent); font-family: var(--ui-font, system-ui); height: auto; max-width: 100%">`,
     `<title>${escapeXml(spec.title || spec.caption || spec.kind)}</title>`,
+    ariaDescription ? `<desc id="diagram-desc">${escapeXml(ariaDescription)}</desc>` : '',
     spec.title ? `<text x="${width / 2}" y="26" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">${escapeXml(spec.title)}</text>` : '',
     body,
     spec.caption && spec.kind !== 'conical_pendulum'

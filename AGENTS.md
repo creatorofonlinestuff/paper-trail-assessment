@@ -110,6 +110,27 @@ update the matching section above too.
 - Test version history + IT sync: `src/lib/versions/testVersionHistory.ts` (SHA-256 Merkle DAG, Rabin chunks,
   immutable restore, delta outbox merge/ack), UI `VersionHistoryDrawer.tsx`, wired into `Builder.tsx`.
   Verify: `npx tsx --test src/lib/versions/testVersionHistory.test.ts`.
+- Builder question studio: `src/lib/builder/studioState.ts` (prompt/stimulus/diagram layers, Rabin block refs,
+  PQ fingerprint, PCG64 diagram seeds, ARIA), `studioAiClient.ts` (abort, 3-attempt backoff, Zod repair) and
+  `studioSchemas.ts`. UI `QuestionStudioPanel.tsx` inside every Builder question card; AI route
+  `/api/ai/studio-generate`. Studio state persists per assessment in safeLocalStore and is included in the
+  version-history content, so a restore rehydrates all three layers atomically.
+  Verify: `npx tsx --test "src/lib/builder/*.test.ts"`.
+- Deterministic math core: `src/lib/math/pcg64.ts` (PCG-XSL-RR-128/64, Lemire bounded ints),
+  `cuckooFilter.ts` (4-slot buckets, 12/16-bit fingerprints, base64url), `csrMatrix.ts` (CSR encode/decode,
+  O(1) row slices, binary-search cells) and `adaptiveEngine.ts` (Glicko-2, 3PL IRT, KL selection, FSRS).
+  CSR is returned by `/api/cloud/assessments/:id/matrix` with `X-Grading-Matrix-Encoding: csr-v1`; PCG64 now
+  drives paper option/order shuffles and diagram parameter re-rolls.
+  Verify: `npx tsx --test "src/lib/math/*.test.ts"`.
+- Offline transport: `src/lib/sync/idbTransport.ts` (IndexedDB stores for merkle blocks, delta outbox and
+  session snapshots; safeLocalStore fallback; idempotent causal drain with online/heartbeat gating).
+  Verify: `npx tsx --test src/lib/sync/idbTransport.test.ts`.
+- Keyset pagination: `src/db/keysetPagination.ts`; `/api/cloud/assessments?limit=&cursor=` pages on
+  `(updated_at, id)` and `?view=lean` returns projection DTOs. Composite indexes live in `src/db/index.ts`
+  and `src/db/schema.ts`. Verify: `npx tsx --test src/db/keysetPagination.test.ts`.
+- Visual audit harness: `/?preview=next-tier` includes the Question studio view; screenshots
+  `docs/visual-audit/question-studio-1440x900.png` and `docs/visual-audit/question-studio-390x844.png`
+  were captured with Playwright at 1440x900 and 390x844 (zero console errors, zero horizontal overflow).
 
 ## Current open work
 

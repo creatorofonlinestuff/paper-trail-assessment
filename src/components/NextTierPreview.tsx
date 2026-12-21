@@ -19,8 +19,10 @@ import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { MarkBudgetPanel } from './MarkBudgetPanel';
 import { StimulusStudio } from './StimulusStudio';
 import { DiagramStudio } from './DiagramStudio';
+import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
 import type { TestVersionHistory } from '../lib/versions/testVersionHistory';
+import { createQuestionStudioState, type QuestionStudioState } from '../lib/builder/studioState';
 import { Tabs } from './ui/pt-ui';
 
 const NOW = Date.now();
@@ -142,9 +144,25 @@ function buildStubWorkspace(): WorkspaceClient {
   return stub as unknown as WorkspaceClient;
 }
 
+const studioQuestion = {
+  id: 'preview_q1',
+  label: '1',
+  prompt: 'A 2 kg block rests on a 30° incline. Draw and label the forces acting on the block.',
+  source:
+    'A 2 kg block is held at rest on a frictionless incline of 30°. The surface is smooth and the block is released from the top of a 1.2 m ramp.',
+  marks: 4,
+  question_type: 'structured',
+  bloom_level: 'Apply',
+  criteria: [{ descriptor: 'Weight resolved into components' }, { descriptor: 'Normal reaction perpendicular to the plane' }],
+  answer_key: 'N perpendicular to the plane; mg vertically down; components mg sin θ and mg cos θ.',
+};
+
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
-  const [view, setView] = useState<'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions'>('versions');
+  const [view, setView] = useState<
+    'appeals' | 'plan' | 'command' | 'moderation' | 'budget' | 'stimulus' | 'diagram' | 'versions' | 'studio'
+  >('studio');
+  const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const previewHistory: TestVersionHistory = {
     assessmentId: assessment.id,
     head: 'ver_3',
@@ -187,6 +205,7 @@ export function NextTierPreview() {
         value={view}
         onChange={setView}
         items={[
+          { id: 'studio', label: 'Question studio' },
           { id: 'versions', label: 'Version history' },
           { id: 'diagram', label: 'Diagram studio' },
           { id: 'stimulus', label: 'Stimulus studio' },
@@ -197,6 +216,38 @@ export function NextTierPreview() {
           { id: 'moderation', label: 'Moderation queue' },
         ]}
       />
+      {view === 'studio' && (
+        <div className="section-card">
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">BUILDER QUESTION CARD</div>
+              <h2>Prompt · Stimulus · Diagram</h2>
+              <p>Development harness for the three-layer studio and its Merkle-DAG history.</p>
+            </div>
+          </div>
+          <QuestionStudioPanel
+            question={studioQuestion}
+            index={0}
+            subject="Physics"
+            curriculum="IB DP"
+            state={studioState}
+            onStateChange={setStudioState}
+            onQuestionPatch={() => {}}
+            onGenerate={async () => {
+              throw new Error('AI generation needs the live server and an API key.');
+            }}
+            onVersionFlush={() => {}}
+          />
+          <VersionHistoryDrawer
+            assessmentId={assessment.id}
+            content={JSON.stringify(studioState)}
+            authorName="Ms. Rao"
+            autoRecord={false}
+            historyOverride={previewHistory}
+            onRestore={() => {}}
+          />
+        </div>
+      )}
       {view === 'budget' && (
         <div className="section-card">
           <div className="section-heading">

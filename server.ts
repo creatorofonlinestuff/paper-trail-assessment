@@ -40,6 +40,8 @@ import {
 } from './src/lib/boardSynthesisEngine.ts';
 import { buildBoardAuthenticityDirective } from './src/lib/boardAuthenticity.ts';
 import { generateAssessmentImage } from './src/server/imageGenerationService.ts';
+import { diagramAiPayloadSchema, stimulusAiPayloadSchema } from './src/lib/builder/studioSchemas.ts';
+import { buildCsr, csrStats } from './src/lib/math/csrMatrix.ts';
 import { runPythonScript } from './src/server/pythonRuntime.ts';
 import { selectMediaForQuestions } from './src/server/mediaSelectivity.ts';
 import {
@@ -232,6 +234,7 @@ import {
   listStudyCards,
   listTeacherAssessmentMessages,
   listTeacherAssessments,
+  listTeacherAssessmentsPage,
   listTeacherSubjectsAndCriteria,
   lookupAssessmentByCode,
   lookupAssessmentSebConfig,
@@ -381,6 +384,29 @@ function toAssessmentDto(a: any) {
     focus_lock_enabled: a.focusLockEnabled === undefined ? true : Boolean(a.focusLockEnabled),
     max_focus_warnings: Number(a.maxFocusWarnings ?? 3),
     block_clipboard: a.blockClipboard === undefined ? true : Boolean(a.blockClipboard),
+    question_count: a.questionCount ?? undefined,
+    total_marks: a.totalMarks ?? undefined,
+    attempt_count: a.attemptCount ?? undefined,
+    joined_count: a.joinedCount ?? undefined,
+    submission_count: a.submissionCount ?? undefined,
+    created_at: a.createdAt,
+    updated_at: a.updatedAt,
+  };
+}
+
+/** Ultra-lean list projection: no stimulus blobs, SVG markup or attempt logs. */
+function toAssessmentSummaryDto(a: any) {
+  return {
+    id: a.id,
+    title: a.title,
+    status: a.status,
+    code: a.code,
+    subject_label: a.subjectLabel || '',
+    subject_name: a.subjectName || a.subjectLabel || 'No subject',
+    topic: a.topic || '',
+    grade: a.grade || '',
+    duration_minutes: a.durationMinutes,
+    practice_only: Boolean(a.practiceOnly),
     question_count: a.questionCount ?? undefined,
     total_marks: a.totalMarks ?? undefined,
     attempt_count: a.attemptCount ?? undefined,
@@ -4937,6 +4963,158 @@ async function startServer() {
     }
   });
 
+  /* ---------- Builder studio generation (structured JSON, deterministic render) ---------- */
+  app.post('/api/ai/studio-generate', async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'diagram' ? 'diagram' : 'stimulus';
+      const user = String(req.body?.user || '').trim();
+      if (!user) {
+        res.status(400).json({ error: 'Describe what to generate first.' });
+        return;
+      }
+      const system = String(req.body?.system || '').slice(0, 6000);
+      const seed = String(req.body?.seed || '').slice(0, 64);
+      const ai = createGeminiClient();
+      const isStimulus = mode === 'stimulus';
+
+      const forceSchema = {
+        type: Type.OBJECT,
+        properties: {
+          label: { type: Type.STRING },
+          angleDeg: { type: Type.NUMBER },
+          magnitude: { type: Type.NUMBER },
+        },
+        required: ['label', 'angleDeg', 'magnitude'],
+      };
+      const pointSchema = {
+        type: Type.OBJECT,
+        properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+        required: ['x', 'y'],
+      };
+      const stimulusSchema = {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          kind: { type: Type.STRING },
+          content: { type: Type.STRING },
+          author: { type: Type.STRING },
+          year: { type: Type.STRING },
+          provenance: { type: Type.STRING },
+          rawData: { type: Type.STRING },
+          dataFormat: { type: Type.STRING },
+          table: {
+            type: Type.OBJECT,
+            properties: {
+              columns: { type: Type.ARRAY, items: { type: Type.STRING } },
+              rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
+            },
+            required: ['columns', 'rows'],
+          },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                stem: { type: Type.STRING },
+                type: { type: Type.STRING },
+                marks: { type: Type.NUMBER },
+                rubric: { type: Type.STRING },
+              },
+              required: ['stem', 'type', 'marks', 'rubric'],
+            },
+          },
+        },
+        required: ['title', 'kind', 'content', 'questions'],
+      };
+      const diagramSchema = {
+        type: Type.OBJECT,
+        properties: {
+          kind: { type: Type.STRING },
+          title: { type: Type.STRING },
+          caption: { type: Type.STRING },
+          xLabel: { type: Type.STRING },
+          yLabel: { type: Type.STRING },
+          xUnit: { type: Type.STRING },
+          yUnit: { type: Type.STRING },
+          angleDeg: { type: Type.NUMBER },
+          bodyLabel: { type: Type.STRING },
+          forces: { type: Type.ARRAY, items: forceSchema },
+          series: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                kind: { type: Type.STRING },
+                points: { type: Type.ARRAY, items: pointSchema },
+              },
+              required: ['name', 'points'],
+            },
+          },
+          circuit: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: { kind: { type: Type.STRING }, label: { type: Type.STRING } },
+              required: ['kind', 'label'],
+            },
+          },
+          geometry: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                kind: { type: Type.STRING },
+                label: { type: Type.STRING },
+                x: { type: Type.NUMBER },
+                y: { type: Type.NUMBER },
+                w: { type: Type.NUMBER },
+                h: { type: Type.NUMBER },
+                r: { type: Type.NUMBER },
+              },
+              required: ['kind'],
+            },
+          },
+          ariaTitle: { type: Type.STRING },
+          ariaDescription: { type: Type.STRING },
+          seed: { type: Type.STRING },
+        },
+        required: ['kind', 'title', 'caption'],
+      };
+
+      const response = await generateWithFallback(ai, {
+        contents: `${seed ? `Deterministic seed: ${seed}\n` : ''}${user.slice(0, 12000)}`,
+        systemInstruction:
+          `You are Papertrail's assessment studio. Return one JSON object that matches the provided schema exactly. ` +
+          `Never include SVG markup, HTML, scripts or prose outside the JSON. For diagrams, emit only numeric parameters and accessible text - the deterministic SVG engine draws the figure.\n\n` +
+          system,
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: isStimulus ? stimulusSchema : diagramSchema,
+      });
+
+      const raw = extractJsonFromText(response.text || '{}');
+      if (isStimulus) {
+        const parsed = stimulusAiPayloadSchema.safeParse(raw);
+        if (!parsed.success || (!parsed.data.content && !parsed.data.questions.length)) {
+          res.status(502).json({ error: 'The AI did not return a usable stimulus. Try a more specific topic.' });
+          return;
+        }
+        res.json({ payload: parsed.data, mode });
+        return;
+      }
+      const parsed = diagramAiPayloadSchema.safeParse(raw);
+      if (!parsed.success) {
+        res.status(502).json({ error: 'The AI did not return usable diagram parameters.' });
+        return;
+      }
+      res.json({ payload: parsed.data, mode });
+    } catch (error) {
+      const formatted = formatGeminiError(error, 'Studio generation failed.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   /* ---------- Multi-File Document/Image Analyzer, Decisions API & Accessible Text Translator ---------- */
 
   app.post('/api/ai/analyze-file', async (req, res) => {
@@ -5457,8 +5635,18 @@ async function startServer() {
   app.get('/api/cloud/assessments', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const practiceOnly = req.query.practice_only === 'true';
+      const lean = req.query.view === 'lean';
+      const project = (rows: any[]) => rows.map(lean ? toAssessmentSummaryDto : toAssessmentDto);
+      if (!practiceOnly && (req.query.cursor || req.query.limit)) {
+        const page = await listTeacherAssessmentsPage(req.uid!, {
+          limit: Number(req.query.limit) || undefined,
+          cursor: String(req.query.cursor || ''),
+        });
+        res.json({ assessments: project(page.items), next_cursor: page.nextCursor, has_more: page.hasMore });
+        return;
+      }
       const rows = practiceOnly ? await listPracticePapers(req.uid!) : await listTeacherAssessments(req.uid!);
-      res.json({ assessments: rows.map(toAssessmentDto) });
+      res.json({ assessments: project(rows) });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || 'Failed to load assessments.' });
     }
@@ -5587,9 +5775,43 @@ async function startServer() {
         res.status(404).json({ error: 'Assessment not found.' });
         return;
       }
+      const studentIds = [...new Set(data.attempts.map((attempt: any) => String(attempt.studentUid)))].sort();
+      const questionIds = data.questions.map((question: any) => String(question.id));
+      const studentIndex = new Map(studentIds.map((id, index) => [id, index]));
+      const questionIndex = new Map(questionIds.map((id, index) => [id, index]));
+      const attemptStudent = new Map(data.attempts.map((attempt: any) => [String(attempt.id), String(attempt.studentUid)]));
+      const latestCell = new Map<string, { value: number; updatedAt: number }>();
+      for (const response of data.responses) {
+        const marks = Number(response.marksAwarded);
+        if (response.marksAwarded == null || !Number.isFinite(marks)) continue;
+        const student = String(response.studentUid || attemptStudent.get(String(response.attemptId)) || '');
+        if (!studentIndex.has(student) || !questionIndex.has(String(response.questionId))) continue;
+        const key = `${student}|${response.questionId}`;
+        const updatedAt = new Date(response.updatedAt || 0).getTime() || 0;
+        const previous = latestCell.get(key);
+        if (!previous || updatedAt >= previous.updatedAt) latestCell.set(key, { value: marks, updatedAt });
+      }
+      const csr = buildCsr(
+        [...latestCell.entries()].map(([key, cell]) => {
+          const [student, question] = key.split('|');
+          return { row: studentIndex.get(student)!, col: questionIndex.get(question)!, value: cell.value };
+        }),
+        { rows: studentIds.length, cols: questionIds.length, rowIds: studentIds, colIds: questionIds },
+      );
+      res.setHeader('X-Grading-Matrix-Encoding', 'csr-v1');
       res.json({
         assessment: toAssessmentDto(data.assessment),
-        questions: data.questions.map(toQuestionDto),
+        questions:
+          req.query.view === 'lean'
+            ? data.questions.map((question: any) => ({
+                id: question.id,
+                position: question.position,
+                label: question.label,
+                question_type: question.questionType,
+                marks: Number(question.marks ?? 0),
+              }))
+            : data.questions.map(toQuestionDto),
+        matrix: { envelope: 'csr-v1', generated_at: new Date().toISOString(), data: csr, stats: csrStats(csr) },
         criteria: data.criteria.map(toCriterionDto),
         attempts: data.attempts.map(toAttemptDto),
         responses: data.responses.map((r) => ({

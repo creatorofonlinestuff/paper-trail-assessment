@@ -28575,3 +28575,28 @@ button:disabled {
   .diagram-force-row { grid-template-columns: 1fr 64px 64px 30px; }
 }
 
+/* Question studio: prompt / stimulus / diagram layers */
+.question-studio-panel {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper);
+}
+.question-studio-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.question-studio-summary > span:first-child { display: inline-flex; align-items: center; gap: 5px; font-weight: 650; font-size: 12px; }
+.question-studio-summary .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.question-studio-prompt { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.question-studio-actions, .diagram-seed-row, .diagram-ai-row {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; min-width: 0;
+}
+.diagram-seed-row > .field, .diagram-ai-row > .field { flex: 1 1 220px; min-width: 0; }
+.diagram-seed-row .badge { align-self: center; }
+.question-studio-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+.question-studio-panel .stimulus-studio, .question-studio-panel .diagram-studio { min-width: 0; }
+.question-studio-panel input, .question-studio-panel textarea, .question-studio-panel select { max-width: 100%; }
+@media (max-width: 640px) {
+  .question-studio-panel { padding: 10px; border-radius: 12px; }
+  .question-studio-panel .stimulus-editor-grid,
+  .question-studio-panel .diagram-studio-grid { grid-template-columns: minmax(0, 1fr); }
+  .question-studio-panel .tabs, .question-studio-panel .tab-list { flex-wrap: wrap; }
+  .diagram-seed-row > .field, .diagram-ai-row > .field { flex: 1 1 100%; }
+}
+

@@ -2,6 +2,7 @@ import { relations } from 'drizzle-orm';
 import {
   boolean,
   doublePrecision,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -105,7 +106,10 @@ export const assessments = pgTable('assessments', {
   blockClipboard: boolean('block_clipboard').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('assessments_owner_keyset_idx').on(table.ownerUid, table.updatedAt, table.id),
+  index('assessments_owner_created_idx').on(table.ownerUid, table.createdAt),
+]);
 
 export const questions = pgTable('questions', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -139,7 +143,11 @@ export const questions = pgTable('questions', {
   criteriaJson: jsonb('criteria_json').$type<Array<{ criterion_id: string; max_marks: number }>>().notNull().default([]),
   answerKey: text('answer_key').notNull().default(''),
   explanation: text('explanation').notNull().default(''),
-});
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('questions_assessment_position_idx').on(table.assessmentId, table.position),
+  index('questions_assessment_updated_keyset_idx').on(table.assessmentId, table.updatedAt, table.id),
+]);
 
 export const attempts = pgTable('attempts', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -167,7 +175,13 @@ export const attempts = pgTable('attempts', {
   pausedRemainingSeconds: integer('paused_remaining_seconds'),
   aiReportJson: jsonb('ai_report_json').$type<Record<string, any> | null>(),
   markingStatus: text('marking_status').notNull().default('pending'),
-});
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('attempts_assessment_joined_idx').on(table.assessmentId, table.joinedAt),
+  index('attempts_student_joined_idx').on(table.studentUid, table.joinedAt),
+  index('attempts_assessment_status_idx').on(table.assessmentId, table.status),
+  index('attempts_assessment_updated_keyset_idx').on(table.assessmentId, table.updatedAt, table.id),
+]);
 
 export const responses = pgTable(
   'responses',
@@ -189,7 +203,12 @@ export const responses = pgTable(
     feedback: text('feedback').notNull().default(''),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('responses_attempt_question_idx').on(table.attemptId, table.questionId)],
+  (table) => [
+    uniqueIndex('responses_attempt_question_idx').on(table.attemptId, table.questionId),
+    index('responses_attempt_idx').on(table.attemptId),
+    index('responses_student_updated_idx').on(table.studentUid, table.updatedAt),
+    index('responses_question_idx').on(table.questionId),
+  ],
 );
 
 export const peerReviews = pgTable(
@@ -220,6 +239,7 @@ export const peerReviews = pgTable(
   },
   (table) => [
     uniqueIndex('peer_reviews_attempt_question_reviewer_idx').on(table.attemptId, table.questionId, table.reviewerUid),
+    index('peer_reviews_attempt_idx').on(table.attemptId),
   ],
 );
 
@@ -266,7 +286,8 @@ export const gradingPrompts = pgTable('grading_prompts', {
   title: text('title').notNull(),
   promptText: text('prompt_text').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [index('grading_prompts_owner_updated_keyset_idx').on(table.ownerUid, table.updatedAt, table.id)]);
 
 export const proctoringEvents = pgTable('proctoring_events', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -281,7 +302,7 @@ export const proctoringEvents = pgTable('proctoring_events', {
   durationSeconds: integer('duration_seconds').notNull().default(0),
   detail: text('detail').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [index('proctoring_events_attempt_created_idx').on(table.attemptId, table.createdAt)]);
 
 export const aiTrainingExamples = pgTable('ai_training_examples', {
   id: uuid('id').primaryKey().defaultRandom(),

@@ -168,6 +168,10 @@ update the matching section above too.
 - Visual audit: `docs/visual-audit/adaptive-exam-desktop-1440.png` and `adaptive-exam-mobile-390.png` were captured
   with Playwright after a live start -> answer -> reload/resume -> submit flow (zero console errors, zero
   horizontal overflow, no answer keys in the captured network payloads).
+- Durable cloud mirror: `src/lib/sync/firebaseBridge.ts` writes committed Merkle blocks, delta-CRDT packets and
+  session snapshots to the IndexedDB transport first, then mirrors them to namespaced Firestore collections and
+  hydrates a cold start back from them (independent per-collection failure handling, mirrored acks).
+  Verify: `npx tsx --test src/lib/sync/firebaseBridge.test.ts`.
 
 ## Current open work
 

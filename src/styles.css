@@ -28911,3 +28911,209 @@ button:disabled {
 .admin-tcc__bar { flex: 1; min-height: 4px; border-radius: 3px 3px 1px 1px; background: linear-gradient(180deg, var(--action), color-mix(in srgb, var(--action) 45%, var(--surface))); transition: height 180ms ease; }
 .admin-tcc__meta { font-size: 0.62rem; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
+/* ---------------------------------------------------------------------------
+ * Tactile interaction layer: fast, consistent feedback everywhere.
+ * ------------------------------------------------------------------------- */
+:root {
+  --pt-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --pt-fast: 150ms;
+}
+
+button,
+[role='button'],
+.admin-ws-tab,
+.pt-palette-option,
+a {
+  transition:
+    color var(--pt-fast) var(--pt-ease),
+    background-color var(--pt-fast) var(--pt-ease),
+    border-color var(--pt-fast) var(--pt-ease),
+    box-shadow var(--pt-fast) var(--pt-ease),
+    transform var(--pt-fast) var(--pt-ease),
+    opacity var(--pt-fast) var(--pt-ease);
+}
+
+button:not(:disabled):active,
+[role='button']:not([aria-disabled='true']):active {
+  transform: translateY(1px);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+button:disabled { cursor: not-allowed; opacity: 0.55; }
+
+.admin-ws-card,
+.ai-palette-card,
+.palette-entry-card {
+  transition:
+    transform var(--pt-fast) var(--pt-ease),
+    box-shadow var(--pt-fast) var(--pt-ease),
+    border-color var(--pt-fast) var(--pt-ease);
+}
+
+.admin-ws-card:hover,
+.ai-palette-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 34px -22px rgba(0, 0, 0, 0.55);
+}
+
+.modal-backdrop { animation: pt-fade-in 140ms ease; }
+.modal-dialog,
+.pt-modal-sheet { animation: pt-sheet-in 180ms var(--pt-ease); }
+
+@keyframes pt-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pt-sheet-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+.pt-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--soft) 80%, transparent) 25%,
+    color-mix(in srgb, var(--line) 45%, transparent) 37%,
+    color-mix(in srgb, var(--soft) 80%, transparent) 63%
+  );
+  background-size: 400% 100%;
+  animation: pt-shimmer 1.4s ease infinite;
+}
+
+.pt-skeleton--row { height: 44px; width: 100%; }
+
+@keyframes pt-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+/* Blind test card in the builder */
+.blind-test-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.7rem 0.8rem;
+  background: color-mix(in srgb, var(--soft) 55%, transparent);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.blind-test-card.is-armed {
+  border-color: color-mix(in srgb, var(--action) 60%, var(--line));
+  background: color-mix(in srgb, var(--action) 6%, var(--soft));
+}
+
+.blind-test-card-head { display: flex; align-items: flex-start; gap: 0.6rem; }
+.blind-test-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--action) 14%, transparent);
+  color: var(--action);
+  flex: none;
+}
+.blind-test-card-copy { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.blind-test-card-copy strong { font-size: 0.82rem; }
+.blind-test-card-copy p { margin: 0; font-size: 0.7rem; color: var(--muted); line-height: 1.35; }
+
+.blind-test-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  margin-top: 0.55rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.blind-test-rules span { display: inline-flex; align-items: center; gap: 0.3rem; }
+
+/* Variant rigor audit */
+.custom-gen-audit {
+  display: grid;
+  gap: 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.65rem 0.75rem;
+  background: color-mix(in srgb, var(--soft) 55%, transparent);
+}
+.custom-gen-audit.is-ok { border-color: color-mix(in srgb, var(--green, #2f9e6b) 55%, var(--line)); }
+.custom-gen-audit.is-blocked {
+  border-color: color-mix(in srgb, var(--danger, #c0392b) 55%, var(--line));
+  background: color-mix(in srgb, var(--danger, #c0392b) 6%, var(--soft));
+}
+.custom-gen-audit-head { display: flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; }
+.custom-gen-audit-head em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--action) 14%, transparent);
+}
+.custom-gen-audit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 0.4rem; }
+.custom-gen-audit-grid span { display: grid; gap: 1px; font-size: 0.64rem; color: var(--muted); }
+.custom-gen-audit-grid strong { font-size: 0.85rem; color: var(--ink); }
+.custom-gen-audit ul { margin: 0; padding-left: 1rem; font-size: 0.7rem; color: var(--danger, #c0392b); display: grid; gap: 2px; }
+
+/* Admin blind-test view */
+.admin-blind-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.25rem 0.6rem;
+  background: var(--soft);
+}
+.admin-blind-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.7rem; }
+.admin-blind-card { display: grid; gap: 0.5rem; }
+.admin-blind-card header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.admin-blind-status {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--muted);
+}
+.admin-blind-status.is-open {
+  color: var(--green, #2f9e6b);
+  border-color: color-mix(in srgb, var(--green, #2f9e6b) 45%, var(--line));
+}
+.admin-blind-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem 0.7rem; margin: 0; }
+.admin-blind-card dl div { display: grid; gap: 1px; }
+.admin-blind-card dt { font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.admin-blind-card dd { margin: 0; font-size: 0.72rem; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop,
+  .modal-dialog,
+  .pt-modal-sheet,
+  .pt-skeleton {
+    animation: none;
+  }
+  button,
+  [role='button'],
+  .admin-ws-card,
+  .ai-palette-card {
+    transition: none;
+  }
+}
+

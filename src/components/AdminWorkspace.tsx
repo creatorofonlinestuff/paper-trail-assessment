@@ -28,7 +28,7 @@ import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { createAdminRealtimeClient, publishAdminEvent, type AdminRealtimeStatus } from '../lib/adminRealtimeClient';
 import { getAuthHeaders } from '../lib/authHeaders';
 
-export type AdminSection = 'people' | 'appeals' | 'vault' | 'health';
+export type AdminSection = 'people' | 'appeals' | 'vault' | 'blind' | 'health';
 
 export interface AdminPerson {
   userUid: string;
@@ -170,6 +170,7 @@ const SECTIONS: Array<{ id: AdminSection; label: string }> = [
   { id: 'people', label: 'People & roles' },
   { id: 'appeals', label: 'Appeals & integrity' },
   { id: 'vault', label: 'Exam vault' },
+  { id: 'blind', label: 'Blind tests' },
   { id: 'health', label: 'Insights & health' },
 ];
 
@@ -992,6 +993,99 @@ function ClaimAdminCard({ workspace, onClaimed }: { workspace: WorkspaceClient; 
 }
 
 /* ------------------------------------------------------------------ */
+/* Blind tests (metadata only)                                         */
+/* ------------------------------------------------------------------ */
+
+function BlindTestsSection() {
+  const [tests, setTests] = useState<any[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const response = await fetch('/api/admin/blind-tests', { headers });
+        const payload = await response.json().catch(() => null);
+        if (!alive) return;
+        if (!response.ok || !payload?.ok) {
+          setState('error');
+          return;
+        }
+        setTests(Array.isArray(payload.blindTests) ? payload.blindTests : []);
+        setState('ready');
+      } catch {
+        if (alive) setState('error');
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return (
+    <section className="admin-ws-section">
+      <div className="admin-ws-section-head">
+        <div>
+          <h2>Blind tests</h2>
+          <p>
+            Operational metadata only. Question contents stay sealed from administrators by design and are never
+            returned by this view.
+          </p>
+        </div>
+        <span className="admin-blind-lock">
+          <LockKeyhole size={13} /> Contents sealed
+        </span>
+      </div>
+      {state === 'loading' && <div className="pt-skeleton pt-skeleton--row" aria-label="Loading blind tests" />}
+      {state === 'error' && (
+        <Empty
+          title="Blind test metadata unavailable"
+          text="The admin endpoint could not be reached. Nothing about the paper contents is cached here."
+        />
+      )}
+      {state === 'ready' && tests.length === 0 && (
+        <Empty
+          title="No blind tests yet"
+          text="When a teacher arms Blind Test Mode, the test appears here as sealed metadata."
+        />
+      )}
+      {state === 'ready' && tests.length > 0 && (
+        <div className="admin-blind-grid">
+          {tests.map((entry) => (
+            <article key={entry.id} className="admin-ws-card admin-blind-card">
+              <header>
+                <strong>{entry.title}</strong>
+                <span className={`admin-blind-status is-${entry.status}`}>{entry.status}</span>
+              </header>
+              <dl>
+                <div>
+                  <dt>Owner</dt>
+                  <dd>{entry.ownerUid || 'Unknown teacher'}</dd>
+                </div>
+                <div>
+                  <dt>Starts</dt>
+                  <dd>{entry.scheduledStartAt ? new Date(entry.scheduledStartAt).toLocaleString() : 'On demand'}</dd>
+                </div>
+                <div>
+                  <dt>Duration</dt>
+                  <dd>{entry.durationMinutes || '—'} min</dd>
+                </div>
+                <div>
+                  <dt>Participants</dt>
+                  <dd>{entry.participants}</dd>
+                </div>
+              </dl>
+              <p className="muted small-note">{entry.note}</p>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Workspace shell                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -1302,6 +1396,7 @@ export function AdminWorkspace({
               unlockMessage={unlockMessage}
             />
           )}
+          {section === 'blind' && <BlindTestsSection />}
           {section === 'health' && <InsightsSection analytics={analytics} />}
 
           {outbox.length > 0 && (

@@ -90,6 +90,25 @@ function fakeQuery(): { query: AdminEventQuery; calls: Array<{ text: string; par
         ],
       };
     }
+    if (/FROM assessments a/.test(text)) {
+      return {
+        rows: [
+          {
+            id: 'paper-1',
+            title: 'Blind Biology Mock',
+            owner_uid: 'teacher-1',
+            status: 'open',
+            seal_until_start: true,
+            scheduled_start_at: null,
+            duration_minutes: 90,
+            attempt_limit: 1,
+            participants: 12,
+            instructions: 'SECRET INSTRUCTIONS',
+            questions: [{ prompt: 'SECRET QUESTION', answer_key: 'SECRET KEY' }],
+          },
+        ],
+      };
+    }
     if (/FROM admin_events/.test(text)) return { rows: [eventRow, { ...eventRow, id: 8, channel: 'studio' }] };
     return { rows: [] };
   };
@@ -102,6 +121,8 @@ test('admin event routes are gated by default', async () => {
   const denied = await call(routes, 'GET /api/admin/events', authed());
   assert.equal(denied.statusCode, 403);
   assert.match(denied.body.error, /Admin access/);
+  const deniedBlind = await call(routes, 'GET /api/admin/blind-tests', authed());
+  assert.equal(deniedBlind.statusCode, 403);
 
   const unauthenticated = await call(routes, 'GET /api/admin/events', { headers: {}, body: {}, params: {}, query: {} });
   assert.equal(unauthenticated.statusCode, 401);
@@ -168,4 +189,17 @@ test('the SSE stream sits behind auth and admin middleware', () => {
   registerAdminRealtimeRoutes(app, { query: fakeQuery().query, authorize: () => true });
   const handlers = routes.get('GET /api/admin/events/stream');
   assert.equal(handlers?.length, 3);
+});
+
+test('admin blind-test metadata is sanitized and never selects question payloads', async () => {
+  const { app, routes } = harness();
+  const { query, calls } = fakeQuery();
+  registerAdminRealtimeRoutes(app, { query, authorize: () => true });
+  const res = await call(routes, 'GET /api/admin/blind-tests', authed());
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.blindTests.length, 1);
+  assert.equal(res.body.blindTests[0].questionsRedacted, true);
+  assert.equal(res.body.blindTests[0].participants, 12);
+  assert.ok(!JSON.stringify(res.body).includes('SECRET'));
+  assert.ok(!/FROM questions|answer_key|instructions/i.test(calls[0].text));
 });

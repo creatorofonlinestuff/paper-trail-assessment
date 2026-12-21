@@ -6155,11 +6155,49 @@ export function Builder({
                       <ShieldCheck size={12} /> Exam bundles sealed · AES-256-GCM
                     </span>
                   </div>
-                  <Toggle
-                    label="Blind seal: hide questions, marks and instructions until the student clicks Start"
-                    checked={Boolean(form.seal_until_start)}
-                    onChange={(value) => setForm({ ...form, seal_until_start: value })}
-                  />
+                  <div className={'blind-test-card' + (form.seal_until_start ? ' is-armed' : '')}>
+                    <div className="blind-test-card-head">
+                      <span className="blind-test-card-icon" aria-hidden="true">
+                        <Lock size={15} />
+                      </span>
+                      <div className="blind-test-card-copy">
+                        <strong>Blind test mode</strong>
+                        <p>
+                          Questions, marks and instructions stay sealed until the student presses Start.
+                          Administrators can never open the contents.
+                        </p>
+                      </div>
+                      <Toggle
+                        label="Arm blind test"
+                        checked={Boolean(form.seal_until_start)}
+                        onChange={(value) => setForm({ ...form, seal_until_start: value })}
+                      />
+                    </div>
+                    {form.seal_until_start && (
+                      <div className="blind-test-rules">
+                        <span>
+                          <Clock3 size={12} /> {Number(form.duration_minutes) || 60} min
+                        </span>
+                        <span>
+                          <Hourglass size={12} />{' '}
+                          {form.scheduled_start_at
+                            ? new Date(form.scheduled_start_at).toLocaleString()
+                            : 'Starts on demand'}
+                        </span>
+                        <span>
+                          <Users size={12} />{' '}
+                          {form.multiple_attempts
+                            ? Number(form.attempt_limit) > 0
+                              ? `${form.attempt_limit} attempt(s)`
+                              : 'Unlimited attempts'
+                            : 'Single attempt'}
+                        </span>
+                        <span>
+                          <ScanEye size={12} /> Student sees title + rules only
+                        </span>
+                      </div>
+                    )}
+                  </div>
 
                   {form.delivery_mode === 'seb' && (
                     <div className="seb-config-box">

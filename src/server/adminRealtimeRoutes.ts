@@ -19,6 +19,7 @@ import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
 import { latestDatabaseError } from '../db/dbErrorLog.ts';
 import { AdminEventBus, versionVectorFor, type AdminEvent } from '../lib/sync/adminEventBus.ts';
 import { quotaManager } from './adaptiveRoutes.ts';
+import { sanitizeBlindTestMetadata } from '../lib/security/blindTest.ts';
 
 export interface AdminEventQuery {
   (text: string, params?: unknown[]): Promise<{ rows: any[] }>;
@@ -169,8 +170,30 @@ export function registerAdminRealtimeRoutes(app: Express, options: AdminRealtime
     req.on('aborted', cleanup);
   });
 
-  app.get('/api/admin/diagnostics', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  app.get('/api/admin/blind-tests', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
     try {
+      const rows = (
+        await query(
+          `SELECT a.id, a.title, a.owner_uid, a.status, a.seal_until_start, a.scheduled_start_at,
+                  a.duration_minutes, a.attempt_limit,
+                  (SELECT COUNT(*)::int FROM attempts t WHERE t.assessment_id = a.id) AS participants
+           FROM assessments a
+           WHERE a.seal_until_start = TRUE
+           ORDER BY a.created_at DESC
+           LIMIT 100`,
+        )
+      ).rows;
+      res.json({ ok: true, blindTests: rows.map((row) => sanitizeBlindTestMetadata(row, Number(row.participants) || 0)) });
+    } catch (error: any) {
+      res.status(503).json({
+        ok: false,
+        error: 'Blind test metadata is temporarily unavailable.',
+        detail: String(error?.message || '').slice(0, 200),
+      });
+    }
+  });
+
+  app.get('/api/admin/diagnostics', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {    try {
       const counts = (
         await query(
           `SELECT 'user_palettes' AS name, COUNT(*)::int AS total, 0::int AS superseded FROM user_palettes

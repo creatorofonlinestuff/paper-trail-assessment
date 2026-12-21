@@ -234,6 +234,16 @@ update the matching section above too.
 - Multidimensional adaptive measurement: `src/lib/math/mirtAdaptive.ts` (KL item selection, TCC, SEM),
   exposed at `/api/exam/adaptive/measurement-curve`. Verify:
   `npx tsx --test src/lib/math/mirtAdaptive.test.ts`.
+- Sealed blind tests: `src/lib/security/blindTest.ts` (owner preview, unstarted-student metadata-only,
+  admin blindness, strict metadata allowlist) enforced by `/api/admin/blind-tests` in
+  `src/server/adminRealtimeRoutes.ts`, the Admin "Blind tests" tab and the Builder blind-test card.
+  Verify: `npx tsx --test src/lib/security/blindTest.test.ts src/server/adminRealtimeRoutes.test.ts`.
+- Variant rigor audit: `src/lib/variants/variantEquivalence.ts` (3PL a/b/c gates, TCC +/-2%, n-gram clone
+  ceiling, diagram-value lock) blocks non-equivalent variants in `CustomExamGeneratorModal.tsx`.
+  Verify: `npx tsx --test src/lib/variants/variantEquivalence.test.ts`.
+- UI interaction layer: tactile transitions, focus rings, modal/skeleton motion and the blind/audit/admin
+  styles appended to `src/styles.css`; audited with Playwright at 1440x900 and 390x844
+  (`docs/visual-audit/ui-polish-*.png`, zero console errors, zero horizontal overflow).
 
 ## Current open work
 

@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Sparkles, Layers, RefreshCw, X } from 'lucide-react';
+import { Sparkles, Layers, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { WorkspaceClient } from '../lib/cloudClient';
 import { generateCustomExamPaper } from '../lib/geminiClient';
 import { type GeneratedCustomExam } from '../lib/customExamGeneratorEngine';
 import { loadTrainingBank } from '../lib/trainingBankEngine';
+import {
+  validateVariantEquivalence,
+  variantAuditSummary,
+  type VariantEquivalenceReport,
+  type VariantQuestionLike,
+} from '../lib/variants/variantEquivalence';
 import { Button, Field, Notice } from './UI';
 import { MediaStimulusUploader } from './MediaStimulusUploader';
 import { type CopyPaperDraftPayload } from './CopyPaperModal';
@@ -67,6 +73,7 @@ export function CustomExamGeneratorModal({
   const [pinStimulus, setPinStimulus] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [variantReport, setVariantReport] = useState<VariantEquivalenceReport | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -110,6 +117,7 @@ export function CustomExamGeneratorModal({
     }
     setBusy(true);
     setError('');
+    setVariantReport(null);
     try {
       let basePayload: { title?: string; subject?: string; questions?: any[] } | undefined;
       if (mode !== 'scratch' && baseAssessmentId) {
@@ -170,6 +178,39 @@ export function CustomExamGeneratorModal({
         trainingExamples: combinedTraining,
       });
 
+      if (mode === 'variant' && basePayload?.questions?.length) {
+        const report = validateVariantEquivalence(
+          basePayload.questions.map(
+            (question: any): VariantQuestionLike => ({
+              label: String(question.label || ''),
+              prompt: String(question.prompt || ''),
+              marks: Number(question.marks) || 0,
+              bloomLevel: question.bloom_level ?? question.bloomLevel,
+              questionType: question.question_type ?? question.questionType,
+              options: Array.isArray(question.options) ? question.options : undefined,
+            }),
+          ),
+          paper.sections.flatMap((section) => section.questions || []).map(
+            (question): VariantQuestionLike => ({
+              label: String(question.display_label || ''),
+              prompt: String(question.prompt || ''),
+              marks: Number(question.marks) || 0,
+              bloomLevel: question.bloom_level,
+              questionType: question.question_type,
+              options: question.options,
+              needsDiagram: question.needs_diagram,
+              diagramTopic: question.diagram_topic,
+              imagePrompt: question.image_prompt,
+            }),
+          ),
+        );
+        setVariantReport(report);
+        if (!report.ok) {
+          setError(`Variant rigor check failed. ${variantAuditSummary(report)}`);
+          return;
+        }
+      }
+
       const builderDraft = convertGeneratedExamToBuilderDraft(paper, {
         board,
         difficulty,
@@ -216,6 +257,36 @@ export function CustomExamGeneratorModal({
 
         <form onSubmit={handleGenerate} className="custom-gen-form">
           {error && <Notice onClose={() => setError('')}>{error}</Notice>}
+          {variantReport && (
+            <div className={`custom-gen-audit ${variantReport.ok ? 'is-ok' : 'is-blocked'}`}>
+              <div className="custom-gen-audit-head">
+                <ShieldCheck size={14} />
+                <strong>Variant rigor audit</strong>
+                <em>{variantReport.ok ? 'Passed' : 'Blocked'}</em>
+              </div>
+              <div className="custom-gen-audit-grid">
+                <span>
+                  TCC drift <strong>{variantReport.maxTccDelta}</strong>
+                </span>
+                <span>
+                  Mean similarity <strong>{variantReport.meanSimilarity}</strong>
+                </span>
+                <span>
+                  Clones <strong>{variantReport.cloneCount}</strong>
+                </span>
+                <span>
+                  Marks <strong>{variantReport.totalMarksMatch ? 'matched' : 'drifted'}</strong>
+                </span>
+              </div>
+              {!variantReport.ok && (
+                <ul>
+                  {variantReport.issues.slice(0, 5).map((entry, index) => (
+                    <li key={index}>{entry}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {/* Mode Toggle: Scratch vs Remix Variant / Targeted Weakness */}
           <div className="custom-gen-mode-tabs" role="tablist" aria-label="Generation mode">

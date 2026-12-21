@@ -31,6 +31,7 @@ import {
 } from '../lib/security/gradingPipeline.ts';
 import { createPool } from '../db/index.ts';
 import type { PomdpModel } from '../lib/math/pomdpKnapsack.ts';
+import { testCharacteristicCurve } from '../lib/math/mirtAdaptive.ts';
 
 const MAX_ITEMS = 6;
 const TIME_LIMIT_SECONDS = 900;
@@ -476,6 +477,21 @@ export function registerAdaptiveExamRoutes(app: Express): void {
         options: item.options,
         stimulus: item.stimulus,
       })),
+    });
+  });
+
+  app.get('/api/exam/adaptive/measurement-curve', (_req: Request, res: Response) => {
+    // TCC + SEM across the ability range, for admin fairness/difficulty audits.
+    const items = DEMO_EXAM_BANK.map((item) => {
+      const a = Number(item.a) || 1;
+      return { id: item.id, a: [a], d: -a * (Number(item.b) || 0), c: Number(item.c) || 0 };
+    });
+    const grid = [-3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 2.5, 3];
+    res.json({
+      ok: true,
+      itemCount: items.length,
+      curve: testCharacteristicCurve(items, grid),
+      note: 'Expected true score and conditional SEM from the demo bank item parameters.',
     });
   });
 }

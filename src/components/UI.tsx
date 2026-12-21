@@ -50,8 +50,15 @@ import {
   isGradableQuestion,
   parseYouTubeEmbed,
   prepareBulkExportPapers,
-  USER_PALETTES,
 } from '../lib/paperUtils';
+import { PalettePicker } from './PalettePicker';
+import {
+  paletteCatalogSnapshot,
+  publishPaletteFromTheme,
+  subscribePaletteCatalog,
+  type CatalogPalette,
+} from '../lib/paletteCatalog';
+import { hydratePaletteCatalog } from '../lib/paletteServerSync';
 import { initials, messageOf } from '../lib/storageUtils';
 import { MathText } from './MathText';
 import { SchoolLetterheadBanner, useSchoolBranding } from './AcademicLogoMark';
@@ -913,6 +920,14 @@ export function Shell({
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [paletteStudioOpen, setPaletteStudioOpen] = useState(false);
   const [activeCustomPaletteId, setActiveCustomPaletteId] = useState<string | null>(null);
+  const paletteUserId = profile.id || profile.display_name || 'workspace';
+  const [paletteCatalog, setPaletteCatalog] = useState<CatalogPalette[]>(() => paletteCatalogSnapshot(paletteUserId));
+
+  useEffect(() => {
+    const unsubscribe = subscribePaletteCatalog(setPaletteCatalog);
+    hydratePaletteCatalog(paletteUserId).catch(() => {});
+    return unsubscribe;
+  }, [paletteUserId]);
   const sidebarOwnerKey = profile.id || profile.display_name || 'user';
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     const saved = loadSidebarCollapsed(sidebarOwnerKey, role);
@@ -1136,25 +1151,30 @@ export function Shell({
           <div className="topbar-center">
             {onChangePalette && (
               <div className="topbar-palette-group">
-                <label className="topbar-palette-picker">
-                  <span className="sr-only">Theme palette</span>
-                  <select
-                    aria-label="Theme palette"
-                    value={palette || 'espresso-gold'}
-                    onChange={(e) => {
-                      applyCustomPaletteToDom(null);
-                      applySemanticPaletteToDom(null);
-                      setActiveCustomPaletteId(null);
-                      onChangePalette(e.target.value);
-                    }}
-                  >
-                    {USER_PALETTES.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <PalettePicker
+                  palettes={paletteCatalog}
+                  value={palette}
+                  activeCustomId={activeCustomPaletteId}
+                  onOpenStudio={() => setPaletteStudioOpen(true)}
+                  onChangePreset={(presetId) => {
+                    applyCustomPaletteToDom(null);
+                    applySemanticPaletteToDom(null);
+                    setActiveCustomPaletteId(null);
+                    onChangePalette(presetId);
+                  }}
+                  onSelectCustom={(entry) => {
+                    if (!entry.definition) return;
+                    applyCustomPaletteToDom(entry.definition);
+                    const persisted = persistActiveThemeLocally(entry.definition, paletteUserId);
+                    setActiveCustomPaletteId(entry.id);
+                    if (persisted) publishPaletteFromTheme(persisted, paletteUserId);
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(
+                        new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }),
+                      );
+                    }
+                  }}
+                />
                 <button
                   type="button"
                   className="topbar-palette-studio-btn"

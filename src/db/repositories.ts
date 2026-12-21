@@ -55,6 +55,7 @@ import {
   clampReturnMinutes,
   snapshotAnswers,
 } from '../lib/attemptReturn.ts';
+import { describeDatabaseError, recordDatabaseError } from './dbErrorLog.ts';
 
 function generateShareCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -63,35 +64,34 @@ function generateShareCode() {
 }
 
 function wrapDbError(context: string, error: unknown): Error {
-  const errObj: any = error || {};
-  const sqlCode = String(errObj?.code || '');
-  const rawMsg = String(errObj?.message || '');
-  console.error(`Database error (${context}):`, {
-    code: sqlCode,
-    detail: errObj?.detail,
-    constraint: errObj?.constraint,
-    message: rawMsg,
-  });
+  const description = describeDatabaseError(error);
+  recordDatabaseError(context, error);
+  console.error(`Database error (${context}):`, description);
 
   const wrapped: any = new Error(`Database operation failed (${context}). Please try again.`, { cause: error });
-  wrapped.sqlCode = sqlCode;
-  wrapped.detail = errObj?.detail || rawMsg;
+  wrapped.sqlCode = description.code;
+  wrapped.detail = description.detail || description.message;
 
-  if (sqlCode === '23505') {
+  if (description.code === '23505') {
     wrapped.status = 409;
     wrapped.errorKind = 'conflict';
-  } else if (sqlCode === '22P02' || sqlCode === '23502' || sqlCode === '23503' || sqlCode === '22001') {
+  } else if (
+    description.code === '22P02' ||
+    description.code === '23502' ||
+    description.code === '23503' ||
+    description.code === '22001'
+  ) {
     wrapped.status = 400;
     wrapped.errorKind = 'schema_validation';
   } else if (
-    sqlCode === '42703' ||
-    sqlCode === '42P01' ||
-    rawMsg.toLowerCase().includes('timeout') ||
-    rawMsg.toLowerCase().includes('econn') ||
-    rawMsg.toLowerCase().includes('connection')
+    description.code === '42703' ||
+    description.code === '42P01' ||
+    description.message.toLowerCase().includes('timeout') ||
+    description.message.toLowerCase().includes('econn') ||
+    description.message.toLowerCase().includes('connection')
   ) {
     wrapped.status = 503;
-    wrapped.errorKind = sqlCode.startsWith('42') ? 'schema_validation' : 'network_timeout';
+    wrapped.errorKind = description.code.startsWith('42') ? 'schema_validation' : 'network_timeout';
   } else {
     wrapped.status = 500;
     wrapped.errorKind = 'server';
@@ -403,11 +403,22 @@ async function hydrateTeacherAssessments(ownerUid: string, paperRows: any[]) {
   const paperIds = paperRows.map((paper) => paper.id);
   if (!paperIds.length) return [];
 
-  const [qRows, aRows, subjRows] = await Promise.all([
-    db.select().from(questions).where(inArray(questions.assessmentId, paperIds)),
-    db.select().from(attempts).where(inArray(attempts.assessmentId, paperIds)),
-    db.select().from(subjects).where(eq(subjects.ownerUid, ownerUid)),
-  ]);
+  let qRows: any[] = [];
+  let aRows: any[] = [];
+  let subjRows: any[] = [];
+  let hydrationDegraded = false;
+  try {
+    [qRows, aRows, subjRows] = await Promise.all([
+      db.select().from(questions).where(inArray(questions.assessmentId, paperIds)),
+      db.select().from(attempts).where(inArray(attempts.assessmentId, paperIds)),
+      db.select().from(subjects).where(eq(subjects.ownerUid, ownerUid)),
+    ]);
+  } catch (error) {
+    // The paper list itself succeeded; a failed enrichment must not hide it.
+    hydrationDegraded = true;
+    recordDatabaseError('hydrate assessments', error);
+    console.warn('[assessments] Enrichment failed; returning papers without counts.', describeDatabaseError(error));
+  }
 
   return paperRows.map((paper) => {
     const paperQs = qRows.filter((q) => q.assessmentId === paper.id && isGradableQuestion({ question_type: q.questionType }));
@@ -420,6 +431,7 @@ async function hydrateTeacherAssessments(ownerUid: string, paperRows: any[]) {
       attemptCount: paperAttempts.filter((a) => a.studentUid !== paper.ownerUid && a.status !== 'joined').length,
       joinedCount: paperAttempts.filter((a) => a.status === 'joined').length,
       submissionCount: paperAttempts.filter((a) => a.status === 'submitted').length,
+      ...(hydrationDegraded ? { hydrationDegraded: true } : {}),
     };
   });
 }

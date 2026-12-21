@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Fingerprint,
   KeyRound,
@@ -25,6 +25,8 @@ import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/
 import { Button, Empty, Field, Notice } from './UI';
 import { AdminInvitesPanel, InviteRedeemCard } from './AdminInvitesPanel';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
+import { createAdminRealtimeClient, type AdminRealtimeStatus } from '../lib/adminRealtimeClient';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 export type AdminSection = 'people' | 'appeals' | 'vault' | 'health';
 
@@ -685,6 +687,46 @@ function InsightsSection({ analytics }: { analytics: any }) {
     { id: 'java', label: 'Java', state: 'local', detail: 'Psychometrics port + lockdown kiosk (JUnit 5)' },
     { id: 'storage', label: 'Storage', state: 'checking', detail: 'Checking safeLocalStore + Merkle audit ledger' },
   ]);
+  const [diagnostics, setDiagnostics] = useState<any>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState('');
+  const [measurementCurve, setMeasurementCurve] = useState<Array<{ theta: number; expectedScore: number; maxScore: number; sem: number }>>([]);
+
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/exam/adaptive/measurement-curve')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (alive && Array.isArray(payload?.curve)) setMeasurementCurve(payload.curve);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const response = await fetch('/api/admin/diagnostics', { headers });
+        const payload = await response.json().catch(() => null);
+        if (!alive) return;
+        if (!response.ok || !payload?.ok) {
+          setDiagnostics(null);
+          setDiagnosticsError(String(payload?.error || `Diagnostics unavailable (${response.status}).`));
+          return;
+        }
+        setDiagnostics(payload);
+        setDiagnosticsError('');
+      } catch {
+        if (alive) setDiagnosticsError('Diagnostics unavailable offline.');
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -745,6 +787,51 @@ function InsightsSection({ analytics }: { analytics: any }) {
           </span>
         ))}
       </div>
+
+      <article className="admin-ws-card admin-ws-diagnostics">
+        <h3>Database &amp; asset diagnostics</h3>
+        {diagnosticsError && <p className="muted small-note">{diagnosticsError}</p>}
+        {diagnostics && (
+          <>
+            <div className="admin-diag-grid">
+              {(diagnostics.counts || []).map((entry: any) => (
+                <div key={String(entry.name)} className="admin-diag-tile">
+                  <strong>{Number(entry.total) || 0}</strong>
+                  <span>{String(entry.name)}</span>
+                  {Number(entry.superseded) > 0 && <em>{Number(entry.superseded)} superseded</em>}
+                </div>
+              ))}
+            </div>
+            <p className="muted small-note">
+              Lock integrity:{' '}
+              {(diagnostics.lockIntegrity || []).map((entry: any) => `${entry.name} ${Number(entry.unlocked) || 0} unlocked`).join(' · ') ||
+                'no assets yet'}
+              {diagnostics.lastDatabaseError
+                ? ` · last DB error ${diagnostics.lastDatabaseError.code || 'unknown'}`
+                : ' · no recent DB errors'}
+            </p>
+          </>
+        )}
+        {measurementCurve.length > 0 && (
+          <div className="admin-tcc">
+            <span className="admin-tcc__label">TCC · conditional SEM</span>
+            <div className="admin-tcc__bars" role="img" aria-label="Test characteristic curve from the demo item bank">
+              {measurementCurve.map((point) => (
+                <span
+                  key={point.theta}
+                  className="admin-tcc__bar"
+                  title={`θ ${point.theta}: expected ${point.expectedScore}/${point.maxScore}, SEM ${point.sem}`}
+                  style={{ height: `${Math.max(6, (point.expectedScore / Math.max(1, point.maxScore)) * 100)}%` }}
+                />
+              ))}
+            </div>
+            <span className="admin-tcc__meta">
+              θ −3 → +3 · SEM {Math.min(...measurementCurve.map((point) => point.sem)).toFixed(2)}–
+              {Math.max(...measurementCurve.map((point) => point.sem)).toFixed(2)}
+            </span>
+          </div>
+        )}
+      </article>
 
       {!analytics ? (
         <Empty
@@ -1073,6 +1160,41 @@ export function AdminWorkspace({
     actor && (actor.role === 'owner' || actor.role === 'admin' || actor.permissions.includes('can_review_appeals')),
   );
   const canSeeAdmin = Boolean(actor && actor.role !== 'member');
+  const [liveStatus, setLiveStatus] = useState<AdminRealtimeStatus>('idle');
+  const searchRef = useRef(search);
+  searchRef.current = search;
+
+  useEffect(() => {
+    if (!canSeeAdmin) return;
+    let cancelled = false;
+    let client: ReturnType<typeof createAdminRealtimeClient> | null = null;
+    void (async () => {
+      const headers = await getAuthHeaders();
+      if (cancelled) return;
+      client = createAdminRealtimeClient({
+        fetchEvents: async (cursor, signal) => {
+          const response = await fetch(`/api/admin/events?since=${cursor}&limit=50`, { headers, signal });
+          if (!response.ok) throw new Error(`Admin sync ${response.status}`);
+          const payload = await response.json();
+          return {
+            events: Array.isArray(payload?.events) ? payload.events : [],
+            cursor: Number(payload?.cursor) || cursor,
+          };
+        },
+        onEvents: (events) => {
+          if (!cancelled && events.length) void loadReal(searchRef.current);
+        },
+        onStatus: (status) => {
+          if (!cancelled) setLiveStatus(status);
+        },
+      });
+      client.start();
+    })();
+    return () => {
+      cancelled = true;
+      client?.stop();
+    };
+  }, [canSeeAdmin, loadReal]);
 
   if (loading) {
     return (
@@ -1091,6 +1213,16 @@ export function AdminWorkspace({
           <p>{actor ? `Signed in as ${roleLabel(actor.role)}.` : 'Sign in with an admin account to manage the school.'}</p>
         </div>
         <div className="admin-ws-header-actions">
+          <span className={`admin-live-chip is-${liveStatus}`} role="status" title="Admin state sync across portals">
+            <i aria-hidden="true" />
+            {liveStatus === 'live'
+              ? 'Live sync'
+              : liveStatus === 'offline'
+                ? 'Reconnecting'
+                : liveStatus === 'polling'
+                  ? 'Syncing'
+                  : 'Idle'}
+          </span>
           <Button type="button" variant="secondary" onClick={() => void loadReal(search)}>
             <RefreshCw size={14} /> Refresh
           </Button>

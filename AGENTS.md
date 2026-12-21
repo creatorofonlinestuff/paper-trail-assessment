@@ -218,6 +218,22 @@ update the matching section above too.
   in `src/db/schema.ts` + `src/db/ddl.ts`; routes in `src/server/studioAssetRoutes.ts`
   (`POST/GET /api/studio/assets`). `DiagramStudio.tsx` blocks insert on a context mismatch.
   Verify: `npx tsx --test src/lib/stimuli/contextLock.test.ts src/server/studioAssetRoutes.test.ts`.
+- Schema bootstrap + DB error surfacing: `SCHEMA_VERSION` marker in `src/db/index.ts` forces the idempotent
+  `src/db/ddl.ts` once per version (advisory-locked, verified-core fallback); `src/db/dbErrorLog.ts` unwraps
+  Drizzle causes into logs and `/api/health.lastDatabaseError`; assessment hydration degrades instead of
+  failing the list. Verify: `npx tsx --test src/db/dbErrorLog.test.ts src/db/pgliteHarness.test.ts`.
+- Perceptual palette engine + shared catalog: `src/lib/perceptualPalette.ts` (OKLCH, harmonies,
+  colorblind-safe ramps, APCA repair), `src/lib/paletteCatalog.ts` (optimistic store, dual persistence),
+  `src/lib/paletteServerSync.ts`, picker `src/components/PalettePicker.tsx`, table `user_palettes`,
+  routes `src/server/paletteRoutes.ts` (`GET/POST/DELETE /api/palettes`).
+  Verify: `npx tsx --test src/lib/perceptualPalette.test.ts src/lib/paletteCatalog.test.ts src/server/paletteRoutes.test.ts`.
+- Real-time admin sync + diagnostics: `src/lib/sync/adminEventBus.ts`, `src/lib/adminRealtimeClient.ts`,
+  `src/server/adminRealtimeRoutes.ts` (`POST/GET /api/admin/events`, SSE stream, `/api/admin/diagnostics`),
+  table `admin_events`; `AdminWorkspace.tsx` shows the live-sync chip and DB/asset/TCC cards.
+  Verify: `npx tsx --test src/lib/sync/adminEventBus.test.ts src/lib/adminRealtimeClient.test.ts src/server/adminRealtimeRoutes.test.ts`.
+- Multidimensional adaptive measurement: `src/lib/math/mirtAdaptive.ts` (KL item selection, TCC, SEM),
+  exposed at `/api/exam/adaptive/measurement-curve`. Verify:
+  `npx tsx --test src/lib/math/mirtAdaptive.test.ts`.
 
 ## Current open work
 

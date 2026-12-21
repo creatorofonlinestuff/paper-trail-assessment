@@ -3,6 +3,7 @@ import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
 import { SCHEMA_DDL_STATEMENTS } from './ddl.ts';
 import { createEmbeddedPool, embeddedDatabaseEnabled, isPglitePool } from './pgliteRuntime.ts';
+import { describeDatabaseError, recordDatabaseError } from './dbErrorLog.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
@@ -230,9 +231,54 @@ export const db = drizzle(pool, { schema });
 
 let schemaEnsurePromise: Promise<void> | null = null;
 
+/** Bump whenever SCHEMA_DDL_STATEMENTS gains a statement. */
+export const SCHEMA_VERSION = 4;
+const SCHEMA_META_TABLE = 'papertrail_schema_meta';
+const SCHEMA_ADVISORY_LOCK = 781242101;
+
+type SchemaRunner = { query: (text: string, params?: unknown[]) => Promise<any> };
+
+async function readSchemaVersion(runner: SchemaRunner): Promise<number | null> {
+  try {
+    await runner.query(
+      `CREATE TABLE IF NOT EXISTS ${SCHEMA_META_TABLE} (id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL DEFAULT NOW());`,
+    );
+    const result = await runner.query(`SELECT version FROM ${SCHEMA_META_TABLE} WHERE id = 'main' LIMIT 1`);
+    return Number(result?.rows?.[0]?.version) || 0;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSchemaVersion(runner: SchemaRunner, version: number): Promise<void> {
+  await runner.query(
+    `INSERT INTO ${SCHEMA_META_TABLE} (id, version, updated_at) VALUES ('main', $1, NOW())
+     ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, updated_at = NOW()`,
+    [version],
+  );
+}
+
+/** Minimal fallback when a version marker cannot be written. */
+async function criticalSchemaReady(): Promise<boolean> {
+  const result = await pool.query(`
+    SELECT
+      to_regclass('public.assessments') IS NOT NULL
+      AND to_regclass('public.questions') IS NOT NULL
+      AND to_regclass('public.attempts') IS NOT NULL
+      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'questions' AND column_name = 'updated_at')
+      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'attempts' AND column_name = 'updated_at')
+      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'updated_at') AS ready;
+  `);
+  return Boolean(result.rows[0]?.ready);
+}
+
 export async function ensureDatabaseSchema(): Promise<void> {
   if (!schemaEnsurePromise) {
     schemaEnsurePromise = (async () => {
+      const storedVersion = await readSchemaVersion(pool);
+      if (storedVersion !== null && storedVersion >= SCHEMA_VERSION) {
+        return;
+      }
       // First verify connectivity and check whether Drizzle-managed schema tables & columns already exist.
       // Runtime DB roles (SQL_USER) intentionally lack CREATE privilege on schema public in Cloud SQL,
       // because DDL is applied via Drizzle/UpdateSchema using SQL_ADMIN_USER.
@@ -319,13 +365,25 @@ export async function ensureDatabaseSchema(): Promise<void> {
           AND to_regclass('public.user_role_assignments') IS NOT NULL
           AND to_regclass('public.admin_audit_logs') IS NOT NULL
           AND to_regclass('public.security_vaults') IS NOT NULL
-          AND to_regclass('public.join_code_redemptions') IS NOT NULL AS ready;
+          AND to_regclass('public.join_code_redemptions') IS NOT NULL
+          AND to_regclass('public.stimulus_assets') IS NOT NULL
+          AND to_regclass('public.diagram_assets') IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'questions' AND column_name = 'updated_at'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'attempts' AND column_name = 'updated_at'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'assessments' AND column_name = 'updated_at'
+          ) AS ready;
       `);
-      if (checkRes.rows[0]?.ready) {
+      if (storedVersion === null && checkRes.rows[0]?.ready) {
         return;
       }
-
-      const sqlStatements = SCHEMA_DDL_STATEMENTS;
 
       const adminPool =
         process.env.SQL_ADMIN_USER && process.env.SQL_ADMIN_PASSWORD
@@ -338,18 +396,57 @@ export async function ensureDatabaseSchema(): Promise<void> {
               connectionTimeoutMillis: 15000,
             })
           : null;
-      const ddlRunner = adminPool || pool;
+      const ddlRunner: any = adminPool || pool;
       try {
-        for (const stmt of sqlStatements) {
-          await ddlRunner.query(stmt);
+        const client: any = typeof ddlRunner.connect === 'function' ? await ddlRunner.connect() : ddlRunner;
+        let locked = false;
+        const failures: string[] = [];
+        try {
+          try {
+            await client.query('SELECT pg_advisory_lock($1)', [SCHEMA_ADVISORY_LOCK]);
+            locked = true;
+          } catch {
+            // The DDL is idempotent; the lock only avoids concurrent duplicates.
+          }
+          const currentVersion = await readSchemaVersion(client);
+          if (currentVersion !== null && currentVersion >= SCHEMA_VERSION) {
+            return;
+          }
+          for (const stmt of SCHEMA_DDL_STATEMENTS) {
+            try {
+              await client.query(stmt);
+            } catch (error) {
+              const description = describeDatabaseError(error);
+              failures.push(`${description.code || 'ERR'} ${description.message}`.slice(0, 240));
+            }
+          }
+          if (failures.length) {
+            throw new Error(`Schema bootstrap had ${failures.length} failure(s): ${failures.slice(0, 3).join(' | ')}`);
+          }
+          await writeSchemaVersion(client, SCHEMA_VERSION);
+        } finally {
+          if (locked) {
+            await client.query('SELECT pg_advisory_unlock($1)', [SCHEMA_ADVISORY_LOCK]).catch(() => {});
+          }
+          client.release?.();
         }
       } finally {
         if (adminPool) {
           await adminPool.end().catch(() => {});
         }
       }
-    })().catch((err) => {
+    })().catch(async (err) => {
       schemaEnsurePromise = null;
+      recordDatabaseError('schema bootstrap', err);
+      try {
+        if (await criticalSchemaReady()) {
+          console.warn(
+            '[database] Schema bootstrap incomplete; continuing on the verified core schema.',
+            describeDatabaseError(err),
+          );
+          return;
+        }
+      } catch {}
       throw err;
     });
   }

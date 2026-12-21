@@ -51,9 +51,12 @@ import {
 } from './src/lib/mediaSelectivity.ts';
 import { fetchRecentNews } from './src/server/newsResearchService.ts';
 import { databaseConfigSummary, databaseEngine, databaseRuntimeDetail, ensureDatabaseSchema } from './src/db/index.ts';
+import { latestDatabaseError } from './src/db/dbErrorLog.ts';
 import { registerAdaptiveExamRoutes } from './src/server/adaptiveExamRoutes.ts';
 import { registerLiveClassroomRoutes } from './src/server/liveClassroomRoutes.ts';
 import { registerStudioAssetRoutes } from './src/server/studioAssetRoutes.ts';
+import { registerPaletteRoutes } from './src/server/paletteRoutes.ts';
+import { registerAdminRealtimeRoutes } from './src/server/adminRealtimeRoutes.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -2007,6 +2010,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     const engine = databaseEngine();
     const runtime = databaseRuntimeDetail();
+    const lastError = latestDatabaseError();
     res.json({
       ok: true,
       database: databaseReady ? 'ready' : 'degraded',
@@ -2015,6 +2019,9 @@ async function startServer() {
       label: databaseReady ? (engine === 'embedded-postgres' ? 'live (embedded-postgres)' : 'live (postgres)') : 'degraded',
       storage: runtime?.backend,
       detail: databaseReady ? undefined : databaseIssue,
+      lastDatabaseError: lastError
+        ? { context: lastError.context, code: lastError.code, message: lastError.message, atMs: lastError.atMs }
+        : null,
       uptimeSeconds: Math.round(process.uptime()),
     });
   });
@@ -2022,6 +2029,8 @@ async function startServer() {
   registerAdaptiveExamRoutes(app);
   registerLiveClassroomRoutes(app);
   registerStudioAssetRoutes(app);
+  registerPaletteRoutes(app);
+  registerAdminRealtimeRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 

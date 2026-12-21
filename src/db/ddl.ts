@@ -573,4 +573,31 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         `CREATE TRIGGER stimulus_assets_touch_updated_at BEFORE UPDATE ON stimulus_assets FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
         `DROP TRIGGER IF EXISTS diagram_assets_touch_updated_at ON diagram_assets;`,
         `CREATE TRIGGER diagram_assets_touch_updated_at BEFORE UPDATE ON diagram_assets FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Per-user palette library mirrored from the optimistic local cache.
+        `CREATE TABLE IF NOT EXISTS user_palettes (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          palette_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          subtitle TEXT NOT NULL DEFAULT '',
+          mode TEXT NOT NULL DEFAULT 'light',
+          hexes JSONB NOT NULL DEFAULT '[]'::jsonb,
+          css_vars JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (owner_uid, palette_key)
+        );`,
+        `CREATE INDEX IF NOT EXISTS user_palettes_owner_updated_idx ON user_palettes(owner_uid, updated_at DESC);`,
+        `DROP TRIGGER IF EXISTS user_palettes_touch_updated_at ON user_palettes;`,
+        `CREATE TRIGGER user_palettes_touch_updated_at BEFORE UPDATE ON user_palettes FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Durable admin event ledger consumed by the real-time poll/SSE routes.
+        `CREATE TABLE IF NOT EXISTS admin_events (
+          id BIGSERIAL PRIMARY KEY,
+          channel TEXT NOT NULL DEFAULT 'admin',
+          action TEXT NOT NULL,
+          payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          actor_uid TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS admin_events_channel_id_idx ON admin_events(channel, id DESC);`,
       ];

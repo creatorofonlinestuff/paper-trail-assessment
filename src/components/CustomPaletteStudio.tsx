@@ -59,6 +59,12 @@ import {
   solveSemanticContrast,
 } from '../lib/hybridPaletteEngine';
 import { readLocalJson, writeLocalJson } from '../lib/storageUtils';
+import {
+  publishPaletteFromTheme,
+  refreshPaletteCatalog,
+  removePaletteFromCatalog,
+  subscribePaletteCatalog,
+} from '../lib/paletteCatalog';
 import { auth } from '../lib/firebase';
 import { getInMemoryAuthSession } from '../lib/cloudClient';
 import { PAPERTRAIL_IDENTITY_TOKENS, PapertrailLogo } from './PapertrailBrand';
@@ -375,6 +381,7 @@ export function CustomPaletteStudio({
     ]);
     const legacyDef = toLegacyDefinition(solved);
     const persisted = persistActiveThemeLocally(legacyDef, userId);
+    if (persisted) publishPaletteFromTheme(persisted, userId);
     setSavedPalettes(loadSavedPalettes(userId));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }));
@@ -427,6 +434,7 @@ export function CustomPaletteStudio({
       createdAt: item.createdAt,
     };
     const persisted = persistActiveThemeLocally(legacyDef, userId);
+    if (persisted) publishPaletteFromTheme(persisted, userId);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('papertrail:custom-theme-change', { detail: { theme: persisted } }),
@@ -437,6 +445,10 @@ export function CustomPaletteStudio({
     setNotice(`Re-applied "${item.name}" from your saved palettes.`);
     setNoticeTone('success');
   };
+
+  useEffect(() => {
+    return subscribePaletteCatalog(() => setSavedPalettes(loadSavedPalettes(userId)));
+  }, [userId]);
 
   useEffect(() => {
     const onApplyImprovement = (evt: Event) => {
@@ -1352,14 +1364,20 @@ export function CustomPaletteStudio({
                     type="button"
                     aria-label={`${item.favorite ? 'Unfavorite' : 'Favorite'} ${item.name}`}
                     aria-pressed={Boolean(item.favorite)}
-                    onClick={() => setSavedPalettes(toggleFavoritePalette(item.id, userId))}
+                    onClick={() => {
+                      setSavedPalettes(toggleFavoritePalette(item.id, userId));
+                      refreshPaletteCatalog(userId);
+                    }}
                   >
                     <Star size={12} fill={item.favorite ? 'currentColor' : 'none'} />
                   </button>
                   <button
                     type="button"
                     aria-label={`Delete ${item.name}`}
-                    onClick={() => setSavedPalettes(deleteSavedPalette(item.id, userId))}
+                    onClick={() => {
+                      setSavedPalettes(deleteSavedPalette(item.id, userId));
+                      removePaletteFromCatalog(item.id, userId);
+                    }}
                   >
                     <Trash2 size={12} />
                   </button>

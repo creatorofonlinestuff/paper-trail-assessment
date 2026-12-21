@@ -91,6 +91,7 @@ test('the full production DDL applies twice without error', async () => {
     'grading_prompts_touch_updated_at',
     'questions_touch_updated_at',
     'stimulus_assets_touch_updated_at',
+    'user_palettes_touch_updated_at',
   ]);
 });
 

@@ -1,6 +1,7 @@
 import { relations } from 'drizzle-orm';
 import {
   boolean,
+  bigserial,
   doublePrecision,
   index,
   integer,
@@ -752,8 +753,7 @@ export const stimulusAssets = pgTable(
 );
 
 export const diagramAssets = pgTable(
-  'diagram_assets',
-  {
+  'diagram_assets',  {
     id: uuid('id').primaryKey().defaultRandom(),
     assessmentId: uuid('assessment_id')
       .references(() => assessments.id, { onDelete: 'cascade' })
@@ -781,4 +781,47 @@ export const diagramAssets = pgTable(
     index('diagram_assets_question_created_idx').on(table.questionId, table.createdAt),
     index('diagram_assets_assessment_created_idx').on(table.assessmentId, table.createdAt),
   ],
+);
+
+/*
+ * Per-user palette library, mirrored from the optimistic local cache so the
+ * Palette Studio and the top-bar dropdown stay identical across devices.
+ */
+
+export const userPalettes = pgTable(
+  'user_palettes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ownerUid: text('owner_uid').notNull(),
+    paletteKey: text('palette_key').notNull(),
+    name: text('name').notNull(),
+    subtitle: text('subtitle').notNull().default(''),
+    mode: text('mode').notNull().default('light'),
+    hexes: jsonb('hexes').$type<string[]>().notNull().default([]),
+    cssVars: jsonb('css_vars').$type<Record<string, string>>().notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('user_palettes_owner_key_idx').on(table.ownerUid, table.paletteKey),
+    index('user_palettes_owner_updated_idx').on(table.ownerUid, table.updatedAt),
+  ],
+);
+
+/*
+ * Durable admin event ledger. The BIGSERIAL id is the cross-instance cursor
+ * that clients replay from; payloads carry ids and statuses, never secrets.
+ */
+
+export const adminEvents = pgTable(
+  'admin_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    channel: text('channel').notNull().default('admin'),
+    action: text('action').notNull(),
+    payloadJson: jsonb('payload_json').$type<Record<string, any>>().notNull().default({}),
+    actorUid: text('actor_uid').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('admin_events_channel_id_idx').on(table.channel, table.id)],
 );

@@ -16,6 +16,7 @@ source tree.
 | 04 | [Exam Security & Grading](./04-exam-security-and-grading.md) | AES-GCM envelope, HMAC commitments, PQ + SimHash grader, grading pipeline | `src/lib/security/`, `src/lib/exam/freeResponseGrader.ts` | `npx tsx --test src/lib/security/examEnvelope.test.ts src/lib/security/gradingPipeline.test.ts src/lib/exam/freeResponseGrader.test.ts` |
 | 05 | [Curriculum & Interop](./05-curriculum-and-interop.md) | MYP/DP/AP/IGCSE boards, CSR gradebooks, QTI 2.1, LTI 1.3 | `src/lib/curriculum/`, `src/lib/math/csrMatrix.ts`, `src/lib/interop/` | `npx tsx --test src/lib/curriculum/*.test.ts src/lib/math/csrMatrix.test.ts src/lib/interop/interop.test.ts` |
 | 06 | [pt-ui Design System](./06-pt-ui-design-system.md) | Primitives, responsive invariants, accessibility | `src/components/ui/pt-ui.tsx`, `src/styles.css` | `npm run lint` + Playwright at 1440x900 / 390x844 |
+| 07 | [Live Proctoring, DIF Fairness & Co-Authoring](./07-live-proctoring-and-dif-fairness.md) | SSE stream, Mantel-Haenszel/LR DIF, EWMA/CUSUM leak detection, CRDT co-authoring | `src/lib/math/itemFairness.ts`, `src/lib/sync/liveClassroomStream.ts`, `src/lib/sync/coAuthorCrdt.ts` | `npx tsx --test src/lib/math/itemFairness.test.ts src/lib/sync/liveClassroomStream.test.ts src/lib/sync/coAuthorCrdt.test.ts` |
 
 ## Dependency direction
 

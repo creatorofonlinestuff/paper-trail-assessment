@@ -33,6 +33,7 @@ import {
   type LiveFreeResponseAlert,
   type LiveSyncSnapshot,
 } from './TeacherLiveSessionDrawer';
+import { LiveProctoringConsole } from './LiveProctoringConsole';
 import { Badge, Progress, StatTile, Tabs } from './ui/pt-ui';
 import { IdbTransport } from '../lib/sync/idbTransport';
 import { FirebaseBridge, type FirestoreLike } from '../lib/sync/firebaseBridge';
@@ -412,6 +413,7 @@ export function NextTierPreview() {
     | 'boards'
     | 'live'
     | 'grading'
+    | 'proctor'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -484,6 +486,7 @@ export function NextTierPreview() {
           { id: 'telemetry', label: 'Cohort telemetry' },
           { id: 'live', label: 'Live session' },
           { id: 'grading', label: 'FR grading' },
+          { id: 'proctor', label: 'Proctoring & DIF' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
         ]}
@@ -687,6 +690,7 @@ export function NextTierPreview() {
         </div>
       )}
       {view === 'exam' && <AdaptiveExamRunner />}
+      {view === 'proctor' && <LiveProctoringConsole />}
       {view === 'boards' && <BoardInteropPanel />}
     </div>
   );

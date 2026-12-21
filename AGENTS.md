@@ -189,6 +189,15 @@ update the matching section above too.
 - Modular blueprint library: `docs/modules/README.md` indexes six code-complete `.md` modules; barrel boundaries
   live in `src/lib/{auth,math,sync,exam,interop,curriculum}/index.ts` and `src/components/ui/index.ts`.
   Verify: `npx tsx scripts/check-module-cycles.ts src/lib src/components/ui`.
+- DIF fairness + item compromise: `src/lib/math/itemFairness.ts` (Mantel-Haenszel alpha/delta/ETS A-B-C,
+  logistic uniform/non-uniform DIF, EWMA + CUSUM leak monitor).
+  Verify: `npx tsx --test src/lib/math/itemFairness.test.ts`.
+- Live classroom SSE + co-authoring CRDT: `src/lib/sync/liveClassroomStream.ts` (delta-encoded <200 B frames,
+  persisted frame log, deterministic reconnect) and `src/lib/sync/coAuthorCrdt.ts` (LWW map + RGA sequence,
+  Merkle-DAG snapshots). Verify: `npx tsx --test src/lib/sync/liveClassroomStream.test.ts src/lib/sync/coAuthorCrdt.test.ts`.
+- Proctoring console: `src/components/LiveProctoringConsole.tsx` (strictly pt-ui) under `/?preview=next-tier`
+  in the Proctoring & DIF tab; blueprint `docs/modules/07-live-proctoring-and-dif-fairness.md`.
+  Verify: `npm run dev` + the tab, Playwright 1440x900/390x844, `npm run lint`.
 
 ## Current open work
 

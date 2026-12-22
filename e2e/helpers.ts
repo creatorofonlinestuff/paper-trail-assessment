@@ -40,18 +40,7 @@ export async function signInThroughForm(page: Page, credentials: TeacherCredenti
   await expect(page.getByRole('group', { name: 'Switch workspace', exact: true })).toBeVisible({ timeout: 30_000 });
   const welcome = page.getByRole('dialog', { name: 'Welcome to Papertrail' });
   if (await welcome.isVisible().catch(() => false)) {
-    await page.keyboard.press('Escape').catch(() => {});
-    if (await welcome.isVisible().catch(() => false)) {
-      await page.evaluate(() => {
-        const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((element) =>
-          (element.textContent || '').includes('Welcome to Papertrail'),
-        );
-        const skip = Array.from((dialog || document).querySelectorAll('button')).find((button) =>
-          /skip/i.test(button.textContent || ''),
-        );
-        (skip as HTMLButtonElement | undefined)?.click();
-      });
-    }
+    await welcome.getByRole('button', { name: 'Skip tour', exact: true }).click();
     await expect(welcome).toBeHidden({ timeout: 5_000 });
   }
 }

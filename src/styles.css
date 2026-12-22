@@ -19266,6 +19266,25 @@ html[data-calm-mode='true'] .focus-connection-bar {
 /* Quick Start Multi-Step Tour Modal */
 .qst-modal {
   max-width: 720px;
+  overflow: hidden;
+  max-height: min(92dvh, 860px);
+}
+.qst-modal > .pt-modal-head,
+.qst-modal > .qst-stepper,
+.qst-modal > .export-config-footer {
+  flex: 0 0 auto;
+}
+.qst-modal > .qst-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.qst-modal > .export-config-footer {
+  position: relative;
+  z-index: 2;
+  padding-bottom: max(0px, env(safe-area-inset-bottom));
+  background: var(--surface, #ffffff);
 }
 .qst-stepper {
   display: grid;
@@ -29547,5 +29566,430 @@ canvas {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* ================= Editorial Ink palette & tonal surface hierarchy ================= */
+:root {
+  --surface-canvas: var(--paper);
+  --surface-elevated: color-mix(in srgb, var(--surface) 94%, #ffffff 6%);
+  --surface-sunken: color-mix(in srgb, var(--paper) 92%, #000000 8%);
+  --hairline: color-mix(in srgb, var(--ink) 12%, transparent);
+  --hairline-strong: color-mix(in srgb, var(--ink) 22%, transparent);
+  --ring-focus: color-mix(in srgb, var(--action) 38%, transparent);
+}
+
+html[data-app-palette="editorial-ink"] {
+  --ui-font: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  --display-font: 'Lora', Georgia, serif;
+  --mono-font: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+  --ink: #0F172A;
+  --muted: #475569;
+  --line: #E4DFD6;
+  --line-strong: #C8C1B4;
+  --paper: #FAF8F5;
+  --surface: #FFFFFF;
+  --soft: #F1EDE6;
+  --topbar-bg: rgba(250, 248, 245, 0.92);
+
+  --action: #2563EB;
+  --action-strong: #1E3A8A;
+  --action-soft: #E4ECFB;
+  --on-action: #FFFFFF;
+  --accent: var(--action);
+  --accent-ink: var(--action-strong);
+  --bg: var(--paper);
+
+  --aside-bg: #1E3A8A;
+  --aside-ink: #F8FAFC;
+  --aside-muted: #C7D2FE;
+
+  --green: #059669;
+  --green-dark: #047857;
+  --green-soft: #D1FAE5;
+  --mint: #10B981;
+
+  --berry: #7C3AED;
+  --berry-dark: #6D28D9;
+  --berry-soft: #EDE9FE;
+
+  --warning: #D97706;
+  --warning-soft: #FEF3C7;
+  --gold: #D97706;
+  --danger: #DC2626;
+  --danger-soft: #FEE2E2;
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-sm: 0 2px 10px -2px rgba(15, 23, 42, 0.1), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 14px 34px -10px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+  color-scheme: light;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+/* Tonal depth + hairlines instead of flat boxes. */
+.page-content {
+  background: var(--surface-canvas);
+}
+.section-card,
+.assessment-card,
+.stat-card,
+.question-studio-panel,
+.bank-training-panel,
+.diagram-studio-preview,
+.stimulus-library,
+.pt-modal-card,
+.pt-sheet {
+  border: 1px solid var(--hairline);
+  background: var(--surface-elevated);
+}
+.section-card,
+.pt-modal-card,
+.pt-sheet {
+  box-shadow: var(--shadow-sm);
+}
+.stat-card {
+  background: linear-gradient(180deg, var(--surface-elevated), var(--surface));
+}
+.stat-card strong,
+.stat-top strong,
+.total-mark,
+.row-metric,
+.timer-chip strong {
+  font-variant-numeric: tabular-nums;
+}
+.exam-question-area {
+  border: 1px solid var(--hairline);
+  background: var(--surface-elevated);
+}
+
+:where(button, [role='tab'], [role='option'], a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.pt-badge {
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.pt-tab.is-active {
+  background: color-mix(in srgb, var(--action) 12%, var(--surface));
+  color: var(--action-strong);
+  box-shadow: inset 0 0 0 1px var(--ring-focus);
+}
+
+.choice-option {
+  border-left: 3px solid transparent;
+  transition:
+    border-color 140ms var(--ease-ui, ease),
+    background-color 140ms var(--ease-ui, ease),
+    transform 140ms var(--ease-ui, ease);
+}
+.choice-option:hover {
+  border-left-color: var(--hairline-strong);
+}
+.choice-option.chosen {
+  border-left-color: var(--action);
+  background: color-mix(in srgb, var(--action) 10%, var(--surface));
+}
+.choice-option.is-correct,
+.choice-option.correct,
+.choice-option.answer-correct {
+  border-left-color: var(--green);
+  background: var(--green-soft);
+}
+.choice-option.is-incorrect,
+.choice-option.incorrect,
+.choice-option.answer-incorrect {
+  border-left-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.mobile-bottom-tab {
+  position: relative;
+}
+.mobile-bottom-tab.active {
+  color: var(--action-strong);
+  background: color-mix(in srgb, var(--action) 14%, transparent);
+  font-weight: 800;
+}
+.mobile-bottom-tab.active::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 18px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--action);
+  transform: translateX(-50%);
+}
+
+/* ================= Publication-grade print & PDF ================= */
+@media print {
+  @page {
+    size: A4;
+    margin: 0.65in 0.7in;
+    @top-left {
+      content: string(papertrail-title);
+      font: 600 8.5pt 'Lora', Georgia, serif;
+      color: #334155;
+    }
+    @top-right {
+      content: 'Papertrail · TEA practice';
+      font: 8.5pt 'Plus Jakarta Sans', sans-serif;
+      color: #64748B;
+    }
+    @bottom-center {
+      content: 'Page ' counter(page) ' of ' counter(pages);
+      font: 8.5pt 'Plus Jakarta Sans', sans-serif;
+      color: #64748B;
+    }
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #0F172A !important;
+    font-family: 'Lora', Georgia, 'Times New Roman', serif !important;
+    font-size: 10.5pt !important;
+    line-height: 1.45 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .sidebar,
+  .topbar,
+  .mobile-bottom-nav,
+  .mobile-sidebar-trigger,
+  .exam-topbar,
+  .exam-navigation,
+  .exam-footer,
+  .back-button,
+  .button,
+  .icon-button,
+  .text-button,
+  .notice,
+  .chatbot-backdrop,
+  .chatbot-drawer,
+  .chatbot-launcher,
+  .pt-modal-backdrop,
+  .sync-pill,
+  .gmp-quota-banner,
+  .quick-start,
+  .qst-modal,
+  .bank-training-actions,
+  .bank-training-toggle,
+  .bank-training-target,
+  .studio-topbar,
+  .studio-cells-bar,
+  .studio-outline,
+  .studio-scriber-rail,
+  .preview-toolbar,
+  .print-controls,
+  .flag-button,
+  .review-toolbar,
+  .mic-transcribe-wrap,
+  .speech-button,
+  .grader-ai-toolbar,
+  .grader-ai-box,
+  .time-ended-banner,
+  .frozen-banner,
+  .frozen-timeup-overlay,
+  .proctor-lock-overlay,
+  .timed-alert-banner,
+  .exam-chat-drawer,
+  .reading-ruler-band,
+  .seb-kiosk-bar,
+  .bulk-export-toolbar,
+  .pt-skeleton,
+  .pt-tabs {
+    display: none !important;
+  }
+
+  a {
+    color: inherit !important;
+    text-decoration: none !important;
+  }
+
+  .print-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  .print-modal-dialog {
+    max-width: none !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #fff !important;
+  }
+
+  .exam-question-area,
+  .exam-source,
+  .print-area,
+  .pt-letter-preview {
+    border: 0 !important;
+    background: #fff !important;
+    color: #0F172A !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .exam-question-area > h1 {
+    string-set: papertrail-title content();
+    font: 600 14pt 'Lora', Georgia, serif !important;
+    margin: 0 0 8pt;
+    padding-bottom: 5pt;
+    border-bottom: 1.5pt solid #0F172A;
+  }
+  .exam-source {
+    font-size: 10pt !important;
+    border-left: 2.5pt solid #1E3A8A !important;
+    padding-left: 8pt !important;
+    margin: 0 0 8pt;
+  }
+  .exam-question-meta {
+    font: 8.5pt 'Plus Jakarta Sans', sans-serif !important;
+    color: #475569 !important;
+    letter-spacing: 0.02em;
+  }
+
+  .choice-list {
+    display: grid;
+    gap: 3pt;
+    margin: 6pt 0;
+  }
+  .choice-option {
+    display: block !important;
+    min-height: 0 !important;
+    padding: 3pt 4pt 3pt 2pt !important;
+    border: 0 !important;
+    border-left: 0 !important;
+    background: transparent !important;
+    color: #0F172A !important;
+    font-size: 10pt !important;
+    break-inside: avoid;
+  }
+  .choice-option input {
+    display: none !important;
+  }
+  .choice-option::before {
+    content: '○';
+    display: inline-block;
+    width: 14pt;
+    font-size: 11pt;
+    line-height: 1;
+    color: #334155;
+  }
+  .choice-option.chosen::before {
+    content: '●';
+    color: #1E3A8A;
+  }
+  .choice-option.is-correct::before,
+  .choice-option.correct::before,
+  .choice-option.answer-correct::before {
+    content: '✓';
+    color: #047857;
+    font-weight: 700;
+  }
+  .choice-option.is-incorrect::before,
+  .choice-option.incorrect::before,
+  .choice-option.answer-incorrect::before {
+    content: '✗';
+    color: #B91C1C;
+    font-weight: 700;
+  }
+  .choice-option.is-correct,
+  .choice-option.correct,
+  .choice-option.answer-correct {
+    background: #ECFDF5 !important;
+  }
+
+  pre,
+  code,
+  kbd {
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace !important;
+    font-size: 9.5pt !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+  }
+  pre {
+    padding: 6pt 8pt;
+    border: 1px solid #CBD5E1;
+    border-radius: 4pt;
+    background: #F8FAFC !important;
+  }
+
+  table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  th,
+  td {
+    border: 1px solid #CBD5E1;
+    padding: 4pt 6pt;
+    overflow-wrap: anywhere;
+    font-size: 9.5pt;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tr {
+    break-inside: avoid;
+  }
+
+  img,
+  svg,
+  canvas,
+  video {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+
+  .question-card,
+  .exam-question-card,
+  .exam-question-area > *,
+  .choice-list,
+  .katex-display,
+  pre,
+  table,
+  .rubric-scoring-popover,
+  .bank-draft-card,
+  .stimulus-pair {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  .section-heading,
+  .stimulus-title {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+  p,
+  li {
+    orphans: 3;
+    widows: 3;
+  }
+
+  .mark-badge,
+  .question-marks,
+  .exam-question-meta,
+  .row-metric {
+    font-variant-numeric: tabular-nums;
   }
 }

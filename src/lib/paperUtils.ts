@@ -108,7 +108,8 @@ export type PaletteId =
   | 'coastal-copper-mix'
   | 'nordic-sage-mix'
   | 'verdant-mulberry-mix'
-  | 'terracotta-harbor-light';
+  | 'terracotta-harbor-light'
+  | 'editorial-ink';
 
 export interface PaletteOption {
   id: PaletteId;
@@ -225,6 +226,12 @@ export const USER_PALETTES: PaletteOption[] = [
     name: 'Verdant & Mulberry (Mixed)',
     subtitle: 'Forest Sidebar · Gallery Stone · Mulberry',
     swatches: ['#16221A', '#F4F5F0', '#2D6E23', '#8E4474'],
+  },
+  {
+    id: 'editorial-ink',
+    name: 'Editorial Ink & Ivory (Light)',
+    subtitle: 'Archival Ivory · Deep Cobalt · Royal Plum · Emerald',
+    swatches: ['#FAF8F5', '#FFFFFF', '#1E3A8A', '#7C3AED'],
   },
 ];
 

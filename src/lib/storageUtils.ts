@@ -134,6 +134,7 @@ const VALID_PALETTES = new Set([
   'coastal-copper-mix',
   'nordic-sage-mix',
   'verdant-mulberry-mix',
+  'editorial-ink',
 ]);
 
 export function normalizePalette(value?: string): string {

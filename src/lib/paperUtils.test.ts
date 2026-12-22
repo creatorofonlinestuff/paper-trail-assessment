@@ -458,7 +458,7 @@ test('cleanSingleQuestionFeedback fixes whole-assessment phrasing on single ques
   assert.equal(cleaned.includes('assessment asks'), false);
   assert.equal(cleaned.includes('this question asks'), true);
   assert.equal(cleaned.includes('Feed Up:'), false);
-  assert.equal(USER_PALETTES.length, 18);
+  assert.equal(USER_PALETTES.length, 19);
   assert.ok(USER_PALETTES.some((p) => p.id === 'espresso-gold'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'oxford-ink'));
   assert.ok(USER_PALETTES.some((p) => p.id === 'botanical-archive'));

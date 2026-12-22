@@ -285,6 +285,17 @@ update the matching section above too.
 - Portal-level code splitting: `src/App.tsx` lazy-loads `TeacherPortal` and `StudentPortal` behind the existing
   loading screen, cutting the entry bundle from ~3,980 kB to ~1,848 kB. Verify: `npm run build` shows separate
   `TeacherPortal-*.js` / `StudentPortal-*.js` chunks.
+- Tonal design system: `editorial-ink` palette (registered in `paperUtils.ts` and `storageUtils.ts`'s allowlist)
+  plus theme-derived `--surface-{canvas,elevated,sunken}`, `--hairline` and `--ring-focus` tokens at the end of
+  `styles.css`; component polish covers tabular numerals, tinted pill badges, MCQ accent states and the active
+  bottom-nav pill.
+- Print/PDF stylesheet: `@media print` at the end of `styles.css` sets A4 geometry, running header/footer margin
+  boxes, exact color adjustment, break-safe question/rubric/code blocks, MCQ bubble/answer-key markers and
+  overflow-safe tables. `src/lib/studentReportPdfEngine.ts` renders a self-contained A4 report document.
+  Verify: `npx tsx --test src/lib/studentReportPdfEngine.test.ts` and `e2e/print.spec.ts`.
+- Welcome tour overlap: `.qst-modal` is now the flex container, so `.qst-body` is the only scroll region
+  (`flex: 1 1 auto; min-height: 0`) and the footer can never be covered by overflowing step content.
+  Verify: the Skip button is the top element at 390px and `e2e/helpers.ts` clicks it natively.
 
 ## Current open work
 

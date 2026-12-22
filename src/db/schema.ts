@@ -668,6 +668,50 @@ export const joinCodeRedemptions = pgTable('join_code_redemptions', {
   usedAt: timestamp('used_at').defaultNow().notNull(),
 });
 
+export const classInvites = pgTable('class_invites', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  classId: text('class_id').notNull(),
+  createdBy: text('created_by').notNull().default(''),
+  identityMode: text('identity_mode').notNull().default('anonymous_code'),
+  codeHash: text('code_hash').notNull().unique(),
+  emailDomainsJson: jsonb('email_domains_json').$type<string[]>().notNull().default([]),
+  blindGrading: boolean('blind_grading').notNull().default(false),
+  resultsReleased: boolean('results_released').notNull().default(false),
+  maxUses: integer('max_uses').notNull().default(1),
+  usesCount: integer('uses_count').notNull().default(0),
+  expiresAt: timestamp('expires_at').notNull(),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('class_invites_class_idx').on(table.classId, table.createdAt),
+  index('class_invites_expiry_idx').on(table.expiresAt),
+]);
+
+export const classRosterMembers = pgTable('class_roster_members', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  classId: text('class_id').notNull(),
+  uid: text('uid').notNull(),
+  identityMode: text('identity_mode').notNull().default('anonymous_code'),
+  displayName: text('display_name').notNull().default(''),
+  emailCanonical: text('email_canonical').notNull().default(''),
+  emailVerifiedAt: timestamp('email_verified_at'),
+  joinCodeHash: text('join_code_hash').notNull().default(''),
+  claimTokenHash: text('claim_token_hash').notNull().default(''),
+  claimVerifiedAt: timestamp('claim_verified_at'),
+  deviceFingerprint: text('device_fingerprint').notNull().default(''),
+  sessionFingerprint: text('session_fingerprint').notNull().default(''),
+  submittedAt: timestamp('submitted_at'),
+  certaintyTier: text('certainty_tier').notNull().default('UNVERIFIED_ALIAS'),
+  certaintyFlagsJson: jsonb('certainty_flags_json').$type<string[]>().notNull().default([]),
+  resultsReleased: boolean('results_released').notNull().default(false),
+  published: boolean('published').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('class_roster_class_uid_idx').on(table.classId, table.uid),
+  index('class_roster_class_tier_idx').on(table.classId, table.certaintyTier),
+]);
+
 export const subjectsRelations = relations(subjects, ({ many }) => ({  criteria: many(criteria),
   assessments: many(assessments),
 }));

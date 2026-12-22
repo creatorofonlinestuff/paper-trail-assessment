@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "test:e2e": "playwright test",
+    "test:prod": "playwright test --config=playwright.prod.config.ts",
+    "verify:prod": "npm run lint && npm test && npm run build && npm run test:prod",
     "test:lockdown:web": "node --test lockdown-app/web/vault.test.mjs",
     "test:python": "python -m unittest discover -s python/ai_backend/tests -t python",
     "test:go": "go test ./...",

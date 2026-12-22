@@ -1,5 +1,13 @@
 import { sanitizePdfText } from './rubricExport.ts';
-import { hexToRgbTuple } from './teacherAvatar.ts';
+import {
+  PDF_THEME_TOKENS,
+  hexToPdfRgb,
+  pdfContentPolicy,
+  pdfTokenColor,
+  resolvePdfAccent,
+  type PdfDocumentKind,
+  type PdfRgbTuple,
+} from './pdf/pdfThemeTokens.ts';
 import {
   type AcademicEmblemId,
   drawAcademicLogoToPdf,
@@ -11,12 +19,9 @@ import {
   evaluatePointsVsAchievement,
 } from './achievementScale.ts';
 
-export type AssessmentPdfPreset =
-  | 'student_copy'
-  | 'teacher_copy'
-  | 'results_report'
-  | 'matrix_only'
-  | 'branded_export';
+export type AssessmentPdfPreset = PdfDocumentKind;
+
+const QR_SURFACE = hexToPdfRgb(PDF_THEME_TOKENS.surface.elevated);
 
 export interface AssessmentPdfOptions {
   preset: AssessmentPdfPreset;
@@ -58,7 +63,7 @@ function drawVectorQrStub(
 ) {
   const cells = 11;
   const cell = size / cells;
-  doc.setFillColor(255, 255, 255);
+  doc.setFillColor(QR_SURFACE[0], QR_SURFACE[1], QR_SURFACE[2]);
   doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
   doc.setLineWidth(0.75);
   doc.rect(x - 2, y - 2, size + 4, size + 4, 'FD');
@@ -107,10 +112,37 @@ export async function generateFormattedAssessmentPdf(
 
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
-  const margin = 40;
+  const margin = PDF_THEME_TOKENS.page.margin;
   const contentW = pageW - margin * 2;
   const scale = options.scale || BUILT_IN_ACHIEVEMENT_SCALES[0];
-  const accentRgb = hexToRgbTuple(options.accentHex || '#1C2E4A');
+  const accentRgb = resolvePdfAccent(options.accentHex);
+  const FONT = PDF_THEME_TOKENS.typography.family.ui;
+  const WEIGHT = PDF_THEME_TOKENS.typography.weight;
+  const TYPE = PDF_THEME_TOKENS.typography.size;
+  const INK = {
+    primary: pdfTokenColor('ink.primary'),
+    secondary: pdfTokenColor('ink.secondary'),
+    muted: pdfTokenColor('ink.muted'),
+    faint: pdfTokenColor('ink.faint'),
+    inverse: pdfTokenColor('ink.inverse'),
+  } as const;
+  const SURFACE = {
+    elevated: pdfTokenColor('surface.elevated'),
+    sunken: pdfTokenColor('surface.sunken'),
+    tinted: pdfTokenColor('surface.tinted'),
+  } as const;
+  const LINE = {
+    base: pdfTokenColor('hairline.base'),
+    strong: pdfTokenColor('hairline.strong'),
+  } as const;
+  const ACCENT = {
+    base: accentRgb,
+    soft: pdfTokenColor('accent.soft'),
+    on: pdfTokenColor('accent.onAccent'),
+  } as const;
+  const applyInk = (color: PdfRgbTuple) => doc.setTextColor(color[0], color[1], color[2]);
+  const applyFill = (color: PdfRgbTuple) => doc.setFillColor(color[0], color[1], color[2]);
+  const applyStroke = (color: PdfRgbTuple) => doc.setDrawColor(color[0], color[1], color[2]);
   const title = sanitizePdfText(assessment?.title || 'Untitled Assessment');
   const subject = sanitizePdfText(
     assessment?.subject_name || assessment?.subject_label || assessment?.subject || 'General',
@@ -142,12 +174,13 @@ export async function generateFormattedAssessmentPdf(
     matrix_only: 'PRINTABLE GRADING MATRIX',
     branded_export: 'BRANDED ASSESSMENT PORTFOLIO',
   };
+  const contentPolicy = pdfContentPolicy(options.preset);
 
   let pageNum = 1;
   let y = 0;
 
   const drawPageChrome = (num: number) => {
-    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    applyFill(ACCENT.base);
     doc.rect(0, 0, pageW, num === 1 ? 8 : 6, 'F');
 
     if (num === 1) {
@@ -167,85 +200,86 @@ export async function generateFormattedAssessmentPdf(
       const rightMetaW = 145;
       const schoolTextW = Math.max(140, contentW - (logoDrawn ? logoSize + 11 : 0) - rightMetaW);
 
-      doc.setFont('helvetica', 'bold');
+      doc.setFont(FONT, WEIGHT.bold);
       doc.setFontSize(12);
-      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      applyInk(ACCENT.base);
       const instLines = doc.splitTextToSize(institution.toUpperCase(), schoolTextW);
       doc.text(instLines.slice(0, 2), textX, 30);
 
       if (departmentLine) {
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.2);
-        doc.setTextColor(96, 104, 118);
+        doc.setFont(FONT, WEIGHT.regular);
+        doc.setFontSize(TYPE.table);
+        applyInk(INK.muted);
         const deptY = instLines.length > 1 ? 52 : 43;
         doc.text(doc.splitTextToSize(departmentLine, schoolTextW)[0] || '', textX, deptY);
       }
 
-      doc.setFont('helvetica', 'bold');
+      doc.setFont(FONT, WEIGHT.bold);
       doc.setFontSize(7.8);
-      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      applyInk(ACCENT.base);
       doc.text(presetTitles[options.preset], pageW - margin, 29, { align: 'right' });
 
-      doc.setFont('helvetica', 'normal');
+      doc.setFont(FONT, WEIGHT.regular);
       doc.setFontSize(7.8);
-      doc.setTextColor(105, 112, 124);
+      applyInk(INK.muted);
       const metaRight = [author, generatedDate, versionLabel, `Page ${num}`].filter(Boolean).join('  ·  ');
       doc.text(sanitizePdfText(metaRight), pageW - margin, 42, { align: 'right' });
 
-      doc.setDrawColor(214, 218, 224);
+      applyStroke(LINE.base);
       doc.setLineWidth(0.75);
-      doc.line(margin, 61, pageW - margin, 61);
+      doc.line(margin, PDF_THEME_TOKENS.page.headerSafeZone, pageW - margin, PDF_THEME_TOKENS.page.headerSafeZone);
     } else {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.setFont(FONT, WEIGHT.bold);
+      doc.setFontSize(TYPE.label);
+      applyInk(ACCENT.base);
       doc.text(`${institution.toUpperCase()}  |  ${presetTitles[options.preset]}`, margin, 26);
 
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(105, 112, 124);
+      doc.setFont(FONT, WEIGHT.regular);
+      applyInk(INK.muted);
       const metaRight = [author, generatedDate, versionLabel, `Page ${num}`].filter(Boolean).join('  ·  ');
       doc.text(sanitizePdfText(metaRight), pageW - margin, 26, { align: 'right' });
     }
 
-    doc.setDrawColor(214, 218, 224);
+    applyStroke(LINE.base);
     doc.setLineWidth(0.5);
-    doc.line(margin, pageH - 30, pageW - margin, pageH - 30);
-    doc.setFontSize(7.4);
-    doc.setTextColor(115, 122, 134);
+    doc.line(margin, pageH - PDF_THEME_TOKENS.page.footerSafeZone, pageW - margin, pageH - PDF_THEME_TOKENS.page.footerSafeZone);
+    doc.setFontSize(TYPE.caption);
+    applyInk(INK.faint);
     const footerCopy = showGovernanceFooter
       ? `${title}  ·  ${subject} (${level})  ·  Human-confirmed grading · Points & Achievement Levels separate`
       : `${title}  ·  ${subject} (${level})`;
-    doc.text(sanitizePdfText(footerCopy), margin, pageH - 18);
+    const footerBaseline = pageH - PDF_THEME_TOKENS.page.footerSafeZone + 12;
+    doc.text(sanitizePdfText(footerCopy), margin, footerBaseline);
     if (code) {
-      doc.text(`Code: ${code}`, pageW - margin, pageH - 18, { align: 'right' });
+      doc.text(`Code: ${code}`, pageW - margin, footerBaseline, { align: 'right' });
     }
   };
 
   const ensureSpace = (needed: number) => {
-    if (y + needed > pageH - 44) {
+    if (y + needed > pageH - PDF_THEME_TOKENS.page.contentBottomInset) {
       doc.addPage();
       pageNum++;
       drawPageChrome(pageNum);
-      y = 46;
+      y = PDF_THEME_TOKENS.page.bodyTop;
     }
   };
 
   const drawSectionHeading = (label: string, sub?: string) => {
     ensureSpace(34);
-    doc.setFillColor(244, 246, 249);
-    doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    applyFill(SURFACE.sunken);
+    applyStroke(ACCENT.base);
     doc.setLineWidth(0.6);
     doc.rect(margin, y, contentW, sub ? 28 : 20, 'F');
-    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    applyFill(ACCENT.base);
     doc.rect(margin, y, 4, sub ? 28 : 20, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
-    doc.setTextColor(22, 28, 38);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.heading);
+    applyInk(INK.primary);
     doc.text(sanitizePdfText(label), margin + 12, y + 13.5);
     if (sub) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(92, 100, 114);
+      doc.setFont(FONT, WEIGHT.regular);
+      doc.setFontSize(TYPE.label);
+      applyInk(INK.muted);
       doc.text(sanitizePdfText(sub), margin + 12, y + 23.5);
     }
     y += (sub ? 36 : 28);
@@ -257,16 +291,16 @@ export async function generateFormattedAssessmentPdf(
   const hasQr = Boolean(options.includeDigitalLink && options.digitalUrl);
   const titleW = hasQr ? contentW - 76 : contentW;
   const titleStartY = 82;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(17.5);
-  doc.setTextColor(18, 24, 34);
+  doc.setFont(FONT, WEIGHT.bold);
+  doc.setFontSize(TYPE.title);
+  applyInk(INK.primary);
   const titleLines = doc.splitTextToSize(title, titleW);
   doc.text(titleLines, margin, titleStartY);
   y = titleStartY + titleLines.length * 20;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(80, 88, 102);
+  doc.setFont(FONT, WEIGHT.regular);
+  doc.setFontSize(TYPE.subtitle);
+  applyInk(INK.muted);
   doc.text(
     sanitizePdfText(
       `${subject}  ·  ${level}  ·  ${durationLabel}  ·  Total Raw Points: ${totalMarks}  ·  ${questions.length} question${questions.length === 1 ? '' : 's'}  ·  ${versionLabel}`,
@@ -279,10 +313,10 @@ export async function generateFormattedAssessmentPdf(
   if (hasQr && options.digitalUrl) {
     drawVectorQrStub(doc, options.digitalUrl, pageW - margin - 52, 70, 48, accentRgb);
     doc.setFontSize(6.5);
-    doc.setTextColor(90, 96, 108);
+    applyInk(INK.muted);
     doc.text('Digital version', pageW - margin - 28, 127, { align: 'center' });
-    doc.setFontSize(8);
-    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setFontSize(TYPE.label);
+    applyInk(ACCENT.base);
     doc.text(sanitizePdfText(`Digital link: ${options.digitalUrl}`), margin, y);
     y += 12;
   }
@@ -290,12 +324,12 @@ export async function generateFormattedAssessmentPdf(
   // Metadata / Candidate box for student, teacher, or branded presets
   if (options.preset === 'student_copy' || options.preset === 'teacher_copy' || options.preset === 'branded_export') {
     y += 4;
-    doc.setDrawColor(195, 202, 212);
-    doc.setFillColor(250, 251, 252);
+    applyStroke(LINE.strong);
+    applyFill(SURFACE.tinted);
     doc.rect(margin, y, contentW, 44, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(65, 74, 88);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.label);
+    applyInk(INK.secondary);
     doc.text('CANDIDATE NAME: __________________________________', margin + 10, y + 17);
     doc.text('CLASS / ID: ___________________', margin + contentW * 0.56, y + 17);
     doc.text('DATE: _______________', margin + 10, y + 34);
@@ -312,20 +346,20 @@ export async function generateFormattedAssessmentPdf(
     );
     const invig = sanitizePdfText(options.invigilatorNotes || '');
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(35, 42, 54);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.body);
+    applyInk(INK.secondary);
     doc.text('Instructions & Permitted Materials', margin, y);
     y += 11;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(70, 78, 92);
+    doc.setFont(FONT, WEIGHT.regular);
+    doc.setFontSize(TYPE.body);
+    applyInk(INK.secondary);
     const instrLines = doc.splitTextToSize(instrText, contentW);
     doc.text(instrLines, margin, y);
     y += instrLines.length * 11 + 4;
     doc.text(`Permitted materials: ${permitted}`, margin, y);
     y += 11;
-    if (invig && options.preset !== 'student_copy') {
+    if (invig && contentPolicy.invigilatorNotes) {
       const invigLines = doc.splitTextToSize(`Invigilator notes: ${invig}`, contentW);
       doc.text(invigLines, margin, y);
       y += invigLines.length * 11 + 4;
@@ -335,7 +369,7 @@ export async function generateFormattedAssessmentPdf(
 
   // Question Paper / Mark Scheme sections
   if (options.preset === 'student_copy' || options.preset === 'teacher_copy' || options.preset === 'branded_export') {
-    const showAnswers = options.preset !== 'student_copy';
+    const showAnswers = contentPolicy.markscheme;
     drawSectionHeading(
       showAnswers ? 'Question Paper, Mark Scheme & Examiner Notes' : 'Question Paper & Answer Spaces',
       showAnswers
@@ -344,9 +378,9 @@ export async function generateFormattedAssessmentPdf(
     );
 
     if (questions.length === 0) {
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(9.5);
-      doc.setTextColor(110, 118, 130);
+      doc.setFont(FONT, WEIGHT.italic);
+      doc.setFontSize(TYPE.subtitle);
+      applyInk(INK.faint);
       doc.text('No questions added to this assessment yet.', margin, y + 10);
       y += 24;
     }
@@ -358,23 +392,23 @@ export async function generateFormattedAssessmentPdf(
       const qHeight = Math.max(24, promptLines.length * 12 + 12);
       ensureSpace(qHeight + (showAnswers ? 46 : Math.min(7, Math.max(3, qMarks)) * 16 + 12));
 
-      doc.setFont('helvetica', 'bold');
+      doc.setFont(FONT, WEIGHT.bold);
       doc.setFontSize(10);
-      doc.setTextColor(20, 26, 36);
+      applyInk(INK.primary);
       doc.text(`Q${idx + 1}.`, margin, y + 10);
-      doc.setFont('helvetica', 'normal');
+      doc.setFont(FONT, WEIGHT.regular);
       doc.text(promptLines, margin + 26, y + 10);
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.setFont(FONT, WEIGHT.bold);
+      doc.setFontSize(TYPE.body);
+      applyInk(ACCENT.base);
       doc.text(`[${qMarks} pt${qMarks === 1 ? '' : 's'}]`, pageW - margin, y + 10, { align: 'right' });
 
       y += promptLines.length * 12 + 10;
 
-      if (options.preset === 'student_copy') {
+      if (contentPolicy.studentAnswerSpaces) {
         const lineCount = Math.min(10, Math.max(3, Math.ceil(qMarks * 1.1)));
-        doc.setDrawColor(210, 215, 222);
+        applyStroke(LINE.base);
         doc.setLineWidth(0.5);
         for (let l = 0; l < lineCount; l++) {
           ensureSpace(18);
@@ -395,12 +429,12 @@ export async function generateFormattedAssessmentPdf(
           const boxLines = doc.splitTextToSize(boxText, contentW - 40);
           const bh = boxLines.length * 11 + 12;
           ensureSpace(bh + 8);
-          doc.setFillColor(247, 249, 251);
-          doc.setDrawColor(208, 214, 222);
+          applyFill(SURFACE.tinted);
+          applyStroke(LINE.base);
           doc.rect(margin + 24, y, contentW - 24, bh, 'FD');
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(48, 56, 68);
+          doc.setFont(FONT, WEIGHT.regular);
+          doc.setFontSize(TYPE.body);
+          applyInk(INK.secondary);
           doc.text(boxLines, margin + 32, y + 12);
           y += bh + 10;
         } else {
@@ -427,11 +461,11 @@ export async function generateFormattedAssessmentPdf(
     const rowH = 20;
     ensureSpace(rowH * (scale.bands.length + 1) + 12);
 
-    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    applyFill(ACCENT.base);
     doc.rect(margin, y, contentW, rowH, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(255, 255, 255);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.label);
+    applyInk(INK.inverse);
     let cx = margin + 6;
     headers.forEach((h, i) => {
       doc.text(h, cx, y + 13);
@@ -446,18 +480,18 @@ export async function generateFormattedAssessmentPdf(
       const rh = Math.max(20, descLines.length * 10.5 + 8);
       ensureSpace(rh);
 
-      doc.setFillColor(idx % 2 === 0 ? 252 : 245, idx % 2 === 0 ? 253 : 247, idx % 2 === 0 ? 254 : 250);
-      doc.setDrawColor(215, 220, 228);
+      applyFill(idx % 2 === 0 ? SURFACE.elevated : SURFACE.tinted);
+      applyStroke(LINE.base);
       doc.rect(margin, y, contentW, rh, 'FD');
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.2);
-      doc.setTextColor(25, 32, 44);
+      doc.setFont(FONT, WEIGHT.bold);
+      doc.setFontSize(TYPE.table);
+      applyInk(INK.primary);
       cx = margin + 6;
       doc.text(sanitizePdfText(band.label), cx, y + 13);
       cx += colWidths[0];
 
-      doc.setFont('helvetica', 'normal');
+      doc.setFont(FONT, WEIGHT.regular);
       doc.text(sanitizePdfText(band.gradeCode), cx, y + 13);
       cx += colWidths[1];
       doc.text(`${band.minPct}% – ${band.maxPct}%`, cx, y + 13);
@@ -472,18 +506,18 @@ export async function generateFormattedAssessmentPdf(
 
   // Criteria Rubric Matrix if criteria provided
   const criteriaList = options.criteria || [];
-  if (criteriaList.length > 0 && options.preset !== 'student_copy') {
+  if (criteriaList.length > 0 && contentPolicy.criteriaTable) {
     drawSectionHeading(
       'Assessment Criteria & Weightings',
       'Subject criteria linked to this assessment.',
     );
     const cWidths = [contentW * 0.28, contentW * 0.14, contentW * 0.14, contentW * 0.44];
     ensureSpace(24);
-    doc.setFillColor(235, 239, 245);
+    applyFill(SURFACE.sunken);
     doc.rect(margin, y, contentW, 18, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(30, 38, 50);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.label);
+    applyInk(INK.primary);
     doc.text('Criterion', margin + 6, y + 12);
     doc.text('Max Points', margin + cWidths[0] + 6, y + 12);
     doc.text('Weighting', margin + cWidths[0] + cWidths[1] + 6, y + 12);
@@ -494,12 +528,12 @@ export async function generateFormattedAssessmentPdf(
       const desc = doc.splitTextToSize(sanitizePdfText(c.descriptor || '—'), cWidths[3] - 10);
       const rh = Math.max(19, desc.length * 10 + 8);
       ensureSpace(rh);
-      doc.setDrawColor(218, 222, 230);
+      applyStroke(LINE.base);
       doc.rect(margin, y, contentW, rh, 'D');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.2);
+      doc.setFont(FONT, WEIGHT.bold);
+      doc.setFontSize(TYPE.table);
       doc.text(sanitizePdfText(c.name || 'Criterion'), margin + 6, y + 12);
-      doc.setFont('helvetica', 'normal');
+      doc.setFont(FONT, WEIGHT.regular);
       doc.text(String(c.max_marks ?? '—'), margin + cWidths[0] + 6, y + 12);
       doc.text(sanitizePdfText(c.weighting || 'Equal'), margin + cWidths[0] + cWidths[1] + 6, y + 12);
       doc.text(desc, margin + cWidths[0] + cWidths[1] + cWidths[2] + 6, y + 12);
@@ -517,9 +551,9 @@ export async function generateFormattedAssessmentPdf(
     );
 
     if (attempts.length === 0) {
-      doc.setFont('helvetica', 'italic');
+      doc.setFont(FONT, WEIGHT.italic);
       doc.setFontSize(8.8);
-      doc.setTextColor(100, 108, 120);
+      applyInk(INK.muted);
       doc.text('No graded student submissions recorded yet. Blank printable template row shown below.', margin, y + 10);
       y += 18;
     }
@@ -530,11 +564,11 @@ export async function generateFormattedAssessmentPdf(
 
     const pW = [contentW * 0.36, contentW * 0.18, contentW * 0.14, contentW * 0.14, contentW * 0.18];
     ensureSpace(22);
-    doc.setFillColor(235, 239, 245);
+    applyFill(SURFACE.sunken);
     doc.rect(margin, y, contentW, 18, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(30, 38, 50);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.label);
+    applyInk(INK.primary);
     doc.text('Student', margin + 6, y + 12);
     doc.text('Raw Points Earned', margin + pW[0] + 6, y + 12);
     doc.text('Total Points', margin + pW[0] + pW[1] + 6, y + 12);
@@ -547,11 +581,11 @@ export async function generateFormattedAssessmentPdf(
       const earned = Number(a.marks_awarded || 0);
       const ev = evaluatePointsVsAchievement(earned, tot, scale);
       ensureSpace(19);
-      doc.setDrawColor(218, 222, 230);
+      applyStroke(LINE.base);
       doc.rect(margin, y, contentW, 18, 'D');
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.2);
-      doc.setTextColor(28, 35, 46);
+      doc.setFont(FONT, WEIGHT.regular);
+      doc.setFontSize(TYPE.table);
+      applyInk(INK.primary);
       doc.text(sanitizePdfText(a.student_name || 'Student'), margin + 6, y + 12);
       doc.text(String(ev.pointsEarned), margin + pW[0] + 6, y + 12);
       doc.text(String(ev.totalPoints || '—'), margin + pW[0] + pW[1] + 6, y + 12);
@@ -568,11 +602,11 @@ export async function generateFormattedAssessmentPdf(
 
     const aW = [contentW * 0.28, contentW * 0.18, contentW * 0.14, contentW * 0.4];
     ensureSpace(22);
-    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    applyFill(ACCENT.base);
     doc.rect(margin, y, contentW, 18, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(255, 255, 255);
+    doc.setFont(FONT, WEIGHT.bold);
+    doc.setFontSize(TYPE.label);
+    applyInk(INK.inverse);
     doc.text('Student', margin + 6, y + 12);
     doc.text('Achievement Level', margin + aW[0] + 6, y + 12);
     doc.text('Grade / Band', margin + aW[0] + aW[1] + 6, y + 12);
@@ -584,14 +618,14 @@ export async function generateFormattedAssessmentPdf(
       const earned = Number(a.marks_awarded || 0);
       const ev = evaluatePointsVsAchievement(earned, tot, scale);
       ensureSpace(20);
-      doc.setDrawColor(218, 222, 230);
+      applyStroke(LINE.base);
       doc.rect(margin, y, contentW, 19, 'D');
-      doc.setFont('helvetica', 'bold');
+      doc.setFont(FONT, WEIGHT.bold);
       doc.setFontSize(8.1);
-      doc.setTextColor(28, 35, 46);
+      applyInk(INK.primary);
       doc.text(sanitizePdfText(a.student_name || 'Student'), margin + 6, y + 12.5);
       doc.text(sanitizePdfText(ev.achievementLabel), margin + aW[0] + 6, y + 12.5);
-      doc.setFont('helvetica', 'normal');
+      doc.setFont(FONT, WEIGHT.regular);
       doc.text(sanitizePdfText(ev.gradeCode), margin + aW[0] + aW[1] + 6, y + 12.5);
       doc.text(sanitizePdfText(ev.transparentSummary), margin + aW[0] + aW[1] + aW[2] + 6, y + 12.5);
       y += 19;
@@ -612,14 +646,14 @@ export async function generateFormattedAssessmentPdf(
       if (!text?.trim()) continue;
       const lines = doc.splitTextToSize(sanitizePdfText(text), contentW - 16);
       ensureSpace(lines.length * 11 + 22);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.setFont(FONT, WEIGHT.bold);
+      doc.setFontSize(TYPE.body);
+      applyInk(ACCENT.base);
       doc.text(heading, margin, y + 10);
       y += 13;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.setTextColor(40, 48, 60);
+      doc.setFont(FONT, WEIGHT.regular);
+      doc.setFontSize(TYPE.body);
+      applyInk(INK.secondary);
       doc.text(lines, margin + 8, y + 2);
       y += lines.length * 11 + 8;
     }

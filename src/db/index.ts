@@ -232,7 +232,7 @@ export const db = drizzle(pool, { schema });
 let schemaEnsurePromise: Promise<void> | null = null;
 
 /** Bump whenever SCHEMA_DDL_STATEMENTS gains a statement. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 const SCHEMA_META_TABLE = 'papertrail_schema_meta';
 const SCHEMA_ADVISORY_LOCK = 781242101;
 
@@ -366,6 +366,8 @@ export async function ensureDatabaseSchema(): Promise<void> {
           AND to_regclass('public.admin_audit_logs') IS NOT NULL
           AND to_regclass('public.security_vaults') IS NOT NULL
           AND to_regclass('public.join_code_redemptions') IS NOT NULL
+          AND to_regclass('public.class_invites') IS NOT NULL
+          AND to_regclass('public.class_roster_members') IS NOT NULL
           AND to_regclass('public.stimulus_assets') IS NOT NULL
           AND to_regclass('public.diagram_assets') IS NOT NULL
           AND EXISTS (

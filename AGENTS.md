@@ -15,6 +15,8 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 | `npm run lint` | `tsc --noEmit` (must be clean) |
 | `npm test` | Full TypeScript test suite (`tsx --test "src/**/*.test.ts"`) |
 | `npm run test:e2e` | Authenticated Playwright suite (needs `npx playwright install chromium`; reuses a running dev server) |
+| `npm run test:prod` | Production `dist/` smoke suite on the pinned port 4187 |
+| `npm run verify:prod` | lint + unit tests + build + production smoke gate |
 | `npm run test:python` | Python AI backend tests (unittest) |
 | `npm run test:lockdown:web` | Lockdown web-vault tests |
 | `npm run lockdown:test` | Java JUnit + web vault tests |
@@ -380,6 +382,21 @@ update the matching section above too.
   (`supabaseClient.ts`), auto-signs the demo account once (`AuthView.tsx`) and never touches production
   Supabase data. The seeded `TEA2026` paper supports the full join -> sit -> submit loop.
   Verify: `npx playwright test e2e/sandbox.spec.ts`.
+
+- Production smoke gate: `playwright.prod.config.ts` pins `vite preview` to port 4187 (`PAPERTRAIL_PROD_PORT`
+  moves it, `PLAYWRIGHT_BASE_URL` targets a deployment) with `reuseExistingServer: false`;
+  `e2e-prod/production-smoke.spec.ts` asserts the hashed production module entry, non-empty `#root`, zero
+  page/console errors, zero failed static assets and zero `vite:preloadError` on landing, student and teacher
+  routes. Verify: `npm run test:prod` or `npm run verify:prod`.
+- Class invite privacy engine: `src/lib/privacy/classInviteEngine.ts` (anonymous_code / institutional_email /
+  adaptive_hybrid, salted join-code hashing, PII-free `redactRosterForRole`, certainty tiers and bulk release),
+  `classInviteStore.ts`, `src/db/classInviteRepositories.ts`, tables `class_invites` / `class_roster_members`,
+  routes `src/server/classInviteRoutes.ts` (`/api/classes/*`), console `ClassInvitePrivacyPanel.tsx` under
+  `/?preview=next-tier`. Verify:
+  `npx tsx --test src/lib/privacy/classInviteEngine.test.ts src/server/classInviteRoutes.test.ts`.
+- PDF theme tokens: `src/lib/pdf/pdfThemeTokens.ts` (pt-ui Editorial Ink palette, page safe zones, certainty and
+  badge tokens, per-preset `pdfContentPolicy`) is consumed by `assessmentPdfExport.ts`; renderers may not carry
+  raw hex/RGB literals. Verify: `npx tsx --test src/lib/pdf/pdfThemeTokens.test.ts`.
 
 ## Current open work
 

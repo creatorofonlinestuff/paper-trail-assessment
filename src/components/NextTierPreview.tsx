@@ -30,6 +30,7 @@ import { EyeComfortThemePanel } from './EyeComfortThemePanel';
 import { MarkschemeAuditTable } from './MarkschemeAuditTable';
 import { GradingAuditDisclosure } from './GradingAuditDisclosure';
 import { RealWorldDataPanel } from './RealWorldDataPanel';
+import { ClassInvitePrivacyPanel } from './ClassInvitePrivacyPanel';
 import { gradeDeterministicQuestion } from '../lib/grading/deterministicGrading';
 import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { buildStimulusDocumentPrompt } from '../lib/stimuli/stimulusPrompt';
@@ -569,6 +570,7 @@ export function NextTierPreview() {
     | 'theme'
     | 'grading-audit'
     | 'real-world'
+    | 'class-privacy'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -651,6 +653,7 @@ export function NextTierPreview() {
           { id: 'real-world', label: 'Real-world data' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
+          { id: 'class-privacy', label: 'Class privacy' },
         ]}
       />
       {view === 'studio' && (
@@ -937,6 +940,7 @@ export function NextTierPreview() {
       {view === 'proctor' && <LiveProctoringConsole />}
       {view === 'recovery' && <LearningRecoveryConsole />}
       {view === 'boards' && <BoardInteropPanel />}
+      {view === 'class-privacy' && <ClassInvitePrivacyPanel />}
     </div>
   );
 }

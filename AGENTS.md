@@ -278,6 +278,13 @@ update the matching section above too.
   Verify: `npx tsx --test src/lib/adminRealtimeClient.test.ts`.
 - Admin panel test teardown unmounts inside `act` before deleting the JSDOM globals, removing the post-test
   `window is not defined` race. Verify: 15 consecutive `npx tsx --test src/components/AdminRolesPanel.test.ts` runs.
+- Mobile ergonomics layer (end of `src/styles.css`): `100dvh`, `env(safe-area-inset-*)`, 44x44 touch targets,
+  16px mobile inputs (no iOS auto-zoom), overflow containment and mobile-only removal of backdrop blur/shadows.
+  `index.html` uses `viewport-fit=cover` and non-blocking Google Fonts. Verify: `e2e/mobile.spec.ts` audits
+  320/390/430px for overflow, tap sizes and input font size.
+- Portal-level code splitting: `src/App.tsx` lazy-loads `TeacherPortal` and `StudentPortal` behind the existing
+  loading screen, cutting the entry bundle from ~3,980 kB to ~1,848 kB. Verify: `npm run build` shows separate
+  `TeacherPortal-*.js` / `StudentPortal-*.js` chunks.
 
 ## Current open work
 

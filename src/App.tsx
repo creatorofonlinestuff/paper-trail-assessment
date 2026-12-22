@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { AlertTriangle, ArrowRight, BookOpen, X } from 'lucide-react';
 import { auth } from './lib/firebase';
@@ -38,8 +38,6 @@ import { readWorkspaceSnapshot, saveWorkspaceSnapshot } from './lib/storage/work
 import { AIChatbot, QueuedChatbotPrompt } from './components/AIChatbot';
 import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { TeacherPortal } from './components/TeacherPortal';
-import { StudentPortal } from './components/StudentPortal';
 import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
 import { PapertrailLogo, WorkspaceLoadingScreen } from './components/PapertrailBrand';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
@@ -53,6 +51,15 @@ import {
   matchShortcutAction,
   saveShortcutConfig,
 } from './lib/shortcutManager';
+
+// Portal-level code splitting: the sign-in screen no longer downloads the
+// entire teacher and student workspaces before it can paint.
+const TeacherPortal = lazy(() =>
+  import('./components/TeacherPortal').then((module) => ({ default: module.TeacherPortal })),
+);
+const StudentPortal = lazy(() =>
+  import('./components/StudentPortal').then((module) => ({ default: module.StudentPortal })),
+);
 
 export default function App() {
   const [firebaseReady, setFirebaseReady] = useState(false);
@@ -658,32 +665,35 @@ export default function App() {
       <div className={sebMode ? 'seb-kiosk-shell-wrap' : undefined}>
         {effectiveRole === 'teacher' ? (
           <ErrorBoundary scope="teacher-portal">
-            <TeacherPortal
-              profile={profile}
-              workspace={workspace}
-              demoMode={activeSession.mode === 'demo'}
-              onSignOut={handleSignOut}
-              onPractice={(assessment) => {
-                setPracticeAssessment(assessment || null);
-                setPracticeMode(true);
-                writePreferredView('student');
-                if (canUseDualWorkspace && activeSession.mode === 'cloud') {
-                  workspace.updateProfile({ active_view: 'student' }).catch(() => {});
-                }
-              }}
-              onOpenChatbot={() => setChatbotOpen(true)}
-              chatbotDraft={chatbotDraft}
-              palette={palette}
-              onChangePalette={handleChangePalette}
-            />
+            <Suspense fallback={<WorkspaceLoadingScreen message="Loading your teaching studio" />}>
+              <TeacherPortal
+                profile={profile}
+                workspace={workspace}
+                demoMode={activeSession.mode === 'demo'}
+                onSignOut={handleSignOut}
+                onPractice={(assessment) => {
+                  setPracticeAssessment(assessment || null);
+                  setPracticeMode(true);
+                  writePreferredView('student');
+                  if (canUseDualWorkspace && activeSession.mode === 'cloud') {
+                    workspace.updateProfile({ active_view: 'student' }).catch(() => {});
+                  }
+                }}
+                onOpenChatbot={() => setChatbotOpen(true)}
+                chatbotDraft={chatbotDraft}
+                palette={palette}
+                onChangePalette={handleChangePalette}
+              />
+            </Suspense>
           </ErrorBoundary>
         ) : (
           <ErrorBoundary
             scope="student-portal"
             onSwitchTeacher={canUseDualWorkspace ? switchToTeacherView : undefined}
           >
-            <StudentPortal
-              profile={profile}
+            <Suspense fallback={<WorkspaceLoadingScreen message="Loading your student portal" />}>
+              <StudentPortal
+                profile={profile}
               workspace={workspace}
               demoMode={activeSession.mode === 'demo'}
               teacherMode={canUseDualWorkspace}
@@ -720,6 +730,7 @@ export default function App() {
               onChangePalette={handleChangePalette}
               onQuotaExceeded={() => setQuotaBanner(true)}
             />
+            </Suspense>
           </ErrorBoundary>
         )}
       </div>

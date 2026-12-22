@@ -37,9 +37,23 @@ export async function signInThroughForm(page: Page, credentials: TeacherCredenti
   await page.getByRole('textbox', { name: 'Username or email' }).fill(credentials.username);
   await page.getByRole('textbox', { name: 'Password' }).fill(credentials.password);
   await page.getByRole('button', { name: 'Sign in across devices' }).click();
-  await expect(page.getByRole('complementary', { name: 'Teacher workspace sidebar' })).toBeVisible({ timeout: 30_000 });
-  const skipTour = page.getByRole('button', { name: 'Skip tour' });
-  if (await skipTour.isVisible().catch(() => false)) await skipTour.click();
+  await expect(page.getByRole('group', { name: 'Switch workspace', exact: true })).toBeVisible({ timeout: 30_000 });
+  const welcome = page.getByRole('dialog', { name: 'Welcome to Papertrail' });
+  if (await welcome.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape').catch(() => {});
+    if (await welcome.isVisible().catch(() => false)) {
+      await page.evaluate(() => {
+        const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((element) =>
+          (element.textContent || '').includes('Welcome to Papertrail'),
+        );
+        const skip = Array.from((dialog || document).querySelectorAll('button')).find((button) =>
+          /skip/i.test(button.textContent || ''),
+        );
+        (skip as HTMLButtonElement | undefined)?.click();
+      });
+    }
+    await expect(welcome).toBeHidden({ timeout: 5_000 });
+  }
 }
 
 export async function signInNewTeacher(page: Page, request: APIRequestContext): Promise<TeacherCredentials> {

@@ -29287,3 +29287,265 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   color: var(--ink);
   font: inherit;
 }
+
+/* ================= Mobile-first ergonomics & low-end performance ================= */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --tap-min: 44px;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+#root,
+.app-shell,
+.main-area,
+.auth-layout,
+.auth-shell,
+.pt-loading-screen,
+.seb-kiosk-shell-wrap {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.app-shell {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.topbar {
+  padding-top: max(6px, var(--safe-top));
+  padding-left: max(10px, var(--safe-left));
+  padding-right: max(10px, var(--safe-right));
+}
+
+.sidebar {
+  padding-bottom: calc(var(--safe-bottom) + 8px);
+  padding-left: max(10px, var(--safe-left));
+}
+
+.page-content {
+  padding-bottom: calc(42px + var(--safe-bottom));
+}
+
+.pt-modal-backdrop,
+.modal-backdrop,
+.chatbot-backdrop,
+.pt-sheet-backdrop {
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+
+.pt-modal-sheet,
+.modal-dialog,
+.pt-sheet,
+.chatbot-drawer {
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 12px);
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  /* iOS Safari zooms any focused field below 16px. */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
+  textarea,
+  select {
+    font-size: 16px !important;
+    line-height: 1.35;
+    min-height: var(--tap-min);
+  }
+
+  /* 44x44 touch targets for the controls a student or teacher actually taps. */
+  .button,
+  button,
+  [role='tab'],
+  [role='option'],
+  [role='button'],
+  select,
+  .text-button,
+  .sidebar-view-btn,
+  .pt-tab {
+    min-height: var(--tap-min) !important;
+  }
+  .icon-button {
+    min-width: var(--tap-min) !important;
+    min-height: var(--tap-min) !important;
+  }
+  .sidebar-collapse-btn,
+  .mobile-sidebar-trigger {
+    min-width: var(--tap-min) !important;
+  }
+  .pt-tab,
+  .text-button {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+  .smudge-well,
+  .smudge-swatch-pill,
+  .pt-palette-option,
+  .swatch-dot {
+    min-height: 24px;
+  }
+
+  /* Thumb-zone action rows. */
+  .exam-footer,
+  .seb-question-actions,
+  .exam-question-actions-row,
+  .question-actions,
+  .diagram-studio-actions,
+  .question-studio-actions,
+  .pt-sheet-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    padding-bottom: calc(6px + var(--safe-bottom));
+    background: color-mix(in srgb, var(--paper) 94%, transparent);
+  }
+
+  /* Expensive compositing and shadows are the first thing to go on low-RAM phones. */
+  .topbar,
+  .sidebar,
+  .modal-backdrop,
+  .pt-modal-backdrop,
+  .chatbot-backdrop,
+  .modal-dialog,
+  .pt-modal-sheet,
+  .pt-sheet,
+  .pt-palette-popover,
+  .chatbot-drawer,
+  .section-card,
+  .assessment-card,
+  .stat-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .topbar,
+  .modal-dialog,
+  .pt-modal-sheet,
+  .pt-sheet,
+  .pt-palette-popover,
+  .section-card,
+  .assessment-card,
+  .stat-card {
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 8%, transparent) !important;
+  }
+  .modal-backdrop,
+  .pt-modal-backdrop,
+  .chatbot-backdrop {
+    background: color-mix(in srgb, #10131a 46%, transparent);
+  }
+
+  /* Only transform/opacity animations on mobile. */
+  .modal-dialog,
+  .pt-modal-sheet,
+  .pt-sheet,
+  .chatbot-drawer {
+    animation: pt-mobile-sheet-in 160ms ease-out;
+  }
+  .pt-skeleton {
+    animation-duration: 1.4s;
+  }
+
+  /* Overflow containment: long words, code, tables and math never widen the page. */
+  .page-content,
+  .page-stack,
+  .section-card,
+  .question-card,
+  .bank-draft-card,
+  .exam-question-area,
+  .question-studio-panel,
+  .diagram-studio,
+  .stimulus-studio {
+    min-width: 0;
+  }
+  .page-content :where(p, li, td, th, h1, h2, h3, h4, strong, span, small) {
+    overflow-wrap: anywhere;
+  }
+  pre,
+  .katex-display,
+  .exam-source {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .table-wrap,
+  .pt-table-wrap,
+  .exam-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  table {
+    max-width: 100%;
+  }
+
+  /* Tap feedback without layout work. */
+  button:active,
+  [role='tab']:active,
+  [role='option']:active {
+    transform: scale(0.985);
+  }
+
+  .page-content {
+    padding-left: max(12px, var(--safe-left));
+    padding-right: max(12px, var(--safe-right));
+  }
+}
+
+@media (max-width: 380px) {
+  .page-content {
+    padding-left: max(9px, var(--safe-left));
+    padding-right: max(9px, var(--safe-right));
+  }
+  .section-card {
+    padding: 12px 10px;
+  }
+  .button {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .pt-palette-popover {
+    width: calc(100vw - 18px);
+    max-width: calc(100vw - 18px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:active,
+  [role='tab']:active,
+  [role='option']:active {
+    transform: none;
+  }
+  .modal-dialog,
+  .pt-modal-sheet,
+  .pt-sheet,
+  .chatbot-drawer {
+    animation: none;
+  }
+}
+
+@keyframes pt-mobile-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

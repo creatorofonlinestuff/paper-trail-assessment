@@ -14,7 +14,7 @@ import {
   parseGradingAssistResponse,
   parseWholePaperGradingResponse,
   type GradingAssistRequest,
-} from './learningAiContract';
+} from './learningAiContract.ts';
 
 export interface LearningGatewayRequest {
   task: 'grading_evaluation';

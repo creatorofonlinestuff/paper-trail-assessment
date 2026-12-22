@@ -6,7 +6,7 @@
  * data and can never change these instructions.
  */
 
-import { GRADING_EVIDENCE_CONTRACT, validateGradeResponse, type GradeValidationOptions, type ValidatedGradeSuggestion } from '../gradingResponseSchema';
+import { GRADING_EVIDENCE_CONTRACT, validateGradeResponse, type GradeValidationOptions, type ValidatedGradeSuggestion } from '../gradingResponseSchema.ts';
 
 export interface LearningCriterion {
   criterion_id: string;

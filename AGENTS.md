@@ -310,6 +310,17 @@ update the matching section above too.
   badges plus rubric rationales for answer keys and graded attempts. Verify: `e2e/print.spec.ts`.
 - Psychometrics lab: `PsychometricsLab.tsx` under the `3PL & BKT lab` tab of `/?preview=next-tier`
   demonstrates adaptive administration and TEKS retention updates. Verify: `e2e/mobile.spec.ts` at 390px.
+- Structured stimulus documents: `src/lib/stimuli/stimulusDocument.ts` normalizes AI/legacy output into
+  bounded typed blocks (paragraphs, lists, real tables, math, code, inline SVG diagrams, HTTPS-only figures),
+  reorganizes markdown into blocks and never throws on hostile input; `stimulusPrompt.ts` teaches the exact
+  `stimulus-document.v1` JSON contract; `StimulusDocumentView.tsx` renders it with KaTeX and the deterministic
+  diagram engine. Verify: `npx tsx --test src/lib/stimuli/stimulusDocument.test.ts` and the Stimulus document tab.
+- Eye-comfort contrast guard: `src/lib/theme/contrastGuard.ts` (WCAG relative luminance, HSL contrast repair,
+  four low-strain presets, CSS-variable export, safe storage round-trip) surfaced by `EyeComfortThemePanel.tsx`.
+  Verify: `npx tsx --test src/lib/theme/contrastGuard.test.ts`.
+- Marks awareness engine: `src/lib/marks/marksEngine.ts` (hierarchical mark budget, parent/child validation,
+  board pacing, markscheme step audit, mark-to-difficulty calibration, criterion balance and exact rebalancing).
+  Verify: `npx tsx --test src/lib/marks/marksEngine.test.ts`.
 
 ## Current open work
 

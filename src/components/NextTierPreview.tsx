@@ -25,6 +25,10 @@ import { VersionHistoryDrawer } from './VersionHistoryDrawer';
 import { StudentMasteryPortal } from './StudentMasteryPortal';
 import { TeacherCohortTelemetry } from './TeacherCohortTelemetry';
 import { PsychometricsLab } from './PsychometricsLab';
+import { StimulusDocumentView } from './StimulusDocumentView';
+import { EyeComfortThemePanel } from './EyeComfortThemePanel';
+import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
+import { buildStimulusDocumentPrompt } from '../lib/stimuli/stimulusPrompt';
 import { AdaptiveExamRunner } from './exam/AdaptiveExamRunner';
 import { BoardInteropPanel } from './BoardInteropPanel';
 import {
@@ -398,6 +402,78 @@ const baseGrade: FreeResponseGrade = gradeFreeResponse(
   { nowMs: NOW },
 );
 
+const STIMULUS_DOCUMENT_SAMPLE = normalizeStimulusDocument({
+  version: 'stimulus-document.v1',
+  title: 'Catalase activity under temperature stress',
+  subject: 'Biology',
+  curriculum: 'IB DP',
+  kind: 'data_table',
+  provenance: { author: 'Papertrail original', year: '2026' },
+  blocks: [
+    {
+      type: 'paragraph',
+      lead: true,
+      text: 'A student measures the rate of catalase activity in liver tissue at five temperatures. Each trial uses $2.0\\text{ g}$ of tissue and $10\\text{ cm}^3$ of $1.0\\text{ mol dm}^{-3}$ hydrogen peroxide.',
+    },
+    {
+      type: 'table',
+      caption: 'Mean gas volume evolved in 60 seconds',
+      columns: ['Temperature (°C)', 'Trial 1 (cm³)', 'Trial 2 (cm³)', 'Mean rate (cm³ min⁻¹)'],
+      rows: [
+        ['10', '8.1', '7.9', '8.0'],
+        ['25', '27.2', '26.8', '27.0'],
+        ['40', '38.4', '39.0', '38.7'],
+        ['55', '21.5', '20.9', '21.2'],
+        ['70', '3.2', '2.8', '3.0'],
+      ],
+      align: ['left', 'right', 'right', 'right'],
+    },
+    {
+      type: 'diagram',
+      spec: {
+        kind: 'axes_chart',
+        title: 'Rate against temperature',
+        xLabel: 'Temperature',
+        xUnit: '°C',
+        yLabel: 'Mean rate',
+        yUnit: 'cm³ min⁻¹',
+        series: [
+          {
+            name: 'Mean rate',
+            points: [
+              { x: 10, y: 8 },
+              { x: 25, y: 27 },
+              { x: 40, y: 38.7 },
+              { x: 55, y: 21.2 },
+              { x: 70, y: 3 },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      type: 'callout',
+      tone: 'warning',
+      title: 'Safety',
+      text: 'Hydrogen peroxide is an irritant; wear goggles and rinse spills immediately.',
+    },
+    { type: 'source', citation: 'Adapted from an original Papertrail laboratory scenario.' },
+  ],
+  questions: [
+    { label: '1(a)', marks: 2, commandTerm: 'State', prompt: 'State the optimum temperature shown by the data.' },
+    { label: '1(b)', marks: 4, commandTerm: 'Compare', prompt: 'Compare the rates at 25 °C and 55 °C, giving a reason for the difference.' },
+  ],
+});
+
+const STIMULUS_PROMPT = buildStimulusDocumentPrompt({
+  subject: 'Biology',
+  curriculum: 'IB DP',
+  topic: 'enzyme kinetics',
+  kind: 'data_table',
+  marks: 6,
+  questionCount: 2,
+});
+
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
   const [view, setView] = useState<
@@ -419,6 +495,8 @@ export function NextTierPreview() {
     | 'proctor'
     | 'recovery'
     | 'psychometrics'
+    | 'stimulus-doc'
+    | 'theme'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -495,6 +573,8 @@ export function NextTierPreview() {
           { id: 'proctor', label: 'Proctoring & DIF' },
           { id: 'recovery', label: 'BKT & Print/OMR' },
           { id: 'psychometrics', label: '3PL & BKT lab' },
+          { id: 'stimulus-doc', label: 'Stimulus document' },
+          { id: 'theme', label: 'Eye-comfort theme' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
         ]}
@@ -575,6 +655,27 @@ export function NextTierPreview() {
           <StimulusStudio subject="Biology" curriculum="IB DP" />
         </div>
       )}
+      {view === 'stimulus-doc' && (
+        <div className="page-stack">
+          <StimulusDocumentView document={STIMULUS_DOCUMENT_SAMPLE.document} />
+          {STIMULUS_DOCUMENT_SAMPLE.warnings.length ? (
+            <p className="muted small-note">Parser notes: {STIMULUS_DOCUMENT_SAMPLE.warnings.join(' · ')}</p>
+          ) : null}
+          <div className="section-card">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">AI OUTPUT CONTRACT</div>
+                <h2>What the model is told to emit</h2>
+                <p>
+                  One typed JSON document: structured tables, inline SVG diagram specs, LaTeX math and
+                  mark-calibrated questions. No loose prose, no invented image URLs.
+                </p>
+              </div>
+            </div>
+            <pre className="stimulus-document-prompt-preview">{STIMULUS_PROMPT.system}</pre>
+          </div>
+        </div>
+      )}
       {view === 'appeals' && (
         <AppealStudio workspace={workspace} attempt={{ id: 'att_2' }} assessment={assessment} questions={questions} studentId="stu_2" studentName="Bilal Osman" />
       )}
@@ -585,6 +686,7 @@ export function NextTierPreview() {
       {view === 'moderation' && (
         <AppealsModerationQueue workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" actorRole="teacher" />
       )}
+      {view === 'theme' && <EyeComfortThemePanel />}
       {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}
       {view === 'psychometrics' && <PsychometricsLab />}
       {view === 'telemetry' && <TeacherCohortTelemetry databaseMode="degraded" outboxDepth={3} />}

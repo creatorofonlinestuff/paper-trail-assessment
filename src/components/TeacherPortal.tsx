@@ -120,6 +120,8 @@ import { CurriculumBoardStudio } from './CurriculumBoardStudio';
 import { DebateStudio } from './DebateStudio';
 import { LangLitStudio } from './LangLitStudio';
 import { AdminWorkspace } from './AdminWorkspace';
+import { ClassInvitePrivacyPanel } from './ClassInvitePrivacyPanel';
+import { BlindModerationQueue } from './BlindModerationQueue';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
@@ -331,6 +333,7 @@ export function TeacherPortal({
     ['debate', 'Debate Lab', Mic],
     ['langlit', 'Lang & Lit', BookOpen],
     ['admin_roles', 'Admin', ShieldCheck],
+    ['classes', 'Classes & Invites', Users],
     ['submissions', 'Submissions', Users],
     ['analytics', 'Analytics', BarChart3],
     ['ai_settings', 'AI Settings', SlidersHorizontal],
@@ -666,6 +669,17 @@ export function TeacherPortal({
           {tab === 'debate' && <DebateStudio />}
           {tab === 'langlit' && <LangLitStudio />}
           {tab === 'admin_roles' && <AdminWorkspace workspace={workspace} />}
+          {tab === 'classes' && (
+            <div className="page-stack">
+              <ClassInvitePrivacyPanel />
+              <BlindModerationQueue
+                criteria={(criteria || []).map((criterion: any) => ({
+                  id: String(criterion?.id ?? criterion?.name ?? ''),
+                  name: criterion?.name,
+                }))}
+              />
+            </div>
+          )}
           {tab === 'submissions' && (
             <SubmissionsPanel
               workspace={workspace}

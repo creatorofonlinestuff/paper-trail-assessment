@@ -8,9 +8,15 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { Badge } from './ui/pt-ui';
+import { Badge, Dialog } from './ui/pt-ui';
 import { Button, Field } from './UI';
 import { getAuthHeaders } from '../lib/authHeaders';
+import { triggerPdfDownload } from '../lib/assessmentPdfExport';
+import {
+  generateClassRosterSlipsPdf,
+  rosterSlipsToCsv,
+  type RosterSlipEntry,
+} from '../lib/pdf/classRosterSlipPdf';
 import {
   redactRosterForRole,
   summarizeCertainty,
@@ -137,6 +143,9 @@ export function ClassInvitePrivacyPanel() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [joinCode, setJoinCode] = useState('');
+  const [mintedCodes, setMintedCodes] = useState<RosterSlipEntry[]>([]);
+  const [batchCount, setBatchCount] = useState(1);
+  const [exporting, setExporting] = useState(false);
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [roster, setRoster] = useState<RosterResponse | null>(null);
   const [withheld, setWithheld] = useState<Record<string, boolean>>({});
@@ -176,22 +185,63 @@ export function ClassInvitePrivacyPanel() {
   const createInvite = () =>
     run(async () => {
       setJoinCode('');
+      setMintedCodes([]);
       setReleasePreview(null);
-      const payload = await api<{ invite: InviteRow; joinCode: string }>('/api/classes/invites', {
-        method: 'POST',
-        body: JSON.stringify({
-          classId,
-          mode,
-          emailDomains: domains,
-          blindGrading,
-          maxUses: 1,
-          expiresInHours: 72,
-        }),
-      });
-      setJoinCode(payload.joinCode);
-      setInvites((current) => [payload.invite, ...current.filter((row) => row.id !== payload.invite.id)]);
-      setNotice('Invite created. The code below is shown once; only its salted hash is stored.');
+      const payload = await api<{ invite: InviteRow; invites: InviteRow[]; joinCode?: string; codes: string[] }>(
+        '/api/classes/invites',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            classId,
+            mode,
+            emailDomains: domains,
+            blindGrading,
+            maxUses: 1,
+            expiresInHours: 72,
+            count: batchCount,
+          }),
+        },
+      );
+      const minted: RosterSlipEntry[] = payload.codes.map((entryCode, index) => ({
+        classId,
+        code: entryCode,
+        identityMode: payload.invites[index]?.identityMode ?? mode,
+        expiresAtMs: payload.invites[index]?.expiresAtMs ?? Date.now() + 72 * 3_600_000,
+        emailDomains: payload.invites[index]?.emailDomains ?? [],
+      }));
+      setMintedCodes(minted);
+      if (payload.joinCode) setJoinCode(payload.joinCode);
+      setInvites((current) => [...payload.invites, ...current.filter((row) => !payload.invites.some((next) => next.id === row.id))]);
+      setNotice(
+        `${minted.length} invite(s) created. Codes are shown once; only salted hashes are stored. Export the slips now if you need them.`,
+      );
     });
+
+  const downloadSlips = async () => {
+    if (mintedCodes.length === 0) return;
+    setExporting(true);
+    try {
+      const { bytes, filename } = await generateClassRosterSlipsPdf(mintedCodes, {
+        joinUrl: typeof window !== 'undefined' ? window.location.host : undefined,
+      });
+      triggerPdfDownload(bytes, filename);
+    } catch (cause) {
+      setError((cause as Error).message || 'Could not render the invite slips.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const downloadCsv = () => {
+    if (mintedCodes.length === 0) return;
+    const blob = new Blob([rosterSlipsToCsv(mintedCodes)], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `papertrail-invite-codes-${mintedCodes.length}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
 
   const loadInvites = () =>
     run(async () => {
@@ -333,10 +383,25 @@ export function ClassInvitePrivacyPanel() {
             <input type="checkbox" checked={blindGrading} onChange={(event) => setBlindGrading(event.target.checked)} />
             Blind grading
           </label>
+          <Field label="Codes to mint" hint="1-50 single-use codes; exported once.">
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={batchCount}
+              onChange={(event) => setBatchCount(Math.min(50, Math.max(1, Math.round(Number(event.target.value) || 1))))}
+            />
+          </Field>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
           <Button onClick={createInvite} disabled={busy}>
-            Create invite
+            Create invite{batchCount > 1 ? ` batch (${batchCount})` : ''}
+          </Button>
+          <Button variant="secondary" onClick={downloadSlips} disabled={busy || exporting || mintedCodes.length === 0}>
+            {exporting ? 'Rendering…' : 'Download slips (PDF)'}
+          </Button>
+          <Button variant="secondary" onClick={downloadCsv} disabled={busy || mintedCodes.length === 0}>
+            Export codes (CSV)
           </Button>
           <Button variant="secondary" onClick={loadInvites} disabled={busy}>
             Load invites
@@ -345,7 +410,7 @@ export function ClassInvitePrivacyPanel() {
             Load roster
           </Button>
           <Button variant="secondary" onClick={() => releaseResults(false)} disabled={busy || !roster}>
-            Release results
+            Release results…
           </Button>
         </div>
 
@@ -354,27 +419,61 @@ export function ClassInvitePrivacyPanel() {
             Join code (shown once): <strong style={{ letterSpacing: '0.08em' }}>{joinCode}</strong>
           </p>
         )}
+        {mintedCodes.length > 0 && (
+          <p className="inline-note" role="status">
+            {mintedCodes.length} code(s) held in memory for this session only:{' '}
+            <strong style={{ letterSpacing: '0.06em' }}>
+              {mintedCodes
+                .slice(0, 4)
+                .map((entry) => entry.code)
+                .join('  ')}
+              {mintedCodes.length > 4 ? '  …' : ''}
+            </strong>
+          </p>
+        )}
         {notice && <p className="inline-note">{notice}</p>}
         {error && <p className="inline-note is-warn">{error}</p>}
 
         {releasePreview && (
-          <div className="section-card" style={{ marginTop: 12 }}>
-            <strong>Certainty warnings before release</strong>
-            <ul>
-              {(releasePreview.warnings || []).map((warning: any) => (
-                <li key={warning.candidateId}>
-                  {warning.candidateId}: {warning.tier} · {(warning.flags || []).join(', ')}
-                </li>
-              ))}
-            </ul>
-            <p>
-              {releasePreview.toRelease} will be released, {releasePreview.withheld} withheld papers stay
-              unpublished.
-            </p>
-            <Button onClick={() => releaseResults(true)} disabled={busy}>
-              Confirm release
-            </Button>
-          </div>
+          <Dialog open onClose={() => setReleasePreview(null)} title="Confirm bulk release" size="md">
+              <p>
+                <strong>{releasePreview.toRelease}</strong> paper(s) are eligible and{' '}
+                <strong>{releasePreview.withheld}</strong> stay withheld. Withheld papers keep{' '}
+                <code>published: false</code> and are never shown to students.
+              </p>
+              {(releasePreview.warnings || []).length > 0 && (
+                <>
+                  <strong>Certainty warnings</strong>
+                  <ul>
+                    {(releasePreview.warnings || []).map((warning: any) => (
+                      <li key={warning.candidateId}>
+                        {warning.candidateId}: {warning.tier} · {(warning.flags || []).join(', ') || 'no flags'}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {Object.values(withheld).some(Boolean) && (
+                <>
+                  <strong>Deliberately withheld</strong>
+                  <ul>
+                    {Object.entries(withheld)
+                      .filter(([, value]) => value)
+                      .map(([candidateId]) => (
+                        <li key={candidateId}>{candidateId}</li>
+                      ))}
+                  </ul>
+                </>
+              )}
+              <div className="modal-actions">
+                <Button variant="secondary" onClick={() => setReleasePreview(null)} disabled={busy}>
+                  Cancel
+                </Button>
+                <Button onClick={() => releaseResults(true)} disabled={busy}>
+                  {busy ? 'Releasing…' : 'Confirm release'}
+                </Button>
+              </div>
+          </Dialog>
         )}
 
         {invites.length > 0 && (

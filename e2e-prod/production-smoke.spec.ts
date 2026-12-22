@@ -122,3 +122,44 @@ test('the production sandbox boots the teacher workspace', async ({ page }) => {
   await settle(page);
   await expectDiagnosticsClean(page, diagnostics);
 });
+
+test('Classes & Invites and blind moderation render in the teacher workspace', async ({ page }) => {
+  const diagnostics = await attachDiagnostics(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?sandbox=1&as=teacher', { waitUntil: 'domcontentloaded' });
+  await expectProductionSignature(page);
+  const classesLink = page.getByRole('button', { name: 'Classes & Invites' }).filter({ visible: true }).first();
+  await expect(classesLink).toBeVisible();
+  await classesLink.dispatchEvent('click');
+  await expect(page.getByRole('heading', { name: 'Roster privacy preview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Blind moderation' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Load moderation queue' })).toBeVisible();
+  // Opening the workspace must not probe the API unauthenticated.
+  const apiFailures = await page.evaluate(() =>
+    performance
+      .getEntriesByType('resource')
+      .map((entry) => entry.name)
+      .filter((name) => name.includes('/api/classes/')),
+  );
+  expect(apiFailures).toEqual([]);
+  await expectAppMounted(page);
+  await settle(page);
+  await expectDiagnosticsClean(page, diagnostics);
+});
+
+test('the student Join Class dialog renders and rejects ambiguous symbols', async ({ page }) => {
+  const diagnostics = await attachDiagnostics(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?sandbox=1&as=student', { waitUntil: 'domcontentloaded' });
+  await expectProductionSignature(page);
+  await page.getByRole('button', { name: 'Join class' }).filter({ visible: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Join your class' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByPlaceholder('PT-XXXX-XXXX').fill('PT-0000-1111');
+  await expect(dialog.getByText(/Replace the ambiguous character/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(dialog).toBeHidden();
+  await expectAppMounted(page);
+  await settle(page);
+  await expectDiagnosticsClean(page, diagnostics);
+});

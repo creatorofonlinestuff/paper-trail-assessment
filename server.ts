@@ -60,6 +60,8 @@ import { registerSyncRevisionRoutes } from './src/server/syncRevisionRoutes.ts';
 import { registerAdminRealtimeRoutes } from './src/server/adminRealtimeRoutes.ts';
 import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
 import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
+import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
+import { drizzleModerationStore } from './src/db/moderationRepository.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -2008,6 +2010,11 @@ async function startServer() {
     return app;
   }
   routesRegistered = true;
+  if (process.env.NODE_ENV === 'production' && !process.env.PT_JOIN_CODE_SALT) {
+    console.warn(
+      '[security] PT_JOIN_CODE_SALT is not set; join-code hashing falls back to SESSION_SECRET. Set it with `vercel env add PT_JOIN_CODE_SALT production`.',
+    );
+  }
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '30mb' }));
   app.get('/api/health', (_req, res) => {
@@ -2036,7 +2043,8 @@ async function startServer() {
   registerSyncRevisionRoutes(app);
   registerAdminRealtimeRoutes(app);
   registerRealWorldRoutes(app);
-  registerClassInviteRoutes(app);
+  registerClassInviteRoutes(app, { moderationStore: drizzleModerationStore });
+  registerModerationRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 

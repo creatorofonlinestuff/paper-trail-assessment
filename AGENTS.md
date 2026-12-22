@@ -401,6 +401,29 @@ update the matching section above too.
 - Unauthenticated palette hydration: `src/lib/paletteServerSync.ts` skips the optional `/api/palettes` read when
   no session header exists (no console 401) while writes still fail loudly. Verify:
   `npx tsx --test src/lib/paletteServerSync.test.ts`.
+- Blind moderation engine: `src/lib/moderation/blindModerationEngine.ts` (states, policy matrix, three presets,
+  deterministic trigger evaluation, cohort load simulation, allowlist projection, discrepancy reconciliation,
+  release gate). Verify: `npx tsx --test src/lib/moderation/blindModerationEngine.test.ts`.
+- Moderation persistence and routes: tables `moderation_policies` / `submission_moderation_records` in
+  `src/db/schema.ts` + `src/db/ddl.ts` (schema version 7), `src/db/moderationRepository.ts`, routes
+  `src/server/moderationRoutes.ts` (`/api/classes/:classId/moderation/*`). Existing class bulk release now
+  withholds unresolved moderation states when the route receives a moderation store. Verify:
+  `npx tsx --test src/server/moderationRoutes.test.ts src/server/classInviteRoutes.test.ts`.
+- Classes & Invites in the main teacher nav: `TeacherPortal.tsx` renders `ClassInvitePrivacyPanel` +
+  `BlindModerationQueue` (policy view = `ModerationThresholdTuner`) under the `classes` tab; the
+  `/?preview=next-tier` console stays as a backward-compatible preview.
+- Student class join: `src/components/JoinClassCard.tsx` in the Student Portal home (PT-XXXX-XXXX formatting,
+  ambiguous-symbol rejection, local claim token, Candidate #NNNN, released/withheld status via
+  `GET /api/classes/:classId/me`); batch minting and CSV/PDF invite slips come from
+  `src/lib/pdf/classRosterSlipPdf.ts` in `ClassInvitePrivacyPanel.tsx`.
+  Verify: `npx tsx --test src/lib/pdf/classRosterSlipPdf.test.ts`, `e2e/classPrivacy.spec.ts`.
+- Join brute-force hardening: `src/lib/privacy/joinRateLimiter.ts` bounds per-IP and per-code attempts on
+  `/api/classes/join`; digest comparison is constant-time (`constantTimeEqualHex`); `server.ts` warns when
+  `PT_JOIN_CODE_SALT` is unset in production while keeping the `SESSION_SECRET` fallback.
+  Verify: `npx tsx --test src/server/classInviteRoutes.test.ts src/lib/privacy/classInviteEngine.test.ts`.
+- Production smoke coverage: `e2e-prod/production-smoke.spec.ts` now opens the teacher Classes & Invites
+  workspace and the student Join Class dialog in sandbox mode with zero console/page errors and no unauthenticated
+  `/api/classes/` probes. Verify: `npm run test:prod`.
 
 ## Current open work
 

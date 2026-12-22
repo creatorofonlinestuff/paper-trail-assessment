@@ -33,6 +33,7 @@ import {
   bindHybridClaim,
   buildIdentityPolicy,
   canonicalizeEmail,
+  constantTimeEqualHex,
   hashJoinCode,
   isEmailDomainAllowed,
   isWellFormedJoinCode,
@@ -47,12 +48,17 @@ import {
   type RosterMember,
   type RosterViewerRole,
 } from '../lib/privacy/classInviteEngine.ts';
+import { JoinRateLimiter, formatJoinRetryAfter } from '../lib/privacy/joinRateLimiter.ts';
+import { moderationWithheldUids } from '../lib/moderation/blindModerationEngine.ts';
+import type { ModerationStore } from '../lib/moderation/moderationStore.ts';
 import type { ClassInviteRecord, ClassInviteStore } from '../lib/privacy/classInviteStore.ts';
 
 export interface ClassInviteRouteOptions {
   store?: ClassInviteStore;
   resolveActor?: (input: { uid: string; email?: string }) => Promise<RbacActor | null>;
   joinCodeSalt?: string;
+  joinLimiter?: JoinRateLimiter;
+  moderationStore?: ModerationStore;
   now?: () => number;
 }
 
@@ -119,6 +125,8 @@ function redemptionsByCode(roster: RosterMember[]): Record<string, string[]> {
 export function registerClassInviteRoutes(app: Express, options: ClassInviteRouteOptions = {}): void {
   const store = options.store ?? drizzleClassInviteStore;
   const now = options.now ?? (() => Date.now());
+  const joinLimiter = options.joinLimiter ?? new JoinRateLimiter();
+  const dummyCodeHash = '0'.repeat(64);
   const joinSalt =
     options.joinCodeSalt ||
     process.env.PT_JOIN_CODE_SALT ||
@@ -166,30 +174,48 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
     const expiresInHours = Number.isFinite(hours) ? Math.min(720, Math.max(1, hours)) : 72;
     const maxUsesRaw = Math.round(Number(body.maxUses));
     const maxUses = Number.isFinite(maxUsesRaw) ? Math.min(500, Math.max(1, maxUsesRaw)) : 1;
+    const countRaw = Math.round(Number(body.count));
+    const count = Number.isFinite(countRaw) ? Math.min(50, Math.max(1, countRaw)) : 1;
     const nowMs = now();
 
-    let reserved: { code: string; codeHash: string };
+    const reservedCodes: Array<{ code: string; codeHash: string }> = [];
+    const reservedInBatch = new Set<string>();
     try {
-      reserved = await reserveUniqueJoinCode({
-        salt: joinSalt,
-        isTaken: async (codeHash) => Boolean(await store.findInviteByCodeHash(codeHash)),
-      });
+      for (let index = 0; index < count; index++) {
+        const reserved = await reserveUniqueJoinCode({
+          salt: joinSalt,
+          isTaken: async (codeHash) =>
+            reservedInBatch.has(codeHash) || Boolean(await store.findInviteByCodeHash(codeHash)),
+        });
+        reservedInBatch.add(reserved.codeHash);
+        reservedCodes.push(reserved);
+      }
     } catch {
       res.status(503).json({ error: 'Could not allocate a join code. Try again.' });
       return;
     }
 
-    const invite = await store.createInvite({
-      classId,
-      createdBy: actor.uid,
-      identityMode: policy.mode,
-      codeHash: reserved.codeHash,
-      emailDomains: policy.emailDomains,
-      blindGrading: policy.blindGrading,
-      maxUses,
-      expiresAtMs: nowMs + expiresInHours * 3_600_000,
+    const invites: ClassInviteRecord[] = [];
+    for (const reserved of reservedCodes) {
+      invites.push(
+        await store.createInvite({
+          classId,
+          createdBy: actor.uid,
+          identityMode: policy.mode,
+          codeHash: reserved.codeHash,
+          emailDomains: policy.emailDomains,
+          blindGrading: policy.blindGrading,
+          maxUses,
+          expiresAtMs: nowMs + expiresInHours * 3_600_000,
+        }),
+      );
+    }
+    res.status(201).json({
+      invite: publicInvite(invites[0]),
+      invites: invites.map(publicInvite),
+      joinCode: count === 1 ? reservedCodes[0].code : undefined,
+      codes: reservedCodes.map((entry) => entry.code),
     });
-    res.status(201).json({ invite: publicInvite(invite), joinCode: reserved.code });
   });
 
   app.get('/api/classes/invites', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -217,20 +243,53 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
 
   app.post('/api/classes/join', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = String(req.uid || '');
+    const ipKey = `ip:${req.ip || 'unknown'}`;
+    const ipStatus = joinLimiter.check(ipKey);
+    if (!ipStatus.allowed) {
+      res.status(429).json({
+        error: `Too many join attempts. Try again in ${formatJoinRetryAfter(ipStatus.retryAfterMs)}.`,
+        retryAfterMs: ipStatus.retryAfterMs,
+      });
+      return;
+    }
     const body = req.body ?? {};
     if (!isWellFormedJoinCode(body.joinCode)) {
+      joinLimiter.recordFailure(ipKey);
       res.status(400).json({ error: 'Enter a valid join code.' });
       return;
     }
     const code = normalizeJoinCode(body.joinCode);
     const codeHash = await hashJoinCode(code, joinSalt);
+    const codeKey = `code:${codeHash}`;
+    const codeStatus = joinLimiter.check(codeKey);
+    if (!codeStatus.allowed) {
+      res.status(429).json({
+        error: `This code is temporarily locked after repeated attempts. Try again in ${formatJoinRetryAfter(codeStatus.retryAfterMs)}.`,
+        retryAfterMs: codeStatus.retryAfterMs,
+      });
+      return;
+    }
+
     const invite = await store.findInviteByCodeHash(codeHash);
+    // Always compare a full-length digest, even when nothing matched, so the
+    // rejection path costs the same regardless of whether the code exists.
+    const storedHash = invite?.codeHash ?? dummyCodeHash;
+    if (!constantTimeEqualHex(storedHash, codeHash) || !invite) {
+      joinLimiter.recordFailure(ipKey);
+      joinLimiter.recordFailure(codeKey);
+      res.status(410).json({ error: 'This join code is not valid or has expired.' });
+      return;
+    }
     const nowMs = now();
-    if (!invite || invite.revokedAtMs || invite.expiresAtMs <= nowMs) {
+    if (invite.revokedAtMs || invite.expiresAtMs <= nowMs) {
+      joinLimiter.recordFailure(ipKey);
+      joinLimiter.recordFailure(codeKey);
       res.status(410).json({ error: 'This join code is not valid or has expired.' });
       return;
     }
     if (invite.usesCount >= invite.maxUses) {
+      joinLimiter.recordFailure(ipKey);
+      joinLimiter.recordFailure(codeKey);
       res.status(409).json({ error: 'This join code has already been used.' });
       return;
     }
@@ -247,33 +306,30 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
         res.status(403).json({ error: 'Your email domain is not allowed for this class.' });
         return;
       }
-      if (email && email !== sessionEmail) {
-        res.status(403).json({ error: 'The provided email does not match the signed-in session.' });
-        return;
-      }
       email = sessionEmail;
       emailVerifiedAtMs = nowMs;
+    } else if (invite.identityMode === 'adaptive_hybrid') {
+      email = canonicalizeEmail(body.email);
     }
 
-    let claimTokenHash = '';
+    const claimToken = sanitizeInviteText(body.claimToken, 256) || `${uid}:${codeHash}`;
+    const claim = await bindHybridClaim({ claimToken, codeHash, email, nowMs });
+    const claimTokenHash = claim.claimTokenHash;
     let claimVerifiedAtMs: number | null = null;
-    if (invite.identityMode === 'adaptive_hybrid') {
-      email = canonicalizeEmail(body.email);
-      const claimToken = sanitizeInviteText(body.claimToken, 256) || `${uid}:${codeHash}`;
-      const claim = await bindHybridClaim({ claimToken, codeHash, email, nowMs });
-      claimTokenHash = claim.claimTokenHash;
-      if (email && isEmailDomainAllowed(email, invite.emailDomains)) {
-        const policy = buildIdentityPolicy({ mode: 'adaptive_hybrid', emailDomains: invite.emailDomains });
-        const verified = verifyHybridClaim(claim, { email, policy, nowMs });
-        if (verified.ok) {
-          claimVerifiedAtMs = nowMs;
-          if (email === canonicalizeEmail(req.email)) emailVerifiedAtMs = nowMs;
-        }
+    if (invite.identityMode === 'adaptive_hybrid' && email) {
+      const policy = buildIdentityPolicy({ mode: 'adaptive_hybrid', emailDomains: invite.emailDomains });
+      const verified = verifyHybridClaim(claim, { email, policy, nowMs });
+      if (verified.ok) {
+        claimVerifiedAtMs = nowMs;
+        if (email === canonicalizeEmail(req.email)) emailVerifiedAtMs = nowMs;
       }
+    } else if (invite.identityMode === 'institutional_email') {
+      claimVerifiedAtMs = nowMs;
     }
 
     const consumed = await store.consumeInvite(invite.id, uid, nowMs);
     if (!consumed) {
+      joinLimiter.recordFailure(ipKey);
       res.status(409).json({ error: 'This join code has already been used.' });
       return;
     }
@@ -282,8 +338,7 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
       classId: invite.classId,
       uid,
       identityMode: invite.identityMode,
-      displayName:
-        invite.identityMode === 'institutional_email' ? sanitizeInviteText(req.displayName, 120) : '',
+      displayName: invite.identityMode === 'institutional_email' ? sanitizeInviteText(req.displayName, 120) : '',
       email,
       emailVerifiedAtMs,
       joinCodeHash: codeHash,
@@ -293,6 +348,9 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
       sessionFingerprint: sessionFingerprint(req),
       submittedAtMs: null,
     });
+    joinLimiter.recordSuccess(ipKey);
+    const roster = await store.listRoster(invite.classId);
+    const candidateId = assignCandidatePseudonyms(roster).get(uid) ?? 'Candidate #0000';
     const certainty = assessIdentityCertainty(member, {
       nowMs,
       allowedEmailDomains: invite.emailDomains,
@@ -301,9 +359,41 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
     res.status(201).json({
       joined: true,
       classId: invite.classId,
+      candidateId,
       identityMode: invite.identityMode,
+      claimRegistered: Boolean(claimTokenHash),
       certaintyTier: certainty.tier,
       certaintyFlags: certainty.flags,
+    });
+  });
+
+  app.get('/api/classes/:classId/me', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const classId = sanitizeInviteText(req.params.classId, 120);
+    const uid = String(req.uid || '');
+    const member = classId && uid ? await store.getRosterMember(classId, uid) : null;
+    if (!member) {
+      res.status(404).json({ error: 'You have not joined this class.' });
+      return;
+    }
+    const policy = await store.getClassPolicy(classId);
+    const roster = await store.listRoster(classId);
+    const [projected] = redactRosterForRole([member], {
+      viewerRole: 'student',
+      blindGrading: policy?.blindGrading,
+      resultsReleased: policy?.resultsReleased ?? member.resultsReleased,
+      nowMs: now(),
+    });
+    res.json({
+      classId,
+      candidateId: projected.candidateId,
+      identityMode: projected.identityMode,
+      certaintyTier: projected.certaintyTier,
+      certaintyFlags: projected.certaintyFlags,
+      resultsReleased: projected.resultsReleased,
+      published: projected.published,
+      submitted: member.submittedAtMs != null,
+      submittedAtMs: member.submittedAtMs ?? null,
+      rosterSize: roster.length,
     });
   });
 
@@ -428,7 +518,11 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
         if (wanted.has(candidateId)) withheldUids.add(uid);
       }
     }
-    const withheldList = [...withheldUids];
+    const moderationRecords = options.moderationStore
+      ? await options.moderationStore.listRecords(classId)
+      : [];
+    const moderationUids = moderationWithheldUids(moderationRecords);
+    const withheldList = [...new Set([...withheldUids, ...moderationUids])];
     const nowMs = now();
     const preview = previewBulkRelease(roster, {
       withheldUids: withheldList,
@@ -448,6 +542,7 @@ export function registerClassInviteRoutes(app: Express, options: ClassInviteRout
     res.json({
       released,
       withheld: projected.filter((member) => !member.resultsReleased).length,
+      moderationWithheld: moderationUids.length,
       warnings: preview.warnings,
     });
   });

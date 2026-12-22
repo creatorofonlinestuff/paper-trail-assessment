@@ -227,6 +227,7 @@ import { GradingAuditDisclosure } from './GradingAuditDisclosure';
 import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { RichContentEditor } from './RichContentEditor';
 import { ResourceLibrary } from './ResourceLibrary';
+import { JoinClassCard } from './JoinClassCard';
 import { ScientificCalculator } from './ScientificCalculator';
 import { SectionQuestionNavigator } from './SectionQuestionNavigator';
 import { ExamHighlighter } from './ExamHighlighter';
@@ -728,6 +729,13 @@ export function StudentPortal({
                   data-testid="student-home"
                   hidden={!isStudentSurfaceActive(tab, 'command-center')}
                 >
+                  <JoinClassCard
+                    studentEmail={profile.email || ''}
+                    onOpenAttempts={() => {
+                      setVisitedTabs((current) => new Set([...current, 'attempts']));
+                      setTab('attempts');
+                    }}
+                  />
                   <StudentHome
                     workspace={workspace}
                     profileId={profile.id}

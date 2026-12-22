@@ -10,8 +10,11 @@ import {
   bindHybridClaim,
   buildIdentityPolicy,
   canonicalizeEmail,
+  constantTimeEqualHex,
   createJoinCodeSalt,
   emailDomain,
+  findAmbiguousJoinCharacters,
+  formatJoinCodeInput,
   generateJoinCode,
   hashJoinCode,
   isEmailDomainAllowed,
@@ -321,4 +324,28 @@ test('invite text sanitization removes null bytes and control characters', () =>
   assert.equal(sanitizeInviteText('  Hello\u0000 Wo\u0007rld  '), 'Hello World');
   assert.equal(sanitizeInviteText('x'.repeat(500), 10), 'x'.repeat(10));
   assert.equal(sanitizeInviteText(null), '');
+});
+
+test('join-code input formatting uppercases and groups without inventing symbols', () => {
+  assert.equal(formatJoinCodeInput('pt 2222 3333'), 'PT-2222-3333');
+  assert.equal(formatJoinCodeInput('2222'), 'PT-2222');
+  assert.equal(formatJoinCodeInput('22223333'), 'PT-2222-3333');
+  assert.equal(formatJoinCodeInput('PT-ABCD-EFGH'), 'PT-ABCD-EFGH');
+  assert.equal(formatJoinCodeInput('!!'), '');
+  assert.equal(formatJoinCodeInput('PT-2222-3333-extra').length, 'PT-2222-3333'.length);
+});
+
+test('ambiguous Crockford symbols are detected before a request is made', () => {
+  assert.deepEqual(findAmbiguousJoinCharacters('PT-0000-1111'), ['0', '1']);
+  assert.deepEqual(findAmbiguousJoinCharacters('pt-o0i1l'), ['0', 'O', '1', 'I', 'L']);
+  assert.deepEqual(findAmbiguousJoinCharacters('PT-2222-3333'), []);
+  assert.deepEqual(findAmbiguousJoinCharacters(null), []);
+});
+
+test('constant-time digest comparison matches only equal values', () => {
+  assert.equal(constantTimeEqualHex('a'.repeat(64), 'a'.repeat(64)), true);
+  assert.equal(constantTimeEqualHex('a'.repeat(64), 'a'.repeat(63) + 'b'), false);
+  assert.equal(constantTimeEqualHex('', ''), true);
+  assert.equal(constantTimeEqualHex('abc', 'abcd'), false);
+  assert.equal(constantTimeEqualHex(null, undefined), true);
 });

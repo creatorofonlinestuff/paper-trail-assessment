@@ -712,6 +712,49 @@ export const classRosterMembers = pgTable('class_roster_members', {
   index('class_roster_class_tier_idx').on(table.classId, table.certaintyTier),
 ]);
 
+export const moderationPolicies = pgTable('moderation_policies', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  classId: text('class_id').notNull(),
+  assessmentId: text('assessment_id').notNull().default(''),
+  policyJson: jsonb('policy_json').$type<Record<string, any>>().notNull().default({}),
+  updatedBy: text('updated_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('moderation_policies_class_assessment_idx').on(table.classId, table.assessmentId),
+]);
+
+export const submissionModerationRecords = pgTable('submission_moderation_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  classId: text('class_id').notNull(),
+  assessmentId: text('assessment_id').notNull().default(''),
+  submissionId: text('submission_id').notNull().unique(),
+  studentUid: text('student_uid').notNull().default(''),
+  state: text('state').notNull().default('NONE'),
+  triggerReasonsJson: jsonb('trigger_reasons_json').$type<string[]>().notNull().default([]),
+  triggerInputJson: jsonb('trigger_input_json').$type<Record<string, any>>().notNull().default({}),
+  responsesJson: jsonb('responses_json').$type<unknown[]>().notNull().default([]),
+  rubricJson: jsonb('rubric_json').$type<unknown>().notNull().default([]),
+  firstMarkerId: text('first_marker_id').notNull().default(''),
+  firstScore: doublePrecision('first_score').notNull().default(0),
+  firstRubricJson: jsonb('first_rubric_json').$type<Record<string, any>>().notNull().default({}),
+  firstNotes: text('first_notes').notNull().default(''),
+  firstLockedAt: timestamp('first_locked_at'),
+  secondMarkerId: text('second_marker_id').notNull().default(''),
+  secondScore: doublePrecision('second_score').notNull().default(0),
+  secondRubricJson: jsonb('second_rubric_json').$type<Record<string, any>>().notNull().default({}),
+  secondLockedAt: timestamp('second_locked_at'),
+  finalScore: doublePrecision('final_score'),
+  resolvedById: text('resolved_by_id').notNull().default(''),
+  resolutionNote: text('resolution_note').notNull().default(''),
+  resolvedAt: timestamp('resolved_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('submission_moderation_class_state_idx').on(table.classId, table.assessmentId, table.state),
+  index('submission_moderation_second_marker_idx').on(table.secondMarkerId),
+]);
+
 export const subjectsRelations = relations(subjects, ({ many }) => ({  criteria: many(criteria),
   assessments: many(assessments),
 }));

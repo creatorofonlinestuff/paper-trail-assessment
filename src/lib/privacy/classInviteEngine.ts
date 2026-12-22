@@ -27,6 +27,8 @@ export const JOIN_CODE_BODY_LENGTH = JOIN_CODE_GROUPS * JOIN_CODE_GROUP_SIZE;
 export const JOIN_CODE_ENTROPY_BITS = Math.floor(JOIN_CODE_BODY_LENGTH * Math.log2(JOIN_CODE_ALPHABET.length));
 export const JOIN_CODE_SALT_BYTES = 16;
 export const MAX_JOIN_CODE_ATTEMPTS = 8;
+/** Crockford-excluded symbols: easy to confuse when read off a slip. */
+export const JOIN_CODE_AMBIGUOUS_CHARS = ['0', 'O', '1', 'I', 'L'] as const;
 
 export type IdentityMode = 'anonymous_code' | 'institutional_email' | 'adaptive_hybrid';
 
@@ -201,6 +203,45 @@ export function isWellFormedJoinCode(value: unknown): boolean {
   const body = normalized.replace(`${JOIN_CODE_PREFIX}-`, '').replace(/-/g, '');
   if (body.length !== JOIN_CODE_BODY_LENGTH) return false;
   return [...body].every((char) => JOIN_CODE_ALPHABET.includes(char));
+}
+
+/** Ambiguous symbols the student typed (0/O/1/I/L); rejected before any request. */
+export function findAmbiguousJoinCharacters(value: unknown): string[] {
+  const seen = new Set<string>();
+  for (const char of String(value ?? '').toUpperCase()) {
+    if ((JOIN_CODE_AMBIGUOUS_CHARS as readonly string[]).includes(char)) seen.add(char);
+  }
+  return JOIN_CODE_AMBIGUOUS_CHARS.filter((char) => seen.has(char));
+}
+
+/**
+ * Live input formatter for the join field: uppercases, drops separators and
+ * re-groups as PT-XXXX-XXXX once enough characters exist. Ambiguous symbols are
+ * preserved so the UI can point at them instead of silently rewriting them.
+ */
+export function formatJoinCodeInput(value: unknown, maxBody = JOIN_CODE_BODY_LENGTH): string {
+  const cleaned = String(value ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  const body = (cleaned.startsWith(JOIN_CODE_PREFIX) ? cleaned.slice(JOIN_CODE_PREFIX.length) : cleaned).slice(
+    0,
+    maxBody,
+  );
+  if (!body) return '';
+  if (body.length <= JOIN_CODE_GROUP_SIZE) return `${JOIN_CODE_PREFIX}-${body}`;
+  return `${JOIN_CODE_PREFIX}-${body.slice(0, JOIN_CODE_GROUP_SIZE)}-${body.slice(JOIN_CODE_GROUP_SIZE)}`;
+}
+
+/** Constant-time hex digest comparison (length and content). */
+export function constantTimeEqualHex(a: unknown, b: unknown): boolean {
+  const left = String(a ?? '');
+  const right = String(b ?? '');
+  const length = Math.max(left.length, right.length);
+  let diff = left.length ^ right.length;
+  for (let index = 0; index < length; index++) {
+    diff |= (left.charCodeAt(index) || 0) ^ (right.charCodeAt(index) || 0);
+  }
+  return diff === 0;
 }
 
 /** Salted SHA-256; the raw code never reaches storage or logs. */

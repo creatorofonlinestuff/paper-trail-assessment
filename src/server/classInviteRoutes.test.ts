@@ -10,6 +10,9 @@ import type {
   ClassPolicySnapshot,
 } from '../lib/privacy/classInviteStore.ts';
 import type { RosterMember } from '../lib/privacy/classInviteEngine.ts';
+import { JoinRateLimiter } from '../lib/privacy/joinRateLimiter.ts';
+import type { ModerationStore } from '../lib/moderation/moderationStore.ts';
+import type { ClassInviteRouteOptions } from './classInviteRoutes.ts';
 
 type Handler = (req: any, res: any, next: () => void) => unknown;
 
@@ -154,7 +157,7 @@ function fakeStore() {
   return { store, invites, rosterByClass, policies };
 }
 
-function setup() {
+function setup(options: Partial<ClassInviteRouteOptions> = {}) {
   const { app, routes } = harness();
   const fake = fakeStore();
   registerClassInviteRoutes(app, {
@@ -162,6 +165,7 @@ function setup() {
     resolveActor: async ({ uid }) => ACTORS[uid] ?? { uid, role: 'member', permissions: [], isOwner: false },
     joinCodeSalt: 'test-salt',
     now: () => NOW,
+    ...options,
   });
   return { routes, fake };
 }
@@ -173,6 +177,7 @@ test('every class route is registered behind auth middleware', async () => {
     'GET /api/classes/invites',
     'POST /api/classes/join',
     'GET /api/classes/:classId/roster',
+    'GET /api/classes/:classId/me',
     'POST /api/classes/:classId/release-results',
   ]) {
     const res = await call(routes, key, { headers: {}, body: {}, params: {}, query: {} });
@@ -356,4 +361,90 @@ test('a hybrid claim can be self-bound but not bound for another student', async
   assert.equal(own.body.emailVerified, true);
   assert.equal(own.body.certaintyTier, 'VERIFIED_INSTITUTIONAL');
   assert.equal(JSON.stringify(own.body).includes('student@example.com'), false);
+});
+
+test('a batch mints distinct one-time codes and reports the assigned candidate pseudonym', async () => {
+  const { routes, fake } = setup();
+  const created = await call(
+    routes,
+    'POST /api/classes/invites',
+    authed(teacherToken, { classId: 'bio-101', mode: 'anonymous_code', count: 3, maxUses: 1 }),
+  );
+  assert.equal(created.statusCode, 201, JSON.stringify(created.body));
+  assert.equal(created.body.codes.length, 3);
+  assert.equal(new Set(created.body.codes).size, 3);
+  assert.equal(created.body.invites.length, 3);
+  assert.equal(created.body.joinCode, undefined);
+  assert.equal(fake.invites.length, 3);
+
+  const joined = await call(routes, 'POST /api/classes/join', authed(studentToken, { joinCode: created.body.codes[1] }));
+  assert.equal(joined.statusCode, 201, JSON.stringify(joined.body));
+  assert.match(joined.body.candidateId, /^Candidate #\d{4}$/);
+  assert.equal(joined.body.claimRegistered, true);
+});
+
+test('repeated bad join codes are rate limited per IP', async () => {
+  const limiter = new JoinRateLimiter({ maxFailures: 2, windowMs: 60_000, lockoutMs: 60_000, now: () => NOW });
+  const { routes } = setup({ joinLimiter: limiter });
+  const badCode = 'PT-2222-3333';
+  const first = await call(routes, 'POST /api/classes/join', authed(studentToken, { joinCode: badCode }));
+  assert.equal(first.statusCode, 410);
+  const second = await call(routes, 'POST /api/classes/join', authed(studentToken, { joinCode: badCode }));
+  assert.equal(second.statusCode, 410);
+  const blocked = await call(routes, 'POST /api/classes/join', authed(studentToken, { joinCode: badCode }));
+  assert.equal(blocked.statusCode, 429);
+  assert.ok(blocked.body.retryAfterMs > 0);
+});
+
+test('a resolved class member can read their own redacted join status', async () => {
+  const { routes, fake } = setup();
+  fake.rosterByClass.set('bio-101', [
+    {
+      uid: 'student-9',
+      identityMode: 'anonymous_code',
+      joinCodeHash: 'hash-a',
+      published: true,
+      resultsReleased: false,
+      submittedAtMs: NOW,
+    },
+  ]);
+  const me = await call(routes, 'GET /api/classes/:classId/me', authed(studentToken, {}, { classId: 'bio-101' }));
+  assert.equal(me.statusCode, 200, JSON.stringify(me.body));
+  assert.match(me.body.candidateId, /^Candidate #\d{4}$/);
+  assert.equal(me.body.resultsReleased, false);
+  assert.equal(me.body.submitted, true);
+  assert.equal('email' in me.body, false);
+  assert.equal('displayName' in me.body, false);
+
+  const stranger = await call(routes, 'GET /api/classes/:classId/me', authed(adminToken, {}, { classId: 'bio-101' }));
+  assert.equal(stranger.statusCode, 404);
+});
+
+test('unresolved moderation stays withheld during a confirmed bulk release', async () => {
+  const moderationStore = {
+    async listRecords() {
+      return [
+        { submissionId: 's1', studentUid: 's1', state: 'ESCALATED' },
+        { submissionId: 's2', studentUid: 's2', state: 'MATCHED' },
+      ];
+    },
+  } as unknown as ModerationStore;
+  const { routes, fake } = setup({ moderationStore });
+  await call(routes, 'POST /api/classes/invites', authed(teacherToken, { classId: 'bio-101' }));
+  fake.rosterByClass.set('bio-101', [
+    { uid: 's1', identityMode: 'anonymous_code', published: true },
+    { uid: 's2', identityMode: 'anonymous_code', published: true },
+  ]);
+  const released = await call(
+    routes,
+    'POST /api/classes/:classId/release-results',
+    authed(teacherToken, { confirm: true }, { classId: 'bio-101' }),
+  );
+  assert.equal(released.statusCode, 200, JSON.stringify(released.body));
+  assert.equal(released.body.released, 1);
+  assert.equal(released.body.withheld, 1);
+  assert.equal(released.body.moderationWithheld, 1);
+  const roster = fake.rosterByClass.get('bio-101')!;
+  assert.notEqual(roster.find((member) => member.uid === 's1')!.resultsReleased, true);
+  assert.equal(roster.find((member) => member.uid === 's2')!.resultsReleased, true);
 });

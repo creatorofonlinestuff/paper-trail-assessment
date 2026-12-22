@@ -6,6 +6,7 @@ import {
   isChoiceQuestionType,
   isChoiceSelected,
   missingOptionsMessage,
+  normalizeChoiceAnswer,
   normalizeOptionList,
   normalizeQuestionType,
   resolveQuestionOptions,
@@ -93,3 +94,69 @@ test('missing-option copy is explicit and type aware', () => {
   assert.match(missingOptionsMessage('mcq'), /No answer options/);
   assert.match(missingOptionsMessage('true_false'), /true\/false options/);
 });
+
+test('object maps become ordered options with their map keys', () => {
+  const choices = normalizeOptionList({ B: 'second', A: 'first', C: 'third' });
+  assert.deepEqual(
+    choices.map((choice) => [choice.key, choice.label]),
+    [
+      ['A', 'first'],
+      ['B', 'second'],
+      ['C', 'third'],
+    ],
+  );
+});
+
+test('markdown-prefixed options become keyed options', () => {
+  assert.deepEqual(
+    normalizeOptionList(['A) alpha', 'B) beta', 'C) gamma']).map((choice) => [choice.key, choice.label]),
+    [
+      ['A', 'alpha'],
+      ['B', 'beta'],
+      ['C', 'gamma'],
+    ],
+  );
+});
+
+test('duplicate keys are dropped from later options but their labels survive', () => {
+  const choices = normalizeOptionList([
+    { key: 'A', text: 'one' },
+    { key: 'A', text: 'two' },
+    { key: 'a', text: 'three' },
+  ]);
+  assert.deepEqual(
+    choices.map((choice) => [choice.key, choice.label]),
+    [
+      ['A', 'one'],
+      [undefined, 'two'],
+      [undefined, 'three'],
+    ],
+  );
+});
+
+test('LaTeX inside options is preserved exactly', () => {
+  const label = '$\\frac{5}{3 - \\sqrt{7}}$';
+  assert.equal(normalizeOptionList([label])[0].label, label);
+});
+
+test('multi-select answer keys resolve by key, index, label or value', () => {
+  const choices = normalizeOptionList([
+    { key: 'A', text: 'alpha' },
+    { key: 'B', text: 'beta' },
+    { key: 'C', text: 'gamma' },
+  ]);
+  assert.deepEqual(normalizeChoiceAnswer('A, C', choices, true), ['alpha', 'gamma']);
+  assert.deepEqual(normalizeChoiceAnswer(['1', 'beta'], choices, true), ['alpha', 'beta']);
+  assert.deepEqual(normalizeChoiceAnswer('B;C', choices, true), ['beta', 'gamma']);
+  assert.equal(normalizeChoiceAnswer('B', choices), 'beta');
+  assert.equal(normalizeChoiceAnswer('nope', choices), null);
+  assert.equal(normalizeChoiceAnswer('', choices, true), null);
+});
+
+test('nested malformed option payloads degrade safely', () => {
+  assert.deepEqual(normalizeOptionList({ text: { nested: true } }), []);
+  assert.deepEqual(normalizeOptionList({ options: ['a', 'b'] }).map((choice) => choice.label), ['a', 'b']);
+  assert.deepEqual(normalizeOptionList({ choices: [{ text: 'c' }] }).map((choice) => choice.label), ['c']);
+  assert.deepEqual(resolveQuestionOptions({ choices: { A: 'x', B: 'y' } }).map((choice) => choice.label), ['x', 'y']);
+});
+

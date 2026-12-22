@@ -341,6 +341,29 @@ update the matching section above too.
 - Sub-part mark caps: `src/lib/marks/markCaps.ts` enforces 4 per sub-part, 8 per question (12 Criterion B),
   splits oversized blobs into several capped questions without losing marks, reconciles an exact paper budget
   and audits `[n]` tags. Verify: `npx tsx --test src/lib/marks/markCaps.test.ts`.
+- Deterministic grading core: `src/lib/grading/answerEquivalence.ts` (fractions, decimals, percentages,
+  repeating decimals, simplified surds, mixed numbers, unit variants), `markPointAudit.ts` (evidence-required
+  point audit, ECF only after a lost dependency, total reconciliation), `rubricGating.ts` (MYP lower-band
+  gating) and `deterministicGrading.ts` (bald-answer, keyword-soup, prompt-injection and carry-forward policy).
+  `graderConsistency.test.ts` runs 29 adversarial fixtures and proves zero drift across repeated runs.
+  Verify: `npx tsx --test "src/lib/grading/*.test.ts"`.
+- Batch calibration: `src/lib/grading/batchCalibration.ts` compares anchor residuals (lenient/harsh, z-score,
+  recommended offset) and detects per-batch distribution drift and monotonic strictness trends.
+  Verify: `npx tsx --test src/lib/grading/batchCalibration.test.ts`.
+- Strict AI grade reconciliation: `validateGradeResponse` can require a rationale per criterion, enforce
+  criterion maxima and reject a total that contradicts its point sum; `GRADING_EVIDENCE_CONTRACT` is injected
+  into the grading requests and a failed validation now retries with an explicit critique.
+  Verify: `npx tsx --test src/lib/gradingResponseSchema.test.ts`.
+- Markscheme audit UI: `MarkschemeAuditTable.tsx` renders point / max / awarded / evidence / why / how-to-earn
+  and stacks into cards below 760px; reachable from the Grading audit tab in `/?preview=next-tier`.
+- Browser PDF export: `e2e/pdf-export.spec.ts` dynamically imports the real jsPDF chunk in Chromium and asserts
+  both student and teacher presets return a non-empty `%PDF-` file with zero console errors.
+- Playwright MCP visual audit: `docs/visual-audit/mcp-{mobile,desktop}-*.png` at 375x812 and 1440x900 show zero
+  horizontal overflow, zero console errors, no clipped SVG and no undersized mobile targets; the mobile
+  grading table was restacked after the first pass found four clipped elements.
+- Git push auth: the Windows credential manager held a stale token (HTTP 401). `gh` is authenticated, so a
+  helper that reads `gh auth token` at push time works: `git push origin main` after
+  `git config --local credential.helper "!f() { echo username=creatorofonlinestuff; echo \"password=\$(gh auth token)\"; }; f"`.
 
 ## Current open work
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateGradeResponse } from './gradingResponseSchema';
+import { GRADING_EVIDENCE_CONTRACT, validateGradeResponse } from './gradingResponseSchema';
 
 const EXPECTED = ['q1', 'q2'];
 const MAX = { q1: 4, q2: 6 };
@@ -92,4 +92,65 @@ test('clamps feedback and drops invalid criterion entries without trusting them'
   );
   assert.equal(dropped.ok, true);
   if (dropped.ok) assert.equal(dropped.grades[0].criterion_suggestions.length, 0);
+});
+
+test('strict point reconciliation rejects a total that contradicts its points', () => {
+  const result = validateGradeResponse(
+    [
+      {
+        question_id: 'q1',
+        marks_awarded: 3,
+        criterion_suggestions: [{ criterion_id: 'crit-a', suggested_marks: 1, rationale: 'Student wrote x = 2.' }],
+      },
+    ],
+    { maxMarksByQuestion: MAX, requirePointReconciliation: true, requireRationale: true },
+  );
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => /contradicts marks_awarded/.test(error)));
+});
+
+test('strict mode accepts a matching point breakdown and reconciles the total from it', () => {
+  const result = validateGradeResponse(
+    [
+      {
+        question_id: 'q1',
+        marks_awarded: 2,
+        criterion_suggestions: [
+          { criterion_id: 'crit-a', suggested_marks: 1, rationale: 'Student substituted x = 2 correctly.' },
+          { criterion_id: 'crit-b', suggested_marks: 1, rationale: 'Student concluded 4 with units.' },
+        ],
+      },
+    ],
+    { maxMarksByQuestion: MAX, requirePointReconciliation: true, requireRationale: true },
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.grades[0].marks_awarded, 2);
+});
+
+test('strict mode rejects a missing rationale or a criterion above its maximum', () => {
+  const missingRationale = validateGradeResponse(
+    [{ question_id: 'q1', marks_awarded: 1, criterion_suggestions: [{ criterion_id: 'crit-a', suggested_marks: 1 }] }],
+    { maxMarksByQuestion: MAX, requireRationale: true },
+  );
+  assert.equal(missingRationale.ok, false);
+
+  const overCriterion = validateGradeResponse(
+    [
+      {
+        question_id: 'q1',
+        marks_awarded: 3,
+        criterion_suggestions: [{ criterion_id: 'crit-a', suggested_marks: 3, rationale: 'Detailed evidence here.' }],
+      },
+    ],
+    { maxMarksByQuestion: MAX, maxMarksByCriterion: { q1: { 'crit-a': 2 } }, requirePointReconciliation: true },
+  );
+  assert.equal(overCriterion.ok, false);
+  if (!overCriterion.ok) assert.ok(overCriterion.errors.some((error) => /> max 2/.test(error)));
+});
+
+test('the evidence contract spells out ECF, equivalence and anti-leniency rules', () => {
+  assert.match(GRADING_EVIDENCE_CONTRACT, /ECF/);
+  assert.match(GRADING_EVIDENCE_CONTRACT, /equivalent forms/);
+  assert.match(GRADING_EVIDENCE_CONTRACT, /keyword soup/);
+  assert.match(GRADING_EVIDENCE_CONTRACT, /sum\(criterion_suggestions/);
 });

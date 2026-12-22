@@ -108,23 +108,46 @@ function consumeBalancedGroups(text: string, start: number): number {
         }
       }
     }
-    if (!closed) break;
+    if (!closed) {
+      const lineEnd = text.indexOf('\n', cursor);
+      return lineEnd === -1 ? text.length : lineEnd;
+    }
     cursor = index;
   }
   return cursor;
 }
 
+function repairBraceBalance(text: string): string {
+  let output = '';
+  let depth = 0;
+  for (const char of text) {
+    if (char === '{') {
+      depth += 1;
+      output += char;
+    } else if (char === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        output += char;
+      }
+    } else {
+      output += char;
+    }
+  }
+  return depth > 0 ? output + '}'.repeat(depth) : output;
+}
+
 function findLatexSpans(text: string): LatexSpan[] {
   const spans: LatexSpan[] = [];
-  const command = /\\(begin\{cases\}|end\{cases\}|[a-zA-Z]+)/g;
+  const command = /\\(begin\{([a-zA-Z*]+)\}|end\{([a-zA-Z*]+)\}|[a-zA-Z]+)/g;
   let match: RegExpExecArray | null;
   let lastEnd = 0;
   while ((match = command.exec(text))) {
     if (match.index < lastEnd) continue;
-    if (match[1] === 'begin{cases}') {
-      const close = text.indexOf('\\end{cases}', match.index + match[0].length);
+    if (match[1].startsWith('end{')) continue;
+    if (match[2]) {
+      const close = text.indexOf(`\\end{${match[2]}}`, match.index + match[0].length);
       if (close === -1) continue;
-      const end = close + '\\end{cases}'.length;
+      const end = close + `\\end{${match[2]}}`.length;
       spans.push({ start: match.index, end, display: true });
       lastEnd = end;
       command.lastIndex = end;
@@ -133,7 +156,7 @@ function findLatexSpans(text: string): LatexSpan[] {
     const end = consumeBalancedGroups(text, match.index + match[0].length);
     spans.push({ start: match.index, end, display: false });
     lastEnd = end;
-    command.lastIndex = end;
+    command.lastIndex = Math.max(end, match.index + match[0].length);
   }
   return spans;
 }
@@ -146,7 +169,7 @@ function wrapLatexSpans(text: string): string {
   for (const span of spans) {
     if (span.start < cursor) continue;
     output += text.slice(cursor, span.start);
-    const body = text.slice(span.start, span.end).trim();
+    const body = repairBraceBalance(text.slice(span.start, span.end).trim());
     output += span.display ? `$$${body}$$` : `$${body}$`;
     cursor = span.end;
   }

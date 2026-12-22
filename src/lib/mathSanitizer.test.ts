@@ -56,3 +56,25 @@ test('empty input is safe', () => {
   assert.equal(sanitizeMathAndCurrency(null), '');
   assert.equal(sanitizeMathAndCurrency(undefined), '');
 });
+
+test('unclosed braces are repaired instead of leaking raw LaTeX', () => {
+  const output = sanitizeMathAndCurrency('Evaluate \\frac{1}{2');
+  assert.equal(output, 'Evaluate $\\frac{1}{2}$');
+  assert.doesNotMatch(output, /\\frac\{1\}\{2(?!\})/);
+});
+
+test('multi-line align blocks become display math', () => {
+  const input = '\\begin{align}\na &= b + c \\\\\nd &= e\n\\end{align}';
+  const output = sanitizeMathAndCurrency(input);
+  assert.ok(output.startsWith('$$\\begin{align}'), output);
+  assert.ok(output.endsWith('\\end{align}$$'), output);
+});
+
+test('mixed currency and inline math stay independent', () => {
+  const output = sanitizeMathAndCurrency(
+    'A ticket costs $50 and $x^2 + 5$ is the area, while the grant is $1,200.50.',
+  );
+  assert.match(output, /USD 50/);
+  assert.match(output, /\$x\^2 \+ 5\$/);
+  assert.match(output, /USD 1,200.50/);
+});

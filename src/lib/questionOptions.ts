@@ -56,16 +56,24 @@ function splitOptionText(text: string): string[] {
 
 function toChoice(raw: unknown, index: number): NormalizedChoice | null {
   if (typeof raw === 'string' || typeof raw === 'number') {
-    const label = String(raw).trim();
-    if (!label) return null;
-    return { value: label, label };
+    const text = String(raw).trim();
+    if (!text) return null;
+    const prefixed = text.match(/^([A-Za-z]|\d+)[).:]\s+(.+)$/);
+    if (prefixed) {
+      return {
+        value: prefixed[2].trim(),
+        label: prefixed[2].trim(),
+        key: /^\d+$/.test(prefixed[1]) ? undefined : prefixed[1].toUpperCase(),
+      };
+    }
+    return { value: text, label: text };
   }
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
   const label = String(
     record.text ?? record.label ?? record.option ?? record.value ?? record.title ?? record.answer ?? '',
   ).trim();
-  if (!label) return null;
+  if (!label || label === '[object Object]') return null;
   const key = String(record.key ?? record.id ?? record.letter ?? String.fromCharCode(65 + index)).trim();
   const misconception = String(record.misconception ?? record.distractor ?? '').trim();
   return {
@@ -76,11 +84,25 @@ function toChoice(raw: unknown, index: number): NormalizedChoice | null {
   };
 }
 
+function asOptionList(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') return splitOptionText(raw);
+  if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>;
+    if (Array.isArray(record.options)) return record.options;
+    if (Array.isArray(record.choices)) return record.choices;
+    if ('text' in record || 'label' in record || 'value' in record || 'option' in record) return [record];
+    return Object.entries(record)
+      .sort(([left], [right]) => left.localeCompare(right, undefined, { numeric: true }))
+      .map(([key, value]) => ({ key, text: value }));
+  }
+  return [];
+}
+
 export function normalizeOptionList(raw: unknown): NormalizedChoice[] {
-  let list: unknown[] = [];
-  if (Array.isArray(raw)) list = raw;
-  else if (typeof raw === 'string') list = splitOptionText(raw);
+  const list = asOptionList(raw);
   const seen = new Set<string>();
+  const seenKeys = new Set<string>();
   const choices: NormalizedChoice[] = [];
   for (let index = 0; index < list.length && choices.length < MAX_CHOICES; index += 1) {
     const choice = toChoice(list[index], index);
@@ -88,6 +110,14 @@ export function normalizeOptionList(raw: unknown): NormalizedChoice[] {
     const dedupeKey = choice.label.toLowerCase();
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
+    if (choice.key) {
+      const normalizedKey = choice.key.toUpperCase();
+      if (seenKeys.has(normalizedKey)) choice.key = undefined;
+      else {
+        choice.key = normalizedKey;
+        seenKeys.add(normalizedKey);
+      }
+    }
     choices.push(choice);
   }
   return choices;
@@ -118,6 +148,34 @@ export function isChoiceSelected(value: unknown, choice: NormalizedChoice): bool
 
 export function choiceAnswerValue(choice: NormalizedChoice): string {
   return choice.label;
+}
+
+export function normalizeChoiceAnswer(
+  value: unknown,
+  choices: NormalizedChoice[],
+  multiple = false,
+): string | string[] | null {
+  const match = (token: unknown): string | null => {
+    const text = String(token ?? '').trim();
+    if (!text) return null;
+    if (/^\d+$/.test(text)) {
+      const index = Number(text) - 1;
+      if (index >= 0 && index < choices.length) return choices[index].label;
+    }
+    const choice = choices.find(
+      (entry) =>
+        entry.label === text ||
+        entry.value === text ||
+        (entry.key != null && entry.key.toUpperCase() === text.toUpperCase()),
+    );
+    return choice ? choice.label : null;
+  };
+  if (multiple) {
+    const tokens = Array.isArray(value) ? value : String(value ?? '').split(/[;,|]/);
+    const labels = [...new Set(tokens.map(match).filter((entry): entry is string => Boolean(entry)))];
+    return labels.length ? labels : null;
+  }
+  return match(value);
 }
 
 export function missingOptionsMessage(type: unknown): string {

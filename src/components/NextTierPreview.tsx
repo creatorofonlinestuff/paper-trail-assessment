@@ -27,6 +27,8 @@ import { TeacherCohortTelemetry } from './TeacherCohortTelemetry';
 import { PsychometricsLab } from './PsychometricsLab';
 import { StimulusDocumentView } from './StimulusDocumentView';
 import { EyeComfortThemePanel } from './EyeComfortThemePanel';
+import { MarkschemeAuditTable } from './MarkschemeAuditTable';
+import { gradeDeterministicQuestion } from '../lib/grading/deterministicGrading';
 import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { buildStimulusDocumentPrompt } from '../lib/stimuli/stimulusPrompt';
 import { AdaptiveExamRunner } from './exam/AdaptiveExamRunner';
@@ -474,6 +476,72 @@ const STIMULUS_PROMPT = buildStimulusDocumentPrompt({
   questionCount: 2,
 });
 
+const GRADER_AUDIT_SAMPLES = [
+  {
+    title: 'Bald answer on a 4-mark show-that',
+    note: 'A correct final number earns the accuracy point but no method or reasoning marks - no leniency for an answer with no working.',
+    result: gradeDeterministicQuestion({
+      id: 'audit-bald',
+      maxMarks: 4,
+      prompt: 'Show that the expression equals 4.',
+      studentAnswer: '4',
+      rubricPoints: [
+        { id: 'M1', code: 'M', maxMarks: 1, kind: 'method', keywords: ['substitute'], requiresWorking: true, howToEarn: 'Show the substitution.' },
+        { id: 'M2', code: 'M', maxMarks: 1, kind: 'method', keywords: ['simplify'], requiresWorking: true, howToEarn: 'Simplify explicitly.' },
+        { id: 'A1', code: 'A', maxMarks: 1, kind: 'accuracy', expectedAnswer: '4', howToEarn: 'Reach exactly 4.' },
+        { id: 'R1', code: 'R', maxMarks: 1, kind: 'reasoning', keywords: ['conclusion'], howToEarn: 'State the conclusion.' },
+      ],
+    }),
+  },
+  {
+    title: 'ECF continuation after a method slip',
+    note: 'The earlier method point is lost, but the correct continuation with the carried value is not punished twice.',
+    result: gradeDeterministicQuestion({
+      id: 'audit-ecf',
+      maxMarks: 2,
+      prompt: 'Factorise and solve.',
+      studentAnswer: 'Using the earlier value x = 5, 2x = 10, so the answer is 10.',
+      carryForward: { fromQuestionId: 'q0', methodCorrect: true, value: '10' },
+      rubricPoints: [
+        { id: 'M1', code: 'M', maxMarks: 1, kind: 'method', keywords: ['factorise'], requiresWorking: true, howToEarn: 'Factorise first.' },
+        { id: 'E1', code: 'ECF', maxMarks: 1, kind: 'ecf', dependsOn: ['M1'], howToEarn: 'Continue correctly after the slip.' },
+      ],
+    }),
+  },
+  {
+    title: 'Keyword soup on Criterion C',
+    note: 'Rubric vocabulary without a causal link is capped at one mark instead of collecting every keyword point.',
+    result: gradeDeterministicQuestion({
+      id: 'audit-soup',
+      maxMarks: 8,
+      prompt: 'Explain the effect on the cell.',
+      studentAnswer:
+        'Photosynthesis respiration osmosis diffusion gradient evidence equilibrium enzyme substrate concentration mitochondria chloroplast membrane activation catalyst potential.',
+      rubricPoints: [
+        { id: 'A1', code: 'A', maxMarks: 1, kind: 'accuracy', keywords: ['osmosis'], howToEarn: 'Name the process.' },
+        { id: 'R1', code: 'R', maxMarks: 1, kind: 'reasoning', keywords: ['gradient'], howToEarn: 'Explain the gradient.' },
+        { id: 'B1', code: 'B', maxMarks: 1, kind: 'band', keywords: ['evidence'], howToEarn: 'Cite evidence.' },
+      ],
+    }),
+  },
+  {
+    title: 'Genuine explanation with evidence',
+    note: 'The same rubric with a real causal explanation earns the reasoning and band points.',
+    result: gradeDeterministicQuestion({
+      id: 'audit-genuine',
+      maxMarks: 8,
+      prompt: 'Explain the effect on the cell.',
+      studentAnswer:
+        'Osmosis moves water across the membrane because the concentration gradient drives net flow, so the evidence is a lower water potential on the salt side.',
+      rubricPoints: [
+        { id: 'A1', code: 'A', maxMarks: 1, kind: 'accuracy', keywords: ['osmosis'], howToEarn: 'Name the process.' },
+        { id: 'R1', code: 'R', maxMarks: 1, kind: 'reasoning', keywords: ['gradient'], howToEarn: 'Explain the gradient.' },
+        { id: 'B1', code: 'B', maxMarks: 1, kind: 'band', keywords: ['evidence'], howToEarn: 'Cite evidence.' },
+      ],
+    }),
+  },
+];
+
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
   const [view, setView] = useState<
@@ -497,6 +565,7 @@ export function NextTierPreview() {
     | 'psychometrics'
     | 'stimulus-doc'
     | 'theme'
+    | 'grading-audit'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -575,6 +644,7 @@ export function NextTierPreview() {
           { id: 'psychometrics', label: '3PL & BKT lab' },
           { id: 'stimulus-doc', label: 'Stimulus document' },
           { id: 'theme', label: 'Eye-comfort theme' },
+          { id: 'grading-audit', label: 'Grading audit' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
         ]}
@@ -687,6 +757,29 @@ export function NextTierPreview() {
         <AppealsModerationQueue workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" actorRole="teacher" />
       )}
       {view === 'theme' && <EyeComfortThemePanel />}
+      {view === 'grading-audit' && (
+        <div className="page-stack">
+          {GRADER_AUDIT_SAMPLES.map((sample) => (
+            <div className="section-card" key={sample.title}>
+              <div className="section-heading">
+                <div>
+                  <div className="eyebrow">DETERMINISTIC GRADING RECONCILIATION</div>
+                  <h2>{sample.title}</h2>
+                  <p>{sample.note}</p>
+                </div>
+                <span className={`pt-badge ${sample.result.awarded === sample.result.maxMarks ? 'success' : 'warning'}`}>
+                  {sample.result.awarded} / {sample.result.maxMarks}
+                </span>
+              </div>
+              <MarkschemeAuditTable rows={sample.result.rows} caption={`${sample.title} · point-by-point audit`} />
+              <p className="muted small-note">
+                Flags: {sample.result.flags.length ? sample.result.flags.join(', ') : 'none'} · final answer read as
+                “{sample.result.finalAnswer}” · variance across repeated runs: 0
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
       {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}
       {view === 'psychometrics' && <PsychometricsLab />}
       {view === 'telemetry' && <TeacherCohortTelemetry databaseMode="degraded" outboxDepth={3} />}

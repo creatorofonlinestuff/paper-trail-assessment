@@ -132,7 +132,7 @@ import {
 } from '../lib/gradingValidator';
 import { runBoundedPool } from '../lib/runBoundedPool';
 import { gradeObjectiveQuestion } from '../lib/objectiveGrading';
-import { validateGradeResponse } from '../lib/gradingResponseSchema';
+import { GRADING_EVIDENCE_CONTRACT, validateGradeResponse } from '../lib/gradingResponseSchema';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { QuestionBankManager } from './QuestionBankManager';
 import {
@@ -1648,7 +1648,8 @@ function Grader({
         source: question.source || '',
         answer_key: question.answer_key || '',
         marks: Number(question.marks || 0),
-        custom_prompt: customPromptText.trim(),
+        custom_prompt: [customPromptText.trim(), GRADING_EVIDENCE_CONTRACT].filter(Boolean).join('\n\n'),
+        temperature: 0,
         strictness,
         board: curriculumBoard,
         ib_programme: assessment?.ib_programme || '',
@@ -1829,13 +1830,15 @@ function Grader({
       });
       const settledBatches = aiItems.length > 0 ? await runBoundedPool(gradingBatches, async (batch) => {
         let lastError: Error | null = null;
+        let critique = '';
         for (let aiAttempt = 1; aiAttempt <= 3; aiAttempt += 1) {
           try {
             const batchData = await invokeLearningAI(workspace.rawSb, {
         task: 'grade_whole_paper',
         paper_title: assessment?.title || '',
         student_name: attempt.student?.display_name || 'Student',
-        custom_prompt: customPromptText.trim(),
+        custom_prompt: [customPromptText.trim(), GRADING_EVIDENCE_CONTRACT, critique].filter(Boolean).join('\n\n'),
+        temperature: 0,
         strictness,
         board: curriculumBoard,
         ib_programme: assessment?.ib_programme || '',
@@ -1852,8 +1855,23 @@ function Grader({
                   Number(gradables.find((q) => q.id === item.question_id)?.marks || 0),
                 ]),
               ),
+              maxMarksByCriterion: Object.fromEntries(
+                batch.map((item) => [
+                  item.question_id,
+                  Object.fromEntries(
+                    (gradables.find((q) => q.id === item.question_id)?.criteria || []).map(
+                      (link: any) => [link.criterion_id, Number(link.max_marks || 0)],
+                    ),
+                  ),
+                ]),
+              ),
+              requirePointReconciliation: true,
+              requireRationale: true,
             });
-            if (!validation.ok) throw new Error(validation.errors.join(' '));
+            if (!validation.ok) {
+              critique = `STRICT CRITIQUE of your previous grading JSON: ${validation.errors.join(' ')} Correct every point and return the complete corrected JSON.`;
+              throw new Error(validation.errors.join(' '));
+            }
             batchData.grades = validation.grades;
         gradedCount += batch.length;
         const completed = Math.min(gradedCount, items.length);

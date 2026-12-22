@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MYP4_ALLOWED_TOPICS,
   MYP4_EXCLUDED_TOPICS,
+  generateWithSyllabusGuard,
   mypScopeContract,
   validateCriterionBScaffold,
   validateMypQuestion,
@@ -119,4 +120,57 @@ test('the scope contract names what to include and exclude', () => {
   for (const topic of MYP4_EXCLUDED_TOPICS) assert.match(contract, new RegExp(topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(contract, /boundary where it reaches zero/);
   assert.equal(mypScopeContract('IB_DP'), 'Board scope: IB_DP.');
+});
+
+test('a blocked topic triggers regeneration with the violation fed back', async () => {
+  const feedbackSeen: string[][] = [];
+  const result = await generateWithSyllabusGuard({
+    generate: (attempt, feedback) => {
+      feedbackSeen.push(feedback);
+      return attempt === 1
+        ? 'Find the derivative of x^2 and evaluate the limit.'
+        : 'Solve the quadratic x^2 - 5x + 6 = 0 and sketch its graph.';
+    },
+    textOf: (value) => value,
+  });
+  assert.equal(result.accepted, true);
+  assert.equal(result.attempts, 2);
+  assert.deepEqual(feedbackSeen[0], []);
+  assert.ok(feedbackSeen[1].some((message) => /calculus|derivative|limit/i.test(message)));
+  assert.equal(result.history.length, 2);
+  assert.deepEqual(result.violations, []);
+});
+
+test('a generator that never complies is rejected after the attempt cap', async () => {
+  let calls = 0;
+  const result = await generateWithSyllabusGuard({
+    generate: () => {
+      calls += 1;
+      return 'Use logarithms to linearize the data.';
+    },
+    textOf: (value) => value,
+    maxAttempts: 3,
+  });
+  assert.equal(result.accepted, false);
+  assert.equal(calls, 3);
+  assert.equal(result.attempts, 3);
+  assert.ok(result.violations.some((violation) => violation.code === 'myp4:logarithms'));
+});
+
+test('Criterion B regeneration includes the missing stage diagram', async () => {
+  const result = await generateWithSyllabusGuard({
+    generate: (attempt) =>
+      attempt === 1
+        ? { text: 'Stage 1: 3 tiles. Find the rule.', diagram: false }
+        : {
+            text: 'Stage 1: 3 tiles. Stage 2: 5 tiles. Stage 3: 7 tiles. Complete the table. Describe the pattern in words. Find the general rule in terms of n. Verify your rule. Justify it.',
+            diagram: true,
+          },
+    textOf: (value) => value.text,
+    criterion: 'B',
+    hasDiagram: (value) => value.diagram,
+  });
+  assert.equal(result.accepted, true);
+  assert.equal(result.attempts, 2);
+  assert.ok(result.history[0].violations.some((violation) => violation.code === 'criterion_b:missing_diagram'));
 });

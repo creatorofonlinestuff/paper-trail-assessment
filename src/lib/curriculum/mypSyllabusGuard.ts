@@ -236,3 +236,59 @@ export function mypScopeContract(board: GuardBoard = 'IB_MYP4'): string {
     'Every time-dependent physical model must stay non-negative on its domain, or the question must ask for the boundary where it reaches zero.',
   ].join('\n');
 }
+
+export interface RegenerationAttempt {
+  attempt: number;
+  feedback: string[];
+  violations: GuardViolation[];
+}
+
+export interface RegenerationResult<T> {
+  value: T;
+  attempts: number;
+  accepted: boolean;
+  violations: GuardViolation[];
+  history: RegenerationAttempt[];
+}
+
+/**
+ * Generates, validates and regenerates with the violations fed back into the
+ * next attempt. This is the pipeline hook - a blocked topic triggers a rewrite
+ * request rather than a warning that nobody reads.
+ */
+export async function generateWithSyllabusGuard<T>(options: {
+  generate: (attempt: number, feedback: string[]) => Promise<T> | T;
+  textOf: (value: T) => string;
+  board?: GuardBoard;
+  criterion?: 'A' | 'B' | 'C' | 'D';
+  hasDiagram?: (value: T) => boolean;
+  maxAttempts?: number;
+}): Promise<RegenerationResult<T>> {
+  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 3));
+  const history: RegenerationAttempt[] = [];
+  let feedback: string[] = [];
+  let value: T | undefined;
+  let violations: GuardViolation[] = [];
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    value = await options.generate(attempt, feedback);
+    const check = validateMypQuestion({
+      text: options.textOf(value),
+      board: options.board ?? 'IB_MYP4',
+      criterion: options.criterion,
+      hasDiagram: options.hasDiagram ? options.hasDiagram(value) : undefined,
+    });
+    violations = check.violations;
+    history.push({ attempt, feedback, violations });
+    if (check.valid) {
+      return { value, attempts: attempt, accepted: true, violations: [], history };
+    }
+    feedback = violations.map((violation) => violation.message);
+  }
+  return {
+    value: value as T,
+    attempts: history.length,
+    accepted: false,
+    violations,
+    history,
+  };
+}

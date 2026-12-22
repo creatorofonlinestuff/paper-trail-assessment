@@ -70,6 +70,9 @@ test('the preview studios are ergonomic at 390px', async ({ page }) => {
   await page.getByRole('tab', { name: 'Eye-comfort theme' }).click();
   await expect(page.getByRole('heading', { name: /Eye-comfort themes/ })).toBeVisible();
   await expectMobileErgonomics(page, 'eye-comfort theme');
+  await page.getByRole('tab', { name: 'Grading audit' }).click();
+  await expect(page.locator('.markscheme-audit').first()).toBeVisible();
+  await expectMobileErgonomics(page, 'grading audit');
 });
 
 test('the authenticated teacher and student shells are ergonomic at 390px', async ({ page, request }) => {

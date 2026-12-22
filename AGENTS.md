@@ -398,6 +398,10 @@ update the matching section above too.
   badge tokens, per-preset `pdfContentPolicy`) is consumed by `assessmentPdfExport.ts`; renderers may not carry
   raw hex/RGB literals. Verify: `npx tsx --test src/lib/pdf/pdfThemeTokens.test.ts`.
 
+- Unauthenticated palette hydration: `src/lib/paletteServerSync.ts` skips the optional `/api/palettes` read when
+  no session header exists (no console 401) while writes still fail loudly. Verify:
+  `npx tsx --test src/lib/paletteServerSync.test.ts`.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

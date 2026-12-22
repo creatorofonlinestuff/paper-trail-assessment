@@ -23,12 +23,20 @@ export function createHttpPaletteServerPort(
   fetchImpl: typeof fetch = fetch,
   headers: () => Promise<Record<string, string>> = getPaletteAuthHeaders,
 ): PaletteServerPort {
-  const request = async (path: string, init: RequestInit = {}) => {
+  const request = async (path: string, init: RequestInit = {}): Promise<Response | null> => {
+    const authHeaders = await headers();
+    const hasSession = Boolean(authHeaders.Authorization || authHeaders.authorization);
+    if (!hasSession) {
+      // A read is an optional background hydration: skip the network entirely
+      // instead of provoking a 401 in the console. Writes still fail loudly.
+      if ((init.method || 'GET').toUpperCase() === 'GET') return null;
+      throw new Error('Palette sync requires a signed-in session.');
+    }
     const response = await fetchImpl(`/api/palettes${path}`, {
       ...init,
       headers: {
         'Content-Type': 'application/json',
-        ...(await headers()),
+        ...authHeaders,
         ...((init.headers as Record<string, string>) || {}),
       },
     });
@@ -37,14 +45,18 @@ export function createHttpPaletteServerPort(
   };
   return {
     async list() {
-      const payload = await (await request('')).json();
+      const response = await request('');
+      if (!response) return [];
+      const payload = await response.json();
       return Array.isArray(payload?.palettes) ? (payload.palettes as PaletteServerRecord[]) : [];
     },
     async save(record: PaletteServerRecord) {
-      await request('', { method: 'POST', body: JSON.stringify(record) });
+      const response = await request('', { method: 'POST', body: JSON.stringify(record) });
+      if (!response) throw new Error('Palette sync requires a signed-in session.');
     },
     async remove(id: string) {
-      await request(`/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const response = await request(`/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!response) throw new Error('Palette sync requires a signed-in session.');
     },
   };
 }

@@ -2,8 +2,12 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { applyPrintMode, printModeFromSearch } from './lib/print/printMode';
 import 'katex/dist/katex.min.css';
 import './styles.css';
+
+const requestedPrintMode = printModeFromSearch(window.location.search);
+if (requestedPrintMode) applyPrintMode(requestedPrintMode);
 
 declare global {
   interface Window {

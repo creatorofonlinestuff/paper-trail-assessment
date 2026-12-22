@@ -29993,3 +29993,258 @@ html[data-app-palette="editorial-ink"] {
     font-variant-numeric: tabular-nums;
   }
 }
+
+/* ================= Tonal depth, tactile states and modal stacking ================= */
+:root {
+  --surface-canvas: color-mix(in srgb, var(--paper) 97%, #F3E9DA 3%);
+  --surface-elevated: color-mix(in srgb, var(--surface) 95%, #FFFFFF 5%);
+  --surface-sunken: color-mix(in srgb, var(--paper) 93%, #0F172A 7%);
+  --tone-mastery: var(--green, #059669);
+  --tone-partial: var(--warning, #D97706);
+  --tone-flagged: var(--danger, #DC2626);
+  --tone-study: var(--berry, #7C3AED);
+}
+
+.exam-question-area,
+.question-card,
+.exam-question-card {
+  border-left: 3px solid color-mix(in srgb, var(--action) 55%, transparent);
+}
+
+.exam-source,
+.stimulus-pair,
+.stimulus-passage,
+.stimulus-library {
+  border-left: 3px solid color-mix(in srgb, var(--tone-study) 50%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--tone-study) 5%, var(--surface-sunken)),
+    var(--surface-sunken) 60%
+  );
+}
+
+.rubric-card,
+.rubric-scoring-popover,
+.rubric-lib-trait-card,
+.mark-scheme-card {
+  border-top: 2px solid color-mix(in srgb, var(--tone-partial) 60%, transparent);
+  background: linear-gradient(
+    180deg,
+    var(--surface-elevated),
+    color-mix(in srgb, var(--surface) 97%, var(--tone-partial) 3%)
+  );
+}
+
+.stat-card {
+  border-top: 2px solid color-mix(in srgb, var(--action) 45%, transparent);
+}
+.stat-card > strong,
+.stat-top strong {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.badge.success,
+.pt-badge.success,
+.pt-badge.is-mastery {
+  color: color-mix(in srgb, var(--tone-mastery) 78%, var(--ink));
+  background: color-mix(in srgb, var(--tone-mastery) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--tone-mastery) 34%, transparent);
+}
+.badge.warning,
+.pt-badge.warning,
+.pt-badge.is-partial {
+  color: color-mix(in srgb, var(--tone-partial) 78%, var(--ink));
+  background: color-mix(in srgb, var(--tone-partial) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--tone-partial) 34%, transparent);
+}
+.badge.danger,
+.pt-badge.danger,
+.pt-badge.is-flagged {
+  color: color-mix(in srgb, var(--tone-flagged) 78%, var(--ink));
+  background: color-mix(in srgb, var(--tone-flagged) 13%, var(--surface));
+  border-color: color-mix(in srgb, var(--tone-flagged) 34%, transparent);
+}
+.pt-badge.is-study {
+  color: color-mix(in srgb, var(--tone-study) 78%, var(--ink));
+  background: color-mix(in srgb, var(--tone-study) 13%, var(--surface));
+  border-color: color-mix(in srgb, var(--tone-study) 34%, transparent);
+}
+
+.choice-option.chosen {
+  border-left-width: 4px;
+  background: color-mix(in srgb, var(--action) 14%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action) 38%, transparent);
+  font-weight: 600;
+}
+.choice-option:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.pt-modal-backdrop {
+  isolation: isolate;
+  pointer-events: auto;
+}
+.pt-modal-backdrop > .pt-modal-card,
+.pt-modal-backdrop > .pt-modal-sheet {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+}
+.qst-modal {
+  isolation: isolate;
+}
+.qst-modal > .pt-modal-head,
+.qst-modal > .qst-stepper,
+.qst-modal > .qst-body {
+  position: relative;
+  z-index: 1;
+}
+.qst-modal > .export-config-footer {
+  position: relative;
+  z-index: 3;
+  pointer-events: auto;
+}
+
+@media (max-width: 767px) {
+  .mobile-bottom-tab {
+    position: relative;
+    z-index: 0;
+  }
+  .mobile-bottom-tab > svg,
+  .mobile-bottom-tab > span {
+    position: relative;
+    z-index: 1;
+  }
+  .mobile-bottom-tab.active {
+    color: var(--action-strong);
+    background: transparent;
+  }
+  .mobile-bottom-tab.active::before {
+    content: '';
+    position: absolute;
+    top: 4px;
+    left: 50%;
+    width: 46px;
+    height: 28px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--action) 16%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action) 28%, transparent);
+    transform: translateX(-50%);
+    z-index: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .qst-modal {
+    max-height: calc(100dvh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 8px);
+  }
+  .qst-modal > .export-config-footer {
+    position: sticky;
+    bottom: 0;
+  }
+}
+
+/* ================= Dual print modes: student booklet vs answer key ================= */
+@media print {
+  @page {
+    @top-left {
+      content: string(papertrail-title, 'Papertrail Assessment');
+      font: 600 8.5pt 'Lora', Georgia, serif;
+      color: #334155;
+    }
+    @top-right {
+      content: string(papertrail-student, 'Papertrail · TEA practice');
+      font: 8.5pt 'Plus Jakarta Sans', sans-serif;
+      color: #64748B;
+    }
+    @bottom-left {
+      content: string(papertrail-date, '');
+      font: 8.5pt 'Plus Jakarta Sans', sans-serif;
+      color: #64748B;
+    }
+    @bottom-center {
+      content: '';
+    }
+    @bottom-right {
+      content: 'Page ' counter(page) ' of ' counter(pages);
+      font: 8.5pt 'Plus Jakarta Sans', sans-serif;
+      color: #64748B;
+    }
+  }
+
+  .exam-question-area > h1,
+  .paper-title,
+  .assessment-print-title {
+    string-set: papertrail-title content();
+  }
+  .print-student-name,
+  [data-print-student] {
+    string-set: papertrail-student content();
+  }
+  .print-date,
+  [data-print-date] {
+    string-set: papertrail-date content();
+  }
+
+  .question-card,
+  .exam-question-card,
+  .rubric-card,
+  .rubric-table,
+  .rubric-scoring-popover,
+  .stimulus-passage,
+  .stimulus-pair,
+  .katex-display,
+  pre,
+  table {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  [data-print-mode='student-booklet'] .choice-option::before,
+  .student-print-mode .choice-option::before {
+    content: '○' !important;
+    color: #334155 !important;
+    font-weight: 400 !important;
+  }
+  [data-print-mode='student-booklet'] .choice-option,
+  .student-print-mode .choice-option {
+    background: transparent !important;
+    border-left-color: transparent !important;
+  }
+  [data-print-mode='student-booklet'] .bulk-answer-key,
+  [data-print-mode='student-booklet'] .grade-summary,
+  [data-print-mode='student-booklet'] .rubric-rationale,
+  [data-print-mode='student-booklet'] .answer-explanation {
+    display: none !important;
+  }
+
+  [data-print-mode='answer-key'] .choice-option.is-correct,
+  [data-print-mode='graded-attempt'] .choice-option.is-correct {
+    background: #ECFDF5 !important;
+    border-left: 3pt solid #059669 !important;
+  }
+  [data-print-mode='answer-key'] .choice-option.is-correct::before,
+  [data-print-mode='graded-attempt'] .choice-option.is-correct::before {
+    content: '✓' !important;
+    color: #047857 !important;
+    font-weight: 800 !important;
+  }
+  [data-print-mode='answer-key'] .choice-option.is-incorrect::before,
+  [data-print-mode='graded-attempt'] .choice-option.is-incorrect::before {
+    content: '✗' !important;
+    color: #B91C1C !important;
+    font-weight: 800 !important;
+  }
+  [data-print-mode='answer-key'] .bulk-answer-key,
+  [data-print-mode='graded-attempt'] .bulk-answer-key,
+  [data-print-mode='answer-key'] .rubric-rationale,
+  [data-print-mode='graded-attempt'] .rubric-rationale {
+    display: block !important;
+    border-left: 2pt solid #059669;
+    background: #F0FDF4 !important;
+    padding: 4pt 8pt;
+    break-inside: avoid;
+  }
+}

@@ -31,13 +31,18 @@ export async function provisionTeacher(request: APIRequestContext, credentials: 
   }
 }
 
-export async function signInThroughForm(page: Page, credentials: TeacherCredentials): Promise<void> {
+export async function signInThroughForm(
+  page: Page,
+  credentials: TeacherCredentials,
+  options: { dismissTour?: boolean } = {},
+): Promise<void> {
   await page.goto('/');
   await page.getByRole('tab', { name: 'Account login' }).click();
   await page.getByRole('textbox', { name: 'Username or email' }).fill(credentials.username);
   await page.getByRole('textbox', { name: 'Password' }).fill(credentials.password);
   await page.getByRole('button', { name: 'Sign in across devices' }).click();
   await expect(page.getByRole('group', { name: 'Switch workspace', exact: true })).toBeVisible({ timeout: 30_000 });
+  if (options.dismissTour === false) return;
   const welcome = page.getByRole('dialog', { name: 'Welcome to Papertrail' });
   if (await welcome.isVisible().catch(() => false)) {
     await welcome.getByRole('button', { name: 'Skip tour', exact: true }).click();
@@ -45,9 +50,13 @@ export async function signInThroughForm(page: Page, credentials: TeacherCredenti
   }
 }
 
-export async function signInNewTeacher(page: Page, request: APIRequestContext): Promise<TeacherCredentials> {
+export async function signInNewTeacher(
+  page: Page,
+  request: APIRequestContext,
+  options: { dismissTour?: boolean } = {},
+): Promise<TeacherCredentials> {
   const credentials = uniqueTeacher();
   await provisionTeacher(request, credentials);
-  await signInThroughForm(page, credentials);
+  await signInThroughForm(page, credentials, options);
   return credentials;
 }

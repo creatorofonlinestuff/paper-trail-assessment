@@ -64,3 +64,63 @@ test('the sign-in page prints without overflow or interactive chrome', async ({ 
   expect(audit.buttonDisplay).toBe('none');
   expect(audit.printColorAdjust).toBe('exact');
 });
+
+async function injectPrintFixture(page: import('@playwright/test').Page): Promise<void> {
+  await page.addStyleTag({ content: '#print-mode-fixture * { transition: none !important; }' });
+  await page.evaluate(() => {
+    const host = document.createElement('div');
+    host.id = 'print-mode-fixture';
+    host.innerHTML = [
+      '<div class="choice-option chosen is-correct" id="correct-choice"><span>Correct choice</span></div>',
+      '<div class="choice-option is-incorrect" id="wrong-choice"><span>Wrong choice</span></div>',
+      '<div class="bulk-answer-key" id="rubric-rationale">Rubric rationale</div>',
+    ].join('');
+    document.body.appendChild(host);
+  });
+}
+
+test('answer-key and graded print modes mark correct answers green with a check', async ({ page }) => {
+  await page.goto('/?preview=next-tier&print=answer-key');
+  await injectPrintFixture(page);
+  await page.emulateMedia({ media: 'print' });
+  const audit = await page.evaluate(() => {
+    const correct = document.querySelector('#correct-choice') as HTMLElement;
+    const wrong = document.querySelector('#wrong-choice') as HTMLElement;
+    const rationale = document.querySelector('#rubric-rationale') as HTMLElement;
+    return {
+      mode: document.documentElement.getAttribute('data-print-mode'),
+      correctMarker: getComputedStyle(correct, '::before').content,
+      correctBackground: getComputedStyle(correct).backgroundColor,
+      wrongMarker: getComputedStyle(wrong, '::before').content,
+      rationaleDisplay: getComputedStyle(rationale).display,
+    };
+  });
+  expect(audit.mode).toBe('answer-key');
+  expect(audit.correctMarker).toContain('✓');
+  expect(audit.correctBackground).toBe('rgb(236, 253, 245)');
+  expect(audit.wrongMarker).toContain('✗');
+  expect(audit.rationaleDisplay).not.toBe('none');
+
+  await page.goto('/?preview=next-tier&print=graded');
+  expect(await page.evaluate(() => document.documentElement.getAttribute('data-print-mode'))).toBe('graded-attempt');
+});
+
+test('student-booklet print mode keeps blank bubbles and hides answer rationales', async ({ page }) => {
+  await page.goto('/?preview=next-tier&print=student');
+  await injectPrintFixture(page);
+  await page.emulateMedia({ media: 'print' });
+  const audit = await page.evaluate(() => {
+    const correct = document.querySelector('#correct-choice') as HTMLElement;
+    const rationale = document.querySelector('#rubric-rationale') as HTMLElement;
+    return {
+      mode: document.documentElement.getAttribute('data-print-mode'),
+      marker: getComputedStyle(correct, '::before').content,
+      background: getComputedStyle(correct).backgroundColor,
+      rationaleDisplay: getComputedStyle(rationale).display,
+    };
+  });
+  expect(audit.mode).toBe('student-booklet');
+  expect(audit.marker).toContain('○');
+  expect(audit.background).toBe('rgba(0, 0, 0, 0)');
+  expect(audit.rationaleDisplay).toBe('none');
+});

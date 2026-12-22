@@ -296,6 +296,20 @@ update the matching section above too.
 - Welcome tour overlap: `.qst-modal` is now the flex container, so `.qst-body` is the only scroll region
   (`flex: 1 1 auto; min-height: 0`) and the footer can never be covered by overflowing step content.
   Verify: the Skip button is the top element at 390px and `e2e/helpers.ts` clicks it natively.
+- 3PL adaptive engine: `src/lib/psychometrics/irtAdaptiveEngine.ts` (3PL probability and Fisher information,
+  61-point EAP grid, damped Newton refinement, MFI selection with TEKS content balancing and Sympson-Hetter
+  exposure control). Verify: `npx tsx --test src/lib/psychometrics/irtAdaptiveEngine.test.ts`.
+- BKT mastery HMM: `src/lib/psychometrics/bayesianKnowledgeTracing.ts` (four-parameter skill updates,
+  exponential forgetting, TEKS mastery matrix and next high-leverage recommendation). Verify:
+  `npx tsx --test src/lib/psychometrics/bayesianKnowledgeTracing.test.ts`.
+- Offline attempt CRDT: `src/lib/psychometrics/examAttemptCrdt.ts` (LWW-map merge ordered by sequence then
+  actor, tombstones, monotonic write-ahead log, compaction and an optional IndexedDB adapter). Verify:
+  `npx tsx --test src/lib/psychometrics/examAttemptCrdt.test.ts`.
+- Dual print modes: `src/lib/print/printMode.ts` reads `?print=student|answer-key|graded` into
+  `data-print-mode`; the print stylesheet renders blank circles for student booklets and green checkmark
+  badges plus rubric rationales for answer keys and graded attempts. Verify: `e2e/print.spec.ts`.
+- Psychometrics lab: `PsychometricsLab.tsx` under the `3PL & BKT lab` tab of `/?preview=next-tier`
+  demonstrates adaptive administration and TEKS retention updates. Verify: `e2e/mobile.spec.ts` at 390px.
 
 ## Current open work
 

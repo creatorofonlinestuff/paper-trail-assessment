@@ -24,6 +24,7 @@ import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
 import { StudentMasteryPortal } from './StudentMasteryPortal';
 import { TeacherCohortTelemetry } from './TeacherCohortTelemetry';
+import { PsychometricsLab } from './PsychometricsLab';
 import { AdaptiveExamRunner } from './exam/AdaptiveExamRunner';
 import { BoardInteropPanel } from './BoardInteropPanel';
 import {
@@ -417,6 +418,7 @@ export function NextTierPreview() {
     | 'grading'
     | 'proctor'
     | 'recovery'
+    | 'psychometrics'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -492,6 +494,7 @@ export function NextTierPreview() {
           { id: 'grading', label: 'FR grading' },
           { id: 'proctor', label: 'Proctoring & DIF' },
           { id: 'recovery', label: 'BKT & Print/OMR' },
+          { id: 'psychometrics', label: '3PL & BKT lab' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
         ]}
@@ -583,6 +586,7 @@ export function NextTierPreview() {
         <AppealsModerationQueue workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" actorRole="teacher" />
       )}
       {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}
+      {view === 'psychometrics' && <PsychometricsLab />}
       {view === 'telemetry' && <TeacherCohortTelemetry databaseMode="degraded" outboxDepth={3} />}
       {view === 'live' && (
         <div className="section-card">

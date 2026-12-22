@@ -61,6 +61,9 @@ test('the preview studios are ergonomic at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/?preview=next-tier');
   await expectMobileErgonomics(page, 'preview');
+  await page.getByRole('tab', { name: '3PL & BKT lab' }).click();
+  await expect(page.getByRole('heading', { name: 'Adaptive ability and TEKS mastery' })).toBeVisible();
+  await expectMobileErgonomics(page, 'psychometrics lab');
 });
 
 test('the authenticated teacher and student shells are ergonomic at 390px', async ({ page, request }) => {
@@ -70,4 +73,42 @@ test('the authenticated teacher and student shells are ergonomic at 390px', asyn
   await page.getByRole('group', { name: 'Switch workspace', exact: true }).getByRole('button', { name: 'Student' }).click();
   await page.getByRole('navigation', { name: 'Student navigation' }).waitFor({ timeout: 30_000 });
   await expectMobileErgonomics(page, 'student shell');
+});
+
+test('the welcome tour footer is natively clickable at 320 and 390px', async ({ page, request }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await signInNewTeacher(page, request, { dismissTour: false });
+  const tour = page.getByTestId('quickstart-tour-modal');
+  await expect(tour).toBeVisible({ timeout: 30_000 });
+
+  const probeFooter = () =>
+    page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="quickstart-tour-modal"]');
+      if (!dialog) return [];
+      return Array.from(dialog.querySelectorAll('button'))
+        .filter((button) => /^(Next|Skip tour)/.test((button.textContent || '').trim()))
+        .map((button) => {
+          const rect = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return {
+            label: (button.textContent || '').trim(),
+            covered: !(hit === button || button.contains(hit)),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          };
+        });
+    });
+
+  const at320 = await probeFooter();
+  expect(at320.length).toBeGreaterThan(0);
+  expect(at320.filter((entry) => entry.covered), `covered at 320px: ${JSON.stringify(at320)}`).toEqual([]);
+
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const at390 = await probeFooter();
+  expect(at390.length).toBeGreaterThan(0);
+  expect(at390.filter((entry) => entry.covered), `covered at 390px: ${JSON.stringify(at390)}`).toEqual([]);
+
+  await tour.getByRole('button', { name: 'Skip tour' }).click();
+  await expect(tour).toBeHidden();
 });

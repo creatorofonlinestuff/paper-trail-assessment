@@ -131,7 +131,24 @@ function StimulusBlockView({ block }: { block: StimulusBlock }) {
         </aside>
       );
     case 'source':
-      return <p className="stimulus-document-source">Source: {block.citation}</p>;
+      return (
+        <p className="stimulus-document-source">
+          Source: {block.citation}
+          {block.url ? (
+            <>
+              {' '}
+              <a href={block.url} target="_blank" rel="noreferrer">
+                Open source ↗
+              </a>
+            </>
+          ) : null}
+          {block.retrievedAt ? (
+            <span className={`stimulus-source-badge tone-${block.live ? 'live' : 'curated'}`}>
+              {block.live ? 'Verified' : 'Curated offline'} · retrieved {block.retrievedAt.slice(0, 10)}
+            </span>
+          ) : null}
+        </p>
+      );
     default:
       return null;
   }

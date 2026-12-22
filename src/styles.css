@@ -29008,6 +29008,13 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 
 .pt-skeleton--row { height: 44px; width: 100%; }
 
+.settings-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+}
+
 @keyframes pt-shimmer {
   from { background-position: 100% 0; }
   to { background-position: 0 0; }
@@ -30437,6 +30444,30 @@ html[data-app-palette="editorial-ink"] {
   color: var(--muted);
   font-style: italic;
 }
+.stimulus-document-source a {
+  color: var(--action);
+  font-weight: 600;
+  font-style: normal;
+}
+.stimulus-source-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+.stimulus-source-badge.tone-live {
+  color: color-mix(in srgb, var(--tone-mastery) 80%, var(--ink));
+  background: color-mix(in srgb, var(--tone-mastery) 14%, var(--surface));
+}
+.stimulus-source-badge.tone-curated {
+  color: color-mix(in srgb, var(--tone-partial) 80%, var(--ink));
+  background: color-mix(in srgb, var(--tone-partial) 14%, var(--surface));
+}
 .stimulus-document-questions {
   border-top: 1px solid var(--hairline);
   padding-top: 14px;
@@ -30808,6 +30839,7 @@ html[data-app-palette="editorial-ink"] {
   background: color-mix(in srgb, var(--tone-flagged) 13%, var(--surface));
   color: color-mix(in srgb, var(--tone-flagged) 80%, var(--ink));
 }
+.audit-partial .audit-status,
 .audit-clamped .audit-status,
 .audit-ecf-unavailable .audit-status {
   background: color-mix(in srgb, var(--tone-partial) 14%, var(--surface));
@@ -30825,6 +30857,154 @@ html[data-app-palette="editorial-ink"] {
   .markscheme-audit tr {
     break-inside: avoid;
   }
+}
+
+/* Progressive disclosure for live grading results */
+.pt-audit-disclosure {
+  margin-top: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+}
+.pt-audit-disclosure > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 700;
+}
+.pt-audit-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.pt-audit-disclosure > summary::after {
+  content: '▾';
+  margin-left: auto;
+  color: var(--muted);
+}
+.pt-audit-disclosure[open] > summary::after {
+  content: '▴';
+}
+.pt-audit-summary-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.pt-certainty {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.pt-certainty.is-deterministic {
+  color: color-mix(in srgb, var(--tone-mastery) 80%, var(--ink));
+  background: color-mix(in srgb, var(--tone-mastery) 15%, var(--surface));
+}
+.pt-certainty.is-rubric {
+  color: color-mix(in srgb, var(--action) 82%, var(--ink));
+  background: color-mix(in srgb, var(--action) 13%, var(--surface));
+}
+.pt-certainty.is-review {
+  color: color-mix(in srgb, var(--tone-partial) 82%, var(--ink));
+  background: color-mix(in srgb, var(--tone-partial) 15%, var(--surface));
+}
+.pt-audit-certainty-copy {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.pt-audit-disclosure .markscheme-audit-wrap {
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  border-radius: 0;
+}
+
+/* ================= Real-world data panel ================= */
+.real-world-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-bottom: 14px;
+}
+.real-world-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.real-world-controls input,
+.real-world-controls select {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+.real-world-controls .button {
+  min-height: 44px;
+}
+.real-world-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--surface-sunken);
+}
+.real-world-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--tone-flagged) 55%, transparent);
+  background: color-mix(in srgb, var(--tone-flagged) 7%, var(--surface));
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.real-world-error strong {
+  color: var(--ink);
+}
+.real-world-badge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.real-world-badge.tone-live {
+  color: color-mix(in srgb, var(--tone-mastery) 80%, var(--ink));
+  background: color-mix(in srgb, var(--tone-mastery) 13%, var(--surface));
+}
+.real-world-badge.tone-curated {
+  color: color-mix(in srgb, var(--tone-partial) 80%, var(--ink));
+  background: color-mix(in srgb, var(--tone-partial) 14%, var(--surface));
+}
+.real-world-badge a {
+  color: inherit;
+  text-decoration: underline;
+}
+.real-world-badge small {
+  font-weight: 500;
 }
 
 @media (max-width: 760px) {

@@ -133,6 +133,7 @@ import {
 import { runBoundedPool } from '../lib/runBoundedPool';
 import { gradeObjectiveQuestion } from '../lib/objectiveGrading';
 import { GRADING_EVIDENCE_CONTRACT, validateGradeResponse } from '../lib/gradingResponseSchema';
+import { GradingAuditDisclosure } from './GradingAuditDisclosure';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { QuestionBankManager } from './QuestionBankManager';
 import {
@@ -2573,6 +2574,18 @@ function Grader({
                       ))}
                     </div>
                   )}
+                  <GradingAuditDisclosure
+                    role="teacher"
+                    criteria={(Array.isArray(question.criteria) ? question.criteria : []).map((link: any) => ({
+                      id: link.criterion_id,
+                      name: link.criterion?.name || 'Criterion',
+                      max_marks: link.max_marks,
+                    }))}
+                    awardedByCriterion={grade.criterion_marks || {}}
+                    feedback={grade.feedback}
+                    studentAnswer={answerText(response?.answer)}
+                    hasAiSuggestion={Boolean(suggestion)}
+                  />
                   <div className="teacher-feedback-field">
                     <Field label="Teacher feedback">
                       <textarea

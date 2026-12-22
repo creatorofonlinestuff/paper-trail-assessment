@@ -28,6 +28,8 @@ import { PsychometricsLab } from './PsychometricsLab';
 import { StimulusDocumentView } from './StimulusDocumentView';
 import { EyeComfortThemePanel } from './EyeComfortThemePanel';
 import { MarkschemeAuditTable } from './MarkschemeAuditTable';
+import { GradingAuditDisclosure } from './GradingAuditDisclosure';
+import { RealWorldDataPanel } from './RealWorldDataPanel';
 import { gradeDeterministicQuestion } from '../lib/grading/deterministicGrading';
 import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { buildStimulusDocumentPrompt } from '../lib/stimuli/stimulusPrompt';
@@ -566,6 +568,7 @@ export function NextTierPreview() {
     | 'stimulus-doc'
     | 'theme'
     | 'grading-audit'
+    | 'real-world'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -645,6 +648,7 @@ export function NextTierPreview() {
           { id: 'stimulus-doc', label: 'Stimulus document' },
           { id: 'theme', label: 'Eye-comfort theme' },
           { id: 'grading-audit', label: 'Grading audit' },
+          { id: 'real-world', label: 'Real-world data' },
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
         ]}
@@ -756,6 +760,7 @@ export function NextTierPreview() {
       {view === 'moderation' && (
         <AppealsModerationQueue workspace={workspace} assessments={[assessment]} initialAssessmentId={assessment.id} actorName="Ms. Rao" actorRole="teacher" />
       )}
+      {view === 'real-world' && <RealWorldDataPanel />}
       {view === 'theme' && <EyeComfortThemePanel />}
       {view === 'grading-audit' && (
         <div className="page-stack">
@@ -778,6 +783,32 @@ export function NextTierPreview() {
               </p>
             </div>
           ))}
+          <div className="section-card">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">LIVE RESULT SURFACE</div>
+                <h2>Progressive-disclosure audit with an honest certainty flag</h2>
+                <p>
+                  The same disclosure renders in the Teacher Grader and the Student Result screen. Ambiguous evidence
+                  is flagged for a human instead of pretending the AI is certain.
+                </p>
+              </div>
+            </div>
+            <GradingAuditDisclosure
+              role="teacher"
+              defaultOpen
+              criteria={[
+                { id: 'crit-a', name: 'Criterion A · Knowing and understanding', max_marks: 4 },
+                { id: 'crit-b', name: 'Criterion B · Investigating patterns', max_marks: 4 },
+                { id: 'crit-c', name: 'Criterion C · Communicating', max_marks: 2 },
+                { id: 'crit-d', name: 'Criterion D · Applying mathematics', max_marks: 2 },
+              ]}
+              awardedByCriterion={{ 'crit-a': 4, 'crit-b': 2, 'crit-c': 1, 'crit-d': 0 }}
+              feedback="Diagram interpretation was partial and the rounding is borderline."
+              studentAnswer="The gradient is 3 because the line rises 3 for every 1 across; the diagram shows the intercept at 2."
+              hasAiSuggestion
+            />
+          </div>
         </div>
       )}
       {view === 'mastery' && <StudentMasteryPortal studentName="Avery Chen" />}

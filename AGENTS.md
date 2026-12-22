@@ -364,9 +364,23 @@ update the matching section above too.
 - Git push auth: the Windows credential manager held a stale token (HTTP 401). `gh` is authenticated, so a
   helper that reads `gh auth token` at push time works: `git push origin main` after
   `git config --local credential.helper "!f() { echo username=creatorofonlinestuff; echo \"password=\$(gh auth token)\"; }; f"`.
+- Local learning-AI grading gateway: `src/lib/grading/learningAiHandler.ts` + `learningAiContract.ts` back
+  `/api/ai-learning` for `grading_assist` and `grade_whole_paper` with temperature 0, strict point
+  reconciliation, one critique retry and honest offline degradation. Verify:
+  `npx tsx --test src/lib/grading/learningAi*.test.ts`.
+- Real-world grounding: `src/lib/realWorld/dataSources.ts` adapters for World Bank, Open-Meteo, USGS and NASA
+  POWER with retrieval timestamps, cache, HTTPS-only source validation and no fabricated fallbacks;
+  `/api/real-world/data` in `src/server/realWorldRoutes.ts`; UI `RealWorldDataPanel.tsx`.
+  Verify: `npx tsx --test src/lib/realWorld/dataSources.test.ts`.
+- Live grading audit: `src/lib/grading/liveAudit.ts` builds evidence-labelled rows and the certainty flag
+  (`High Certainty — Deterministic Match`, `Verified Rubric Match`, `Flagged for Teacher Review`);
+  `GradingAuditDisclosure.tsx` renders it in the Student result and Teacher Grader screens.
+  Verify: `npx tsx --test src/lib/grading/liveAudit.test.ts` and the Grading audit preview tab.
 
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.
 - Wiring auth/DB failover into every route.
 - Parent/coordinator portals and the criterion gradebook.
+- Figma design file `kFpJAhIFaHlSCXTwCduOhp` was created but remains empty: the Starter plan's Figma MCP
+  call limit was reached before the frame could be drawn. Document designs in `docs/` until the quota resets.

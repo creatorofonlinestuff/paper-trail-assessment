@@ -54,7 +54,15 @@ export type StimulusBlock =
   | { type: 'diagram'; spec: DiagramSpec }
   | { type: 'figure'; src: string; alt: string; caption?: string }
   | { type: 'callout'; tone: StimulusBlockTone; title?: string; text: string }
-  | { type: 'source'; citation: string };
+  | {
+      type: 'source';
+      citation: string;
+      url?: string;
+      retrievedAt?: string;
+      verified?: boolean;
+      live?: boolean;
+      provider?: string;
+    };
 
 export interface StimulusQuestionLink {
   label: string;
@@ -368,7 +376,16 @@ function normalizeBlock(raw: unknown, warnings: string[]): StimulusBlock | null 
     }
     case 'source': {
       const citation = cleanInline(raw.citation ?? raw.text, 500);
-      return citation ? { type: 'source', citation } : null;
+      if (!citation) return null;
+      return {
+        type: 'source',
+        citation,
+        url: isSafeFigureUrl(raw.url) ? String(raw.url) : undefined,
+        retrievedAt: cleanInline(raw.retrievedAt, 40) || undefined,
+        verified: raw.verified === true,
+        live: raw.live === true,
+        provider: cleanInline(raw.provider, 60) || undefined,
+      };
     }
     default:
       return null;

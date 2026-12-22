@@ -223,6 +223,7 @@ import {
   resolveQuestionOptions,
 } from '../lib/questionOptions';
 import { StimulusDocumentView } from './StimulusDocumentView';
+import { GradingAuditDisclosure } from './GradingAuditDisclosure';
 import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { RichContentEditor } from './RichContentEditor';
 import { ResourceLibrary } from './ResourceLibrary';
@@ -7777,6 +7778,23 @@ function PublishedResults({
               <MathText as="p" text={question.feedback} />
               <SpeechButton text={question.feedback} />
             </div>
+          )}
+          {results.assessment.reveal_marks && !practiceReview && (
+            <GradingAuditDisclosure
+              role="student"
+              criteria={(Array.isArray(question.criteria) ? question.criteria : []).map((criterion: any) => ({
+                id: criterion.id ?? criterion.criterion_id,
+                name: criterion.name,
+                max_marks: criterion.max_marks,
+                marks_awarded: criterion.marks_awarded,
+              }))}
+              feedback={question.feedback}
+              studentAnswer={answerText(question.answer)}
+              objective={['multiple_choice', 'true_false', 'numeric'].includes(
+                normalizeQuestionType(question.question_type),
+              )}
+              hasAiSuggestion={Boolean(question.feedback)}
+            />
           )}
           {Array.isArray(question.peer_reviews) && question.peer_reviews.length > 0 && (
             <div className="peer-reviews-inspector">

@@ -13,6 +13,7 @@ export type MarkPointCode = 'M' | 'A' | 'R' | 'B' | 'C' | 'ECF';
 export type MarkPointStatus =
   | 'earned'
   | 'lost'
+  | 'partial'
   | 'clamped'
   | 'unsubstantiated'
   | 'ecf-applied'

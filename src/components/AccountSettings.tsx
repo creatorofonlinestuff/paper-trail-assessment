@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { BookOpen, Check, Settings2 } from 'lucide-react';
 import { WorkspaceClient } from '../lib/cloudClient';
 import { USER_PALETTES } from '../lib/paperUtils';
@@ -22,10 +22,26 @@ import {
   persistActiveThemeLocally,
   readPersistedActiveTheme,
 } from '../lib/themePersistenceEngine';
-import { CustomPaletteStudio } from './CustomPaletteStudio';
-import { QuotaAccessConsole } from './QuotaAccessConsole';
-import { TeacherAvatarCustomizer } from './TeacherAvatarWidget';
 import { Button, Field, Notice, Toggle } from './UI';
+
+const CustomPaletteStudio = React.lazy(() =>
+  import('./CustomPaletteStudio').then((module) => ({ default: module.CustomPaletteStudio })),
+);
+const QuotaAccessConsole = React.lazy(() =>
+  import('./QuotaAccessConsole').then((module) => ({ default: module.QuotaAccessConsole })),
+);
+const TeacherAvatarCustomizer = React.lazy(() =>
+  import('./TeacherAvatarWidget').then((module) => ({ default: module.TeacherAvatarCustomizer })),
+);
+
+function SettingsSkeleton({ label }: { label: string }) {
+  return (
+    <div className="settings-skeleton" role="status" aria-label={label}>
+      <span className="pt-skeleton" style={{ height: 14, width: '60%' }} />
+      <span className="pt-skeleton" style={{ height: 14, width: '35%' }} />
+    </div>
+  );
+}
 
 export function AccountSettings({
   profile,
@@ -148,12 +164,16 @@ export function AccountSettings({
       </section>
 
       <section className="section-card">
-        <TeacherAvatarCustomizer userId={profile.id} fallbackName={profile.display_name} />
+        <Suspense fallback={<SettingsSkeleton label="Loading avatar studio" />}>
+          <TeacherAvatarCustomizer userId={profile.id} fallbackName={profile.display_name} />
+        </Suspense>
       </section>
 
       <DisplayPreferences profile={profile} workspace={workspace} onPaletteChange={onPaletteChange} />
 
-      <QuotaAccessConsole />
+      <Suspense fallback={<SettingsSkeleton label="Loading quota console" />}>
+        <QuotaAccessConsole />
+      </Suspense>
 
       <section className="section-card ai-settings-card">
         <div className="section-heading">
@@ -338,21 +358,23 @@ function DisplayPreferences({
       </small>
     </section>
 
-    <CustomPaletteStudio
-      userId={profile.id}
-      activeCustomId={preferences.customPaletteId || null}
-      presetEvents={presetTasteEvents}
-      onSelectCustomPalette={(pal: CustomPaletteDefinition) => {
-        const saved = persistActiveThemeLocally(pal, profile.id);
-        setPreferences((current) => ({ ...current, customPaletteId: pal.id }));
-        window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: saved } }));
-      }}
-      onClearCustomPalette={() => {
-        clearPersistedActiveTheme(profile.id);
-        setPreferences((current) => ({ ...current, customPaletteId: null }));
-        window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
-      }}
-    />
+    <Suspense fallback={<SettingsSkeleton label="Loading palette studio" />}>
+      <CustomPaletteStudio
+        userId={profile.id}
+        activeCustomId={preferences.customPaletteId || null}
+        presetEvents={presetTasteEvents}
+        onSelectCustomPalette={(pal: CustomPaletteDefinition) => {
+          const saved = persistActiveThemeLocally(pal, profile.id);
+          setPreferences((current) => ({ ...current, customPaletteId: pal.id }));
+          window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: saved } }));
+        }}
+        onClearCustomPalette={() => {
+          clearPersistedActiveTheme(profile.id);
+          setPreferences((current) => ({ ...current, customPaletteId: null }));
+          window.dispatchEvent(new CustomEvent('papertrail:custom-theme-change', { detail: { theme: null } }));
+        }}
+      />
+    </Suspense>
     </>
   );
 }

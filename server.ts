@@ -58,6 +58,7 @@ import { registerStudioAssetRoutes } from './src/server/studioAssetRoutes.ts';
 import { registerPaletteRoutes } from './src/server/paletteRoutes.ts';
 import { registerSyncRevisionRoutes } from './src/server/syncRevisionRoutes.ts';
 import { registerAdminRealtimeRoutes } from './src/server/adminRealtimeRoutes.ts';
+import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -2033,6 +2034,7 @@ async function startServer() {
   registerPaletteRoutes(app);
   registerSyncRevisionRoutes(app);
   registerAdminRealtimeRoutes(app);
+  registerRealWorldRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 

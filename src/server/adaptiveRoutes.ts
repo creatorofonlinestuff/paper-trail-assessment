@@ -33,6 +33,7 @@ import {
 } from './youtubeService.ts';
 import { MARKING_LEDGER_PROTOCOL, STIMULUS_MEDIA_AUTHORING_DIRECTIVE } from '../lib/paperUtils.ts';
 import { buildBoardAuthenticityDirective } from '../lib/boardAuthenticity.ts';
+import { handleLearningAiRequest } from '../lib/grading/learningAiHandler.ts';
 import { runAdaptiveTrainingFallback } from '../lib/adaptiveTrainingFallback.ts';
 import { resolvePythonBin, runPythonScript } from './pythonRuntime.ts';
 import {
@@ -1608,6 +1609,20 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         message: `${String(err?.message || 'Cloud provider unreachable.')} Built-in Offline Engine remains active so Chat & Paper Builder still work.`,
       });
     }
+  });
+
+  /* ---------- 10a. Deterministic learning-AI grading gateway ---------- */
+  app.post('/api/ai-learning', async (req, res) => {
+    const result = await handleLearningAiRequest(req.body ?? {}, async (request) => {
+      const gw = await completeJsonWithFallback<any>({
+        task: request.task,
+        prompt: request.prompt,
+        temperature: request.temperature,
+        maxTokens: request.maxTokens,
+      });
+      return { data: gw.data, provider: gw.provider, model: gw.model };
+    });
+    res.status(result.status).json(result.payload);
   });
 
   /* ---------- 10b. Autonomous Briefing-to-Paper Generator (Zero Manual Layout) ---------- */

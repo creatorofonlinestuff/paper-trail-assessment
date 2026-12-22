@@ -3,6 +3,7 @@ import type { MarkPointAuditRow } from '../lib/grading/markPointAudit';
 const STATUS_LABEL: Record<string, string> = {
   earned: '✓ earned',
   lost: '✗ lost',
+  partial: '◐ partial',
   clamped: 'clamped',
   unsubstantiated: 'no evidence',
   'ecf-applied': 'ECF applied',

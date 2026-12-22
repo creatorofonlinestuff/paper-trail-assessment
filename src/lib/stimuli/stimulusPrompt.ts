@@ -36,7 +36,7 @@ export const STIMULUS_BLOCK_CONTRACT = `Block objects (all fields are strings un
 - {"type":"diagram","spec":DiagramSpec}
 - {"type":"figure","src":string,"alt":string,"caption":string?}   // only for real HTTPS URLs supplied by the teacher
 - {"type":"callout","tone":"info"|"success"|"warning"|"danger","title":string?,"text":string}
-- {"type":"source","citation":string}
+- {"type":"source","citation":string,"url":string?,"retrievedAt":string?,"verified":boolean?,"live":boolean?,"provider":string?}
 
 DiagramSpec (prefer a diagram over an image for EVERY visual):
 - kind is one of: ${STIMULUS_DIAGRAM_KINDS.join(', ')}.

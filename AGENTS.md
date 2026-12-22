@@ -376,6 +376,10 @@ update the matching section above too.
   (`High Certainty — Deterministic Match`, `Verified Rubric Match`, `Flagged for Teacher Review`);
   `GradingAuditDisclosure.tsx` renders it in the Student result and Teacher Grader screens.
   Verify: `npx tsx --test src/lib/grading/liveAudit.test.ts` and the Grading audit preview tab.
+- Sandbox mode: `?sandbox=1&as=student|teacher` forces the isolated demo client even on configured deployments
+  (`supabaseClient.ts`), auto-signs the demo account once (`AuthView.tsx`) and never touches production
+  Supabase data. The seeded `TEA2026` paper supports the full join -> sit -> submit loop.
+  Verify: `npx playwright test e2e/sandbox.spec.ts`.
 
 ## Current open work
 

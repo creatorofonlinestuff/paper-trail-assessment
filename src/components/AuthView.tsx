@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, BookOpen, Cloud, Globe, KeyRound, ShieldCheck, UserCheck } from 'lucide-react';
 import {
   WorkspaceClient,
@@ -64,6 +64,40 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
       setTone('error');
       setNotice(messageOf(error));
     }
+  };
+
+  const sandboxParam =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('sandbox') : null;
+  const sandboxRole =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('as') : null;
+
+  useEffect(() => {
+    if (!demoMode || sandboxParam !== '1') return;
+    if (sandboxRole !== 'student' && sandboxRole !== 'teacher') return;
+    try {
+      if (sessionStorage.getItem('papertrail:sandbox-auto:v1') === '1') return;
+      sessionStorage.setItem('papertrail:sandbox-auto:v1', '1');
+    } catch {}
+    void enterDemo(sandboxRole);
+    // Intentionally runs once when the sandbox URL is opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const enterSandbox = (role: 'teacher' | 'student') => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('sandbox', '1');
+    url.searchParams.set('as', role);
+    window.location.assign(url.toString());
+  };
+
+  const exitSandbox = () => {
+    try {
+      sessionStorage.removeItem('papertrail:sandbox-auto:v1');
+    } catch {}
+    const url = new URL(window.location.href);
+    url.searchParams.delete('sandbox');
+    url.searchParams.delete('as');
+    window.location.assign(url.toString());
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -317,13 +351,18 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
             </Button>
           </form>
 
-          {demoMode && (
+          {demoMode ? (
             <div className="demo-access">
               <div className="demo-access-top">
                 <span className="demo-spark">✦</span>
                 <div>
-                  <strong>Instant local demo</strong>
-                  <small>Preloaded sample papers, auto-saving grading matrix, and student practice portal.</small>
+                  <strong>
+                    {sandboxParam === '1' ? 'Live sandbox · isolated local session' : 'Instant local demo'}
+                  </strong>
+                  <small>
+                    Preloaded sample papers, auto-saving grading matrix, and student practice portal. Sandbox data
+                    stays in this browser and never touches production accounts.
+                  </small>
                 </div>
               </div>
               <div className="demo-buttons">
@@ -332,6 +371,32 @@ export function AuthPage({ demoMode, initialCode = '' }: { demoMode: boolean; in
                 </Button>
                 <Button type="button" variant="demo-student" disabled={busy} onClick={() => enterDemo('student')}>
                   Student demo <ArrowRight size={14} />
+                </Button>
+              </div>
+              {sandboxParam === '1' && (
+                <button type="button" className="text-button" onClick={exitSandbox}>
+                  Exit sandbox
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="demo-access">
+              <div className="demo-access-top">
+                <span className="demo-spark">✦</span>
+                <div>
+                  <strong>Try Live Sandbox</strong>
+                  <small>
+                    No account needed. Opens an isolated local session with the sample MYP 4 paper, grading matrix
+                    and student portal.
+                  </small>
+                </div>
+              </div>
+              <div className="demo-buttons">
+                <Button type="button" variant="demo-student" onClick={() => enterSandbox('student')}>
+                  Student sandbox <ArrowRight size={14} />
+                </Button>
+                <Button type="button" variant="demo-teacher" onClick={() => enterSandbox('teacher')}>
+                  Teacher sandbox <ArrowRight size={14} />
                 </Button>
               </div>
             </div>

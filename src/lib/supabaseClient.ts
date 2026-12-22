@@ -6,7 +6,12 @@ const supabaseUrl: string | undefined = env.VITE_SUPABASE_URL;
 const supabaseKey: string | undefined = env.VITE_SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY;
 
 export const configured = Boolean(supabaseUrl && supabaseKey && !supabaseUrl.includes('your-project'));
-export const demoMode = !configured;
+
+const sandboxRequested =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('sandbox') === '1';
+
+export const demoMode = !configured || sandboxRequested;
 
 async function authFetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}) {
   const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url || '';
@@ -30,6 +35,4 @@ async function authFetchWithTimeout(input: RequestInfo | URL, init: RequestInit 
   }
 }
 
-export const sb: any = configured
-  ? createClient(supabaseUrl!, supabaseKey!, { global: { fetch: authFetchWithTimeout } })
-  : createDemoClient();
+export const sb: any = demoMode ? createDemoClient() : createClient(supabaseUrl!, supabaseKey!, { global: { fetch: authFetchWithTimeout } });

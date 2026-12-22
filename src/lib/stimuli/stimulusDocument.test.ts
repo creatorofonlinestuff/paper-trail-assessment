@@ -230,7 +230,32 @@ test('the prompt teaches the exact JSON contract, marks and diagram-first rule',
   assert.match(system, /NEVER invent image URLs/);
   assert.match(system, /Tables MUST be "table" blocks/);
   assert.match(system, /total exactly the requested marks/);
+  assert.match(system, /Criterion B investigation/);
   assert.match(user, /17 marks/);
   assert.match(user, /exactly 4 questions/);
   assert.match(user, /JEE Advanced/);
+});
+
+test('the MYP 4 scope guard is injected only for MYP 4', () => {
+  const myp = buildStimulusDocumentPrompt({
+    subject: 'Mathematics',
+    curriculum: 'IB MYP 4',
+    topic: 'quadratic patterns',
+    kind: 'primary_source',
+    marks: 8,
+    questionCount: 2,
+  });
+  assert.match(myp.user, /IB MYP 4 Mathematics scope/);
+  assert.match(myp.user, /point-to-line distance/);
+  assert.match(myp.user, /boundary where it reaches zero/);
+
+  const dp = buildStimulusDocumentPrompt({
+    subject: 'Mathematics',
+    curriculum: 'IB DP',
+    topic: 'calculus',
+    kind: 'primary_source',
+    marks: 8,
+    questionCount: 2,
+  });
+  assert.doesNotMatch(dp.user, /IB MYP 4 Mathematics scope/);
 });

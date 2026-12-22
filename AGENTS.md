@@ -321,6 +321,26 @@ update the matching section above too.
 - Marks awareness engine: `src/lib/marks/marksEngine.ts` (hierarchical mark budget, parent/child validation,
   board pacing, markscheme step audit, mark-to-difficulty calibration, criterion balance and exact rebalancing).
   Verify: `npx tsx --test src/lib/marks/marksEngine.test.ts`.
+- Math/currency sanitizer: `src/lib/mathSanitizer.ts` repairs bare `frac{}`/`sqrt()` commands, wraps contiguous
+  LaTeX once, rewrites currency to `USD 50,000` and never touches fenced code or existing math. It runs inside
+  `MathText`. Verify: `npx tsx --test src/lib/mathSanitizer.test.ts`.
+- Choice normalization: `src/lib/questionOptions.ts` maps `mcq`/`multiple_choice`/`multi-select`/`true/false`
+  aliases and string/object/newline option shapes; `StudentPortal` uses it so AI-emitted `{key,text}` options
+  render instead of an empty question. Verify: `npx tsx --test src/lib/questionOptions.test.ts`.
+- Structured stimuli in the exam: `StudentPortal` parses `stimulus_document`/JSON sources with
+  `normalizeStimulusDocument` and renders `StimulusDocumentView` above the prompt. Verify: `npm run lint` and
+  the authenticated student shell E2E.
+- Stale-chunk recovery: `src/lib/preloadRecovery.ts` reloads once on Vite `vite:preloadError` (guarded by a
+  60s session window), and `vercel.json` marks `/` and `/index.html` no-store while hashed assets stay
+  immutable. This is what caused the jsPDF dynamic-import failure after a deployment.
+  Verify: `npx tsx --test src/lib/preloadRecovery.test.ts`.
+- MYP 4 syllabus guard: `src/lib/curriculum/mypSyllabusGuard.ts` blocks DP/CBSE-only topics, catches negative
+  physical decay unless the boundary is requested, and audits Criterion B stage order + stage diagram; the
+  scope contract is injected into `buildStimulusDocumentPrompt` for MYP 4.
+  Verify: `npx tsx --test src/lib/curriculum/mypSyllabusGuard.test.ts`.
+- Sub-part mark caps: `src/lib/marks/markCaps.ts` enforces 4 per sub-part, 8 per question (12 Criterion B),
+  splits oversized blobs into several capped questions without losing marks, reconciles an exact paper budget
+  and audits `[n]` tags. Verify: `npx tsx --test src/lib/marks/markCaps.test.ts`.
 
 ## Current open work
 

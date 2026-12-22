@@ -30689,3 +30689,37 @@ html[data-app-palette="editorial-ink"] {
     display: none;
   }
 }
+
+/* ================= Exam choice states & structured stimulus ================= */
+.choice-key {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 1.4em;
+  margin-right: 6px;
+  color: var(--muted);
+  font-weight: 800;
+  font-style: normal;
+}
+.choice-empty-note {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px dashed color-mix(in srgb, var(--tone-partial) 55%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone-partial) 7%, var(--surface));
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.exam-source-structured {
+  padding: 0 !important;
+  border-left: 0 !important;
+  background: transparent !important;
+}
+.exam-stimulus-document {
+  max-width: none;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-left: 3px solid color-mix(in srgb, var(--tone-study) 50%, transparent);
+  box-shadow: none;
+  background: var(--surface-elevated);
+}
+

@@ -5,6 +5,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { Calculator, Check, ChevronDown, Plus, Table2, X } from 'lucide-react';
 import { MARKDOWN_TABLE_TEMPLATES } from '../lib/mathFormat';
+import { sanitizeMathAndCurrency } from '../lib/mathSanitizer';
 
 export function MathText({
   text,
@@ -15,7 +16,7 @@ export function MathText({
   className?: string;
   as?: 'span' | 'div' | 'p';
 }) {
-  const raw = text == null ? '' : String(text);
+  const raw = sanitizeMathAndCurrency(text == null ? '' : String(text));
 
   const content = (
     <ReactMarkdown

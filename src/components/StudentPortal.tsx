@@ -214,6 +214,16 @@ import { GeoGebraPanel } from './GeoGebraPanel';
 import { GradingMatrix } from './GradingMatrix';
 import { appendFormattedTable } from '../lib/richTableBlocks';
 import { MathText, MathToolbar } from './MathText';
+import {
+  choiceAnswerValue,
+  isChoiceSelected,
+  missingOptionsMessage,
+  normalizeOptionList,
+  normalizeQuestionType,
+  resolveQuestionOptions,
+} from '../lib/questionOptions';
+import { StimulusDocumentView } from './StimulusDocumentView';
+import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { RichContentEditor } from './RichContentEditor';
 import { ResourceLibrary } from './ResourceLibrary';
 import { ScientificCalculator } from './ScientificCalculator';
@@ -4311,17 +4321,18 @@ function ExamAttempt({
         setFlag(question.id);
         return;
       }
-      if (question.question_type === 'multiple_choice') {
+      if (normalizeQuestionType(question.question_type) === 'multiple_choice') {
         const optionIndex = /^[1-9]$/.test(key)
           ? Number(key) - 1
           : /^[a-h]$/.test(key)
             ? key.charCodeAt(0) - 97
             : -1;
-        if (optionIndex >= 0 && optionIndex < (question.options || []).length) {
+        const choices = resolveQuestionOptions(question);
+        if (optionIndex >= 0 && optionIndex < choices.length) {
           event.preventDefault();
-          setAnswer(question.id, question.options[optionIndex]);
+          setAnswer(question.id, choiceAnswerValue(choices[optionIndex]));
         }
-      } else if (question.question_type === 'true_false' && key === ' ') {
+      } else if (normalizeQuestionType(question.question_type) === 'true_false' && key === ' ') {
         event.preventDefault();
         setAnswer(question.id, answersRef.current[question.id]?.answer === 'True' ? 'False' : 'True');
       }
@@ -5339,13 +5350,22 @@ function ExamAttempt({
                     ? inheritedCarrier.reference_files
                     : [];
 
+              const structuredStimulus = (() => {
+                const raw = question.stimulus_document ?? effectiveSource;
+                if (!raw) return null;
+                if (typeof raw === 'string' && !/^\s*[[{]/.test(raw)) return null;
+                const parsed = normalizeStimulusDocument(raw);
+                return parsed.document.blocks.length > 0 && parsed.errors.length === 0 ? parsed.document : null;
+              })();
+
               const youtubeSpec = parseYouTubeEmbed(
                 effectiveYoutubeUrl,
                 effectiveYoutubeStart,
                 effectiveYoutubeEnd,
               );
               const hasStimulus = Boolean(
-                effectiveSource?.trim() ||
+                structuredStimulus ||
+                  effectiveSource?.trim() ||
                   effectiveImageDataUrl ||
                   effectiveVideoDataUrl ||
                   youtubeSpec ||
@@ -5370,10 +5390,16 @@ function ExamAttempt({
                   {!question.source?.trim() && inheritedCarrier && (
                     <div className="eyebrow">SHARED SECTION STIMULUS</div>
                   )}
-                  {effectiveSource && (
-                    <div className="exam-source">
-                      <MathText as="p" text={effectiveSource} />
+                  {structuredStimulus ? (
+                    <div className="exam-source exam-source-structured">
+                      <StimulusDocumentView document={structuredStimulus} className="exam-stimulus-document" />
                     </div>
+                  ) : (
+                    effectiveSource && (
+                      <div className="exam-source">
+                        <MathText as="p" text={effectiveSource} />
+                      </div>
+                    )
                   )}
                   {effectiveGraphConfig && (
                     <div className="exam-stimulus-graph">
@@ -6464,6 +6490,8 @@ function ExamAnswer({
   const [proofSteps, setProofSteps] = useState<ProofStepItem[]>(() => parseProofSteps(value));
   const [proofCheckBusy, setProofCheckBusy] = useState(false);
   const [proofCheckResult, setProofCheckResult] = useState<string>('');
+  const questionType = normalizeQuestionType(question.question_type);
+  const choiceOptions = resolveQuestionOptions(question);
 
   useEffect(() => {
     setProofModeActive(Boolean(question.proof_mode));
@@ -6654,61 +6682,73 @@ function ExamAnswer({
     );
   }
 
-  if (question.question_type === 'multiple_choice') {
+  if (questionType === 'multiple_choice') {
     return (
       <div className="choice-list">
-        {(question.options || []).map((option: string) => (
-          <label className={'choice-option ' + (value === option ? 'chosen' : '')} key={option}>
+        {choiceOptions.length === 0 && (
+          <p className="choice-empty-note" role="note">{missingOptionsMessage(question.question_type)}</p>
+        )}
+        {choiceOptions.map((option) => (
+          <label className={'choice-option ' + (isChoiceSelected(value, option) ? 'chosen' : '')} key={option.value + option.label}>
             <input
               type="radio"
               name={'question-' + question.id}
-              checked={value === option}
+              checked={isChoiceSelected(value, option)}
               disabled={disabled}
-              onChange={() => onChange(option)}
+              onChange={() => onChange(choiceAnswerValue(option))}
             />
             <span>
-              <MathText text={option} />
+              {option.key ? <em className="choice-key">{option.key}</em> : null}
+              <MathText text={option.label} />
             </span>
           </label>
         ))}
       </div>
     );
   }
-  if (question.question_type === 'multiple_select') {
+  if (questionType === 'multiple_select') {
     const selected = Array.isArray(value) ? value : [];
     return (
       <div className="choice-list">
-        {(question.options || []).map((option: string) => (
-          <label className={'choice-option ' + (selected.includes(option) ? 'chosen' : '')} key={option}>
+        {choiceOptions.length === 0 && (
+          <p className="choice-empty-note" role="note">{missingOptionsMessage(question.question_type)}</p>
+        )}
+        {choiceOptions.map((option) => (
+          <label className={'choice-option ' + (isChoiceSelected(selected, option) ? 'chosen' : '')} key={option.value + option.label}>
             <input
               type="checkbox"
-              checked={selected.includes(option)}
+              checked={isChoiceSelected(selected, option)}
               disabled={disabled}
-              onChange={(event) =>
-                onChange(event.target.checked ? [...selected, option] : selected.filter((item) => item !== option))
-              }
+              onChange={() => {
+                const next = isChoiceSelected(selected, option)
+                  ? selected.filter((entry) => !isChoiceSelected(entry, option))
+                  : [...selected, choiceAnswerValue(option)];
+                onChange(next);
+              }}
             />
             <span>
-              <MathText text={option} />
+              {option.key ? <em className="choice-key">{option.key}</em> : null}
+              <MathText text={option.label} />
             </span>
           </label>
         ))}
       </div>
     );
   }
-  if (question.question_type === 'true_false') {
+  if (questionType === 'true_false') {
+    const choices = choiceOptions.length ? choiceOptions : normalizeOptionList(['True', 'False']);
     return (
       <div className="choice-list horizontal-choices">
-        {['True', 'False'].map((option) => (
-          <label className={'choice-option ' + (value === option ? 'chosen' : '')} key={option}>
+        {choices.map((option) => (
+          <label className={'choice-option ' + (isChoiceSelected(value, option) ? 'chosen' : '')} key={option.value + option.label}>
             <input
               type="radio"
               name={'question-' + question.id}
-              checked={value === option}
+              checked={isChoiceSelected(value, option)}
               disabled={disabled}
-              onChange={() => onChange(option)}
+              onChange={() => onChange(choiceAnswerValue(option))}
             />
-            <span>{option}</span>
+            <span>{option.label}</span>
           </label>
         ))}
       </div>

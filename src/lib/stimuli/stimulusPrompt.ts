@@ -11,6 +11,7 @@ import {
   STIMULUS_DOCUMENT_VERSION,
   STIMULUS_LIMITS,
 } from './stimulusDocument.ts';
+import { mypScopeContract } from '../curriculum/mypSyllabusGuard.ts';
 
 export interface StimulusDocumentPromptInput {
   subject: string;
@@ -69,6 +70,7 @@ HARD RULES
 6. Maths goes in "math" blocks or inline LaTeX inside paragraph text; a math block's latex has no $ delimiters.
 7. Use "source" for provenance and "callout" only for a genuine safety/context note.
 8. Keep within ${STIMULUS_LIMITS.blocks} blocks, ${STIMULUS_LIMITS.tableColumns} table columns, ${STIMULUS_LIMITS.tableRows} table rows and ${STIMULUS_LIMITS.questions} questions.
+9. For a Criterion B investigation, scaffold Stage 1 -> Stage 2 -> Stage 3 -> complete table -> next term -> pattern in words -> general algebraic rule -> verify -> justify/prove, and include a diagram block showing the geometric stages.
 
 MARK CALIBRATION (strict)
 - The linked questions must total exactly the requested marks.
@@ -160,9 +162,11 @@ export function buildStimulusDocumentPrompt(input: StimulusDocumentPromptInput):
           : 'Author one case-study dossier: context, 2-3 sources, stakeholders and tensions suitable for extended analysis.';
   const marks = Math.max(1, Math.round(input.marks));
   const questionCount = Math.max(1, Math.round(input.questionCount));
+  const isMyp4 = /myp\s*4/i.test(`${input.curriculum} ${input.level ?? ''}`);
   const user = [
     `Create one stimulus document for ${input.subject} (${input.curriculum}${input.level ? `, ${input.level}` : ''}) on "${input.topic}".`,
     kindDirective,
+    isMyp4 ? mypScopeContract('IB_MYP4') : '',
     `Link exactly ${questionCount} question${questionCount === 1 ? '' : 's'} worth exactly ${marks} marks in total.`,
     input.includeVideo
       ? 'A video may be referenced only by a real YouTube URL supplied in the source block; do not invent one.'

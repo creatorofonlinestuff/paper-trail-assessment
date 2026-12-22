@@ -3,11 +3,19 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { applyPrintMode, printModeFromSearch } from './lib/print/printMode';
+import { shouldReloadForPreloadError } from './lib/preloadRecovery';
 import 'katex/dist/katex.min.css';
 import './styles.css';
 
 const requestedPrintMode = printModeFromSearch(window.location.search);
 if (requestedPrintMode) applyPrintMode(requestedPrintMode);
+
+window.addEventListener('vite:preloadError', (event) => {
+  const error = (event as { payload?: unknown }).payload;
+  if (!shouldReloadForPreloadError(error, window.sessionStorage)) return;
+  event.preventDefault();
+  window.location.reload();
+});
 
 declare global {
   interface Window {

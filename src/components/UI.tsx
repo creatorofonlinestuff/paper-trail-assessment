@@ -692,7 +692,7 @@ export function PreviewModal({
       });
       flashExport(`Downloaded ${filename}`);
     } catch {
-      flashExport('Could not generate PDF directly. Use Print instead.');
+      flashExport('PDF export failed. Retry once, or use Print (the browser PDF dialog always works).');
     } finally {
       setExportingPdf(false);
     }
@@ -740,11 +740,12 @@ export function PreviewModal({
               checked={includeKeys}
               onChange={(e) => setIncludeKeys(e.target.checked)}
             />
-            Include markscheme
+            Include markscheme (teacher copy)
           </label>
           <div className="ai-key-actions" style={{ marginTop: 0, flexWrap: 'wrap' }}>
             <Button type="button" onClick={() => void handlePdfDownload()} disabled={exportingPdf}>
-              <FileDown size={15} /> {exportingPdf ? 'Building PDF…' : 'Download PDF'}
+              <FileDown size={15} />{' '}
+              {exportingPdf ? 'Building PDF…' : `Download ${includeKeys ? 'teacher' : 'student'} PDF`}
             </Button>
             <Button type="button" variant="secondary" onClick={handleWordDownload}>
               <FileText size={15} /> Word (.doc)

@@ -18,7 +18,8 @@ const managesServer = !process.env.PLAYWRIGHT_BASE_URL;
 export default defineConfig({
   testDir: './e2e-prod',
   timeout: 90_000,
-  expect: { timeout: 20_000 },
+  // Production cold starts can take tens of seconds; a real blank page still fails.
+  expect: { timeout: 45_000 },
   fullyParallel: false,
   workers: 1,
   retries: 0,

@@ -35,24 +35,6 @@ export default defineConfig(() => {
         '@': path.resolve(rootDir, '.'),
       },
     },
-    build: {
-      rolldownOptions: {
-        output: {
-          codeSplitting: {
-            maxSize: 400_000,
-            groups: [
-              {name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 40},
-              {name: 'vendor-katex', test: /node_modules[\\/]katex[\\/]/, priority: 35},
-              {name: 'vendor-supabase', test: /node_modules[\\/](@supabase|firebase|@firebase)[\\/]/, priority: 30, maxSize: 360_000},
-              {name: 'vendor-pdf', test: /node_modules[\\/](jspdf|html2canvas|pdfjs-dist|jszip|mammoth)[\\/]/, priority: 30, maxSize: 360_000},
-              {name: 'vendor-math', test: /node_modules[\\/](d3|d3-[a-z]+|recharts|victory-vendor)[\\/]/, priority: 25, maxSize: 360_000},
-              {name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 20},
-              {name: 'vendor', test: /node_modules[\\/]/, priority: 1, minSize: 20_000, maxSize: 360_000},
-            ],
-          },
-        },
-      },
-    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

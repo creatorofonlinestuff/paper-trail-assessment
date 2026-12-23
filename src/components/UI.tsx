@@ -142,18 +142,9 @@ export function SchemaUpgradeBanner({ message, onDismiss }: { message: string; o
   );
 }
 
-export function Button({
-  children,
-  variant = 'primary',
-  className = '',
-  ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string }) {
-  return (
-    <button className={'button ' + variant + ' ' + className} {...props}>
-      {children}
-    </button>
-  );
-}
+import { Button } from './ui/Button';
+
+export { Button };
 
 export function Field({
   label,

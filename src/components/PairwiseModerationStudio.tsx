@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Badge } from './ui/pt-ui';
+import { FlightIntegrityBadge } from './teacher/FlightIntegrityBadge';
+import type { FlightIntegritySummary } from '../lib/flightRecorder/integritySummary';
 import {
   buildPairwiseQueue,
   detectTransitivityCycles,
@@ -17,6 +19,7 @@ export interface ModerationResponse {
 export interface PairwiseModerationStudioProps {
   responses?: readonly ModerationResponse[];
   targetComparisons?: number;
+  integrity?: FlightIntegritySummary;
 }
 
 const SEED_RESPONSES: ModerationResponse[] = [
@@ -49,6 +52,7 @@ const SEED_RESPONSES: ModerationResponse[] = [
 export function PairwiseModerationStudio({
   responses = SEED_RESPONSES,
   targetComparisons = 8,
+  integrity,
 }: PairwiseModerationStudioProps) {
   const [comparisons, setComparisons] = useState<PairwiseComparison[]>([]);
   const [lastPick, setLastPick] = useState('');
@@ -112,6 +116,7 @@ export function PairwiseModerationStudio({
           </p>
         </div>
         <div className="pt-pairwise-progress">
+          {integrity && <FlightIntegrityBadge integrity={integrity} />}
           <Badge tone={complete ? 'success' : 'accent'}>
             {Math.min(comparisons.length, targetComparisons)} / {targetComparisons} comparisons
           </Badge>

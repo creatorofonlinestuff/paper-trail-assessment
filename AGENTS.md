@@ -725,6 +725,26 @@ update the matching section above too.
   the production entry chunk (entry fell from ~2.08 MB to ~1.54 MB, with a separate ~283 kB preview chunk).
   Verify: `npm run build` shows the `NextTierPreview-*.js` chunk.
 
+- Server flight-chain sync: `src/lib/security/verifyFlightChain.ts` re-computes every SHA-256 link and
+  recounts paste bursts, background switches and bounded clock skew; `src/server/flightChainRoutes.ts`
+  (`POST/GET /api/attempts/:attemptId/flight-chain`) is scoped to the attempt student, assessment owner or an
+  admin, is idempotent on the same head hash and refuses to overwrite a verified branch. Summaries persist on
+  `attempts` (SCHEMA_VERSION 18, `src/db/flightChainRepository.ts`). Offline retry lives in
+  `src/lib/flightRecorder/syncQueue.ts` + `src/lib/sync/flightSyncIdb.ts`, wired through
+  `useExamFlightRecorder.syncChain()` on submit with online/visibility backoff.
+  Verify: `npx tsx --test src/lib/security/verifyFlightChain.test.ts src/lib/flightRecorder/syncQueue.test.ts src/server/flightChainRoutes.test.ts`.
+- Teacher flight badge: `src/components/teacher/FlightIntegrityBadge.tsx` shows verified events and paste
+  bursts in the pairwise moderation header, with a 44px pill and an expandable details region.
+- Isolated seat/integrity E2E: `scripts/e2e-seat-server.ts` runs the real capability and flight-chain
+  routes over in-memory stores on port 4319 (test-only token endpoint, never deployed);
+  `e2e/guest-seat-claim.spec.ts` proves first-device claim, HttpOnly/SameSite seat cookie, second-device
+  neutral 404 with anti-leak headers, teacher reset, reclaim, and a verified chain upload the teacher can read.
+  Verify: `npx playwright test e2e/guest-seat-claim.spec.ts`.
+- Entry bundle budget: `MathText` now lazy-loads `MathTextRenderer.tsx` (KaTeX + markdown), the shared `UI`
+  kit is split behind `ui/Button.tsx`, and `NextTierPreview`, `AIChatbot`, `ShortcutsHelpModal`, `AuthView`
+  and the SEB views are lazy in `App.tsx`. The production entry is ~237 kB gzip (from 464 kB) with the
+  heavy surfaces in separate chunks. Verify: `npm run build` lists `index-*.js` at < 300 kB gzip.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

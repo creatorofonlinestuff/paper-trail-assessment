@@ -20,10 +20,18 @@ export default defineConfig({
     video: 'off',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
-  webServer: {
-    command: 'npm run dev',
-    url: baseURL,
-    reuseExistingServer: true,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      command: 'npm run dev',
+      url: baseURL,
+      reuseExistingServer: true,
+      timeout: 120_000,
+    },
+    {
+      command: 'npx tsx scripts/e2e-seat-server.ts',
+      url: 'http://localhost:4319/health',
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+  ],
 });

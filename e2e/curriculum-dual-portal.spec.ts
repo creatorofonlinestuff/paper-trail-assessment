@@ -105,6 +105,11 @@ test('the dual portal, term planner and IT console work on desktop', async ({ pa
 
   await page.getByRole('tab', { name: 'Pairwise moderation' }).click();
   await expect(page.getByRole('heading', { name: 'Compare two responses' })).toBeVisible();
+  await page.getByRole('button', { name: /Chain verified · 42 events/ }).click();
+  const integrityDrawer = page.getByRole('region', { name: 'Attempt integrity details' });
+  await expect(integrityDrawer).toBeVisible();
+  await expect(integrityDrawer).toContainText('Paste bursts');
+  await page.getByRole('button', { name: /Chain verified · 42 events/ }).click();
   for (let index = 1; index <= 8; index += 1) {
     await page.keyboard.press('1');
     await expect(page.getByText(`${index} / 8 comparisons`)).toBeVisible();

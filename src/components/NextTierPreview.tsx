@@ -1250,7 +1250,19 @@ export function NextTierPreview() {
         />
       )}
       {view === 'root-cause' && <RootCauseRemediation />}
-      {view === 'pairwise' && <PairwiseModerationStudio />}
+      {view === 'pairwise' && (
+        <PairwiseModerationStudio
+          integrity={{
+            attemptId: 'preview-attempt',
+            status: 'VERIFIED',
+            eventCount: 42,
+            pasteBurstCount: 2,
+            blurCount: 1,
+            headHash: 'a'.repeat(64),
+            verifiedAtIso: new Date(NOW).toISOString(),
+          }}
+        />
+      )}
       {view === 'xray' && <RubricXRayMargin />}
       {view === 'flight-lab' && <FlightRecorderLab />}
     </div>

@@ -31722,3 +31722,26 @@ kbd { display: inline-block; min-width: 22px; padding: 1px 6px; border: 1px soli
     min-height: 44px;
   }
 }
+
+/* Flight integrity badge (teacher moderation header) */
+.pt-flight-badge { position: relative; display: inline-flex; flex-direction: column; gap: 6px; }
+.pt-flight-badge-pill {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 6px 11px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+  font: inherit; font-size: 0.78rem; font-weight: 650; color: var(--ink); cursor: pointer;
+}
+.pt-flight-badge-pill:hover { background: var(--soft, #f1f2f5); }
+.pt-flight-badge-flag { color: var(--warning); font-weight: 700; }
+.pt-flight-badge-drawer {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 8; width: min(320px, 86vw);
+  padding: 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  box-shadow: var(--shadow-md, 0 12px 32px rgb(0 0 0 / 0.14)); display: flex; flex-direction: column; gap: 9px;
+}
+.pt-flight-badge-drawer dl { margin: 0; display: grid; gap: 6px; }
+.pt-flight-badge-drawer dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 0.78rem; }
+.pt-flight-badge-drawer dt { color: var(--muted); font-weight: 600; }
+.pt-flight-badge-drawer dd { margin: 0; text-align: right; font-weight: 650; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .pt-flight-badge, .pt-flight-badge-pill { width: 100%; }
+  .pt-flight-badge-drawer { position: static; width: 100%; box-shadow: none; }
+}

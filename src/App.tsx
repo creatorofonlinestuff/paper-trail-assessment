@@ -35,13 +35,10 @@ import {
 } from './lib/paperUtils';
 import { clearExamStorage, readPreferredView, writePreferredView } from './utils/resetSession';
 import { readWorkspaceSnapshot, saveWorkspaceSnapshot } from './lib/storage/workspaceSnapshot';
-import { AIChatbot, QueuedChatbotPrompt } from './components/AIChatbot';
-import { AuthPage, PasswordRecovery, TeacherClaimScreen } from './components/AuthView';
+import type { QueuedChatbotPrompt } from './components/AIChatbot';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
 import { PapertrailLogo, WorkspaceLoadingScreen } from './components/PapertrailBrand';
-import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
-import { Button } from './components/UI';
+import { Button } from './components/ui/Button';
 import {
   type ShortcutActionId,
   type ShortcutConfigMap,
@@ -63,6 +60,30 @@ const StudentPortal = lazy(() =>
 // in the production entry chunk.
 const NextTierPreview = lazy(() =>
   import('./components/NextTierPreview').then((module) => ({ default: module.NextTierPreview })),
+);
+const AIChatbot = lazy(() =>
+  import('./components/AIChatbot').then((module) => ({ default: module.AIChatbot })),
+);
+const ShortcutsHelpModal = lazy(() =>
+  import('./components/ShortcutsHelpModal').then((module) => ({ default: module.ShortcutsHelpModal })),
+);
+const AuthPage = lazy(() =>
+  import('./components/AuthView').then((module) => ({ default: module.AuthPage })),
+);
+const PasswordRecovery = lazy(() =>
+  import('./components/AuthView').then((module) => ({ default: module.PasswordRecovery })),
+);
+const TeacherClaimScreen = lazy(() =>
+  import('./components/AuthView').then((module) => ({ default: module.TeacherClaimScreen })),
+);
+const SebCodeGate = lazy(() =>
+  import('./components/SebKioskView').then((module) => ({ default: module.SebCodeGate })),
+);
+const SebKioskBar = lazy(() =>
+  import('./components/SebKioskView').then((module) => ({ default: module.SebKioskBar })),
+);
+const SebQuitDialog = lazy(() =>
+  import('./components/SebKioskView').then((module) => ({ default: module.SebQuitDialog })),
 );
 
 export default function App() {
@@ -525,12 +546,14 @@ export default function App() {
 
   if (passwordRecovery) {
     return (
-      <PasswordRecovery
-        onComplete={async () => {
-          setPasswordRecovery(false);
-          await sb.auth.signOut();
-        }}
-      />
+      <Suspense fallback={<WorkspaceLoadingScreen message="Loading account recovery" />}>
+        <PasswordRecovery
+          onComplete={async () => {
+            setPasswordRecovery(false);
+            await sb.auth.signOut();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -558,7 +581,7 @@ export default function App() {
   if (!activeSession || !workspace) {
     if (sebMode) {
       return (
-        <>
+        <Suspense fallback={<WorkspaceLoadingScreen message="Loading secure exam browser" />}>
           <SebCodeGate
             initialTestCode={urlJoinCode}
             onLaunchWithCodes={handleSebCodeLaunch}
@@ -569,10 +592,14 @@ export default function App() {
             assessmentCode={urlJoinCode}
             onClose={() => setSebQuitOpen(false)}
           />
-        </>
+        </Suspense>
       );
     }
-    return <AuthPage demoMode={demoMode} initialCode={urlJoinCode} />;
+    return (
+      <Suspense fallback={<WorkspaceLoadingScreen message="Loading sign in" />}>
+        <AuthPage demoMode={demoMode} initialCode={urlJoinCode} />
+      </Suspense>
+    );
   }
 
   if (!profile) {
@@ -616,12 +643,14 @@ export default function App() {
 
   if (profile.role === 'student' && teacherExists === false && activeSession.mode !== 'guest') {
     return (
-      <TeacherClaimScreen
-        profile={profile}
-        workspace={workspace}
-        demoMode={activeSession.mode === 'demo'}
-        onClaim={() => setProfile({ ...profile, role: 'teacher' })}
-      />
+      <Suspense fallback={<WorkspaceLoadingScreen message="Loading teacher claim" />}>
+        <TeacherClaimScreen
+          profile={profile}
+          workspace={workspace}
+          demoMode={activeSession.mode === 'demo'}
+          onClaim={() => setProfile({ ...profile, role: 'teacher' })}
+        />
+      </Suspense>
     );
   }
 
@@ -664,12 +693,14 @@ export default function App() {
       )}
 
       {sebMode && (
-        <SebKioskBar
-          studentName={profile.display_name}
-          studentCode={profile.student_code || profile.studentCode}
-          assessmentCode={memorySession?.guestCode || urlJoinCode}
-          onRequestQuit={() => setSebQuitOpen(true)}
-        />
+        <Suspense fallback={null}>
+          <SebKioskBar
+            studentName={profile.display_name}
+            studentCode={profile.student_code || profile.studentCode}
+            assessmentCode={memorySession?.guestCode || urlJoinCode}
+            onRequestQuit={() => setSebQuitOpen(true)}
+          />
+        </Suspense>
       )}
 
       <div className={sebMode ? 'seb-kiosk-shell-wrap' : undefined}>
@@ -746,43 +777,49 @@ export default function App() {
       </div>
 
       {!sebMode && (
-        <AIChatbot
-          open={chatbotOpen}
-          onClose={() => setChatbotOpen(false)}
-          workspace={workspace}
-          role={effectiveRole}
-          workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
-          queuedPrompt={chatbotQueuedPrompt}
-          onConsumeQueuedPrompt={() => setChatbotQueuedPrompt(null)}
-          onInsertDraftQuestions={
-            canUseDualWorkspace
-              ? (draftQuestions) => {
-                  setPracticeMode(false);
-                  setChatbotDraft({ nonce: Date.now(), questions: draftQuestions });
-                }
-              : undefined
-          }
-        />
+        <Suspense fallback={null}>
+          <AIChatbot
+            open={chatbotOpen}
+            onClose={() => setChatbotOpen(false)}
+            workspace={workspace}
+            role={effectiveRole}
+            workspaceContext={`User: ${profile.display_name} (${effectiveRole})`}
+            queuedPrompt={chatbotQueuedPrompt}
+            onConsumeQueuedPrompt={() => setChatbotQueuedPrompt(null)}
+            onInsertDraftQuestions={
+              canUseDualWorkspace
+                ? (draftQuestions) => {
+                    setPracticeMode(false);
+                    setChatbotDraft({ nonce: Date.now(), questions: draftQuestions });
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
       )}
 
       {!sebMode && (
-        <ShortcutsHelpModal
-          open={shortcutsOpen}
-          onClose={() => setShortcutsOpen(false)}
-          config={shortcutConfig}
-          onChangeConfig={updateShortcutConfig}
-          onTriggerAction={(action) => {
-            window.dispatchEvent(new CustomEvent('papertrail:shortcut', { detail: { action } }));
-          }}
-        />
+        <Suspense fallback={null}>
+          <ShortcutsHelpModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+            config={shortcutConfig}
+            onChangeConfig={updateShortcutConfig}
+            onTriggerAction={(action) => {
+              window.dispatchEvent(new CustomEvent('papertrail:shortcut', { detail: { action } }));
+            }}
+          />
+        </Suspense>
       )}
 
       {sebMode && (
-        <SebQuitDialog
-          open={sebQuitOpen}
-          assessmentCode={memorySession?.guestCode || urlJoinCode}
-          onClose={() => setSebQuitOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <SebQuitDialog
+            open={sebQuitOpen}
+            assessmentCode={memorySession?.guestCode || urlJoinCode}
+            onClose={() => setSebQuitOpen(false)}
+          />
+        </Suspense>
       )}
     </>
   );

@@ -12,7 +12,16 @@ import {
   type FlightIntegritySnapshot,
 } from '../../lib/security/flightRecorderSession';
 import { createFlightRecorderIdbStorage } from '../../lib/sync/flightRecorderIdb';
+import { createFlightSyncIdbStorage } from '../../lib/sync/flightSyncIdb';
 import type { FlightEventInput } from '../../lib/security/examFlightRecorder';
+import {
+  buildFlightSyncPayload,
+  enqueueFlightChain,
+  flushFlightSyncQueue,
+  subscribeToOnlineFlush,
+  type FlightSyncStorage,
+} from '../../lib/flightRecorder/syncQueue';
+import { submitFlightChain } from '../../lib/flightRecorder/flightChainClient';
 
 export interface ExamFlightRecorder {
   integrity: FlightIntegritySnapshot;
@@ -20,6 +29,8 @@ export interface ExamFlightRecorder {
   recordPaste: (input: { questionId: string; chars: number; windowMs: number }) => void;
   recordQuestionViewed: (questionId: string) => void;
   recordSubmit: () => void;
+  /** Queues the current chain for upload and tries to flush it without blocking. */
+  syncChain: () => void;
 }
 
 const EMPTY_SNAPSHOT: FlightIntegritySnapshot = {
@@ -33,6 +44,7 @@ export function useExamFlightRecorder(input: { sessionId: string; enabled?: bool
   const enabled = input.enabled ?? true;
   const sessionRef = useRef<FlightRecorderSession | null>(null);
   const bufferedRef = useRef<FlightEventInput[]>([]);
+  const syncStorageRef = useRef<FlightSyncStorage | null>(null);
   const [integrity, setIntegrity] = useState<FlightIntegritySnapshot>(EMPTY_SNAPSHOT);
 
   const refresh = useCallback(() => {
@@ -117,6 +129,48 @@ export function useExamFlightRecorder(input: { sessionId: string; enabled?: bool
     void sessionRef.current?.flush();
   }, [push]);
 
+  const flushQueue = useCallback(async () => {
+    const storage = syncStorageRef.current;
+    if (!storage) return;
+    const result = await flushFlightSyncQueue({
+      storage,
+      send: async (payload) => {
+        const response = await submitFlightChain(payload);
+        return response.ok || response.status === 409;
+      },
+    });
+    if (result.pending > 0) throw new Error('Flight chain sync pending.');
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || !input.sessionId) return;
+    let alive = true;
+    void createFlightSyncIdbStorage().then((storage) => {
+      if (!alive) return;
+      syncStorageRef.current = storage;
+      void flushQueue().catch(() => undefined);
+    });
+    return () => {
+      alive = false;
+      syncStorageRef.current = null;
+    };
+  }, [enabled, input.sessionId, flushQueue]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    return subscribeToOnlineFlush({ flush: flushQueue });
+  }, [enabled, flushQueue]);
+
+  const syncChain = useCallback(() => {
+    const session = sessionRef.current;
+    const storage = syncStorageRef.current;
+    if (!session || !storage) return;
+    const payload = buildFlightSyncPayload({ attemptId: input.sessionId, events: session.readChain() });
+    void enqueueFlightChain(storage, payload)
+      .then(() => flushQueue())
+      .catch(() => undefined);
+  }, [input.sessionId, flushQueue]);
+
   useEffect(() => {
     if (!enabled) return;
     const onVisibility = () =>
@@ -128,5 +182,5 @@ export function useExamFlightRecorder(input: { sessionId: string; enabled?: bool
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [enabled, push]);
 
-  return { integrity, recordAnswerChange, recordPaste, recordQuestionViewed, recordSubmit };
+  return { integrity, recordAnswerChange, recordPaste, recordQuestionViewed, recordSubmit, syncChain };
 }

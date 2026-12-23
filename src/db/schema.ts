@@ -182,6 +182,12 @@ export const attempts = pgTable('attempts', {
   pausedRemainingSeconds: integer('paused_remaining_seconds'),
   aiReportJson: jsonb('ai_report_json').$type<Record<string, any> | null>(),
   markingStatus: text('marking_status').notNull().default('pending'),
+  flightChainStatus: text('flight_chain_status').notNull().default('UNAVAILABLE'),
+  flightEventCount: integer('flight_event_count').notNull().default(0),
+  flightPasteBurstCount: integer('flight_paste_burst_count').notNull().default(0),
+  flightBlurCount: integer('flight_blur_count').notNull().default(0),
+  flightHeadHash: text('flight_head_hash'),
+  flightVerifiedAt: timestamp('flight_verified_at'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
   index('attempts_assessment_joined_idx').on(table.assessmentId, table.joinedAt),

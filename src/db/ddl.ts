@@ -1061,4 +1061,11 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         );`,
         `CREATE INDEX IF NOT EXISTS pairwise_comparisons_owner_idx ON pairwise_comparisons(owner_uid, created_at DESC);`,
         `CREATE INDEX IF NOT EXISTS pairwise_comparisons_term_idx ON pairwise_comparisons(term_id, criterion_code);`,
+        // Schema v18: verified server-side flight-chain summary on each attempt.
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS flight_chain_status TEXT NOT NULL DEFAULT 'UNAVAILABLE';`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS flight_event_count INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS flight_paste_burst_count INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS flight_blur_count INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS flight_head_hash TEXT;`,
+        `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS flight_verified_at TIMESTAMP;`,
       ];

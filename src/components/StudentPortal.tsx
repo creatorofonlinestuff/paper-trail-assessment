@@ -3305,6 +3305,7 @@ function ExamAttempt({
     recordPaste: recordFlightPaste,
     recordQuestionViewed: recordFlightQuestionView,
     recordSubmit: recordFlightSubmit,
+    syncChain: syncFlightChain,
   } = useExamFlightRecorder({ sessionId: String(attempt?.id || '') });
   const keyboardInset = useVisualViewportInset();
 
@@ -3687,6 +3688,7 @@ function ExamAttempt({
       if (submitted) return;
       setConfirmSubmitOpen(false);
       recordFlightSubmit();
+      syncFlightChain();
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // Commit active hover duration before submitting
       const activeQ = questions[current];
@@ -3740,6 +3742,7 @@ function ExamAttempt({
       questions,
       current,
       recordFlightSubmit,
+      syncFlightChain,
     ],
   );
 

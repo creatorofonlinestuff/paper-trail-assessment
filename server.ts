@@ -69,7 +69,9 @@ import { registerAdaptivePracticeRoutes } from './src/server/adaptivePracticeRou
 import { registerCurriculumRoutes } from './src/server/curriculumRoutes.ts';
 import { registerExtensionRoutes } from './src/server/extensionRoutes.ts';
 import { registerCapabilityLinkRoutes } from './src/server/capabilityLinkRoutes.ts';
+import { registerFlightChainRoutes } from './src/server/flightChainRoutes.ts';
 import { drizzleCapabilityLinkStore } from './src/db/capabilityLinkRepositories.ts';
+import { drizzleFlightChainStore } from './src/db/flightChainRepository.ts';
 import { ensureAdaptiveCalibration } from './src/db/adaptiveBootstrapRepository.ts';
 import { findRootCauseForTopic } from './src/db/bktPrerequisiteRepository.ts';
 import { drizzleAdaptiveStore } from './src/db/adaptiveRepositories.ts';
@@ -2107,6 +2109,7 @@ async function startServer() {
   registerCurriculumRoutes(app);
   registerExtensionRoutes(app);
   registerCapabilityLinkRoutes(app, { store: drizzleCapabilityLinkStore });
+  registerFlightChainRoutes(app, { store: drizzleFlightChainStore });
   registerExportAccessRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */

@@ -62,6 +62,7 @@ import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
 import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
 import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
 import { registerBoardSandboxRoutes } from './src/server/boardSandboxRoutes.ts';
+import { registerPeerReviewRoutes } from './src/server/peerReviewRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
 import { strictAuditQuestionGrade } from './src/lib/grading/strictGradingLoop.ts';
 import { gradingTelemetry } from './src/lib/grading/gradingTelemetry.ts';
@@ -2048,7 +2049,33 @@ async function startServer() {
   registerRealWorldRoutes(app);
   registerClassInviteRoutes(app, { moderationStore: drizzleModerationStore });
   registerModerationRoutes(app);
-  registerBoardSandboxRoutes(app);
+  registerBoardSandboxRoutes(app, {
+    rewriteProse: async ({ sourceBoard, targetBoard, prompt, rubric, directives }) => {
+      const response = await completeJsonWithFallback<{
+        prompt?: string;
+        points?: Array<{ id: string; howToEarn?: string; justification?: string }>;
+      }>({
+        task: 'grading_evaluation',
+        systemPrompt:
+          'You adapt exam question prose and rubric descriptors from one curriculum board to another. ' +
+          'Never change mark values or invent point ids. Keep the academic demand equivalent. Return JSON only.',
+        prompt: [
+          `Source board: ${sourceBoard}. Target board: ${targetBoard}.`,
+          directives,
+          `Question prompt to rewrite:\n${prompt}`,
+          `Rubric points (ids and mark values are fixed):\n${JSON.stringify(
+            rubric.map((point) => ({ id: point.id, maxMarks: point.maxMarks, howToEarn: point.howToEarn })),
+          )}`,
+          'Return exactly {"prompt": string, "points":[{"id": string, "howToEarn": string, "justification": string}]}. ' +
+            'Every id must appear exactly once and no mark value may change.',
+        ].join('\n\n'),
+        temperature: 0,
+        maxTokens: 1600,
+      });
+      return response.data;
+    },
+  });
+  registerPeerReviewRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 

@@ -123,6 +123,7 @@ import { AdminWorkspace } from './AdminWorkspace';
 import { ClassInvitePrivacyPanel } from './ClassInvitePrivacyPanel';
 import { BlindModerationQueue } from './BlindModerationQueue';
 import { BoardStudioPanel } from './BoardStudioPanel';
+import { PeerReviewStudio } from './PeerReviewStudio';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
@@ -1523,6 +1524,11 @@ function SubmissionsPanel({
               onNotice={onNotice}
             />
             </ErrorBoundary>
+            <PeerReviewStudio
+              assessment={matrixData.assessment || assessment}
+              matrixData={matrixData}
+              onNotice={onNotice}
+            />
           </>
         ) : matrixData && matrixData.attempts.length ? (
           <Empty

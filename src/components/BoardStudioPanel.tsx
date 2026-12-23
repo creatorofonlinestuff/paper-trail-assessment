@@ -337,7 +337,9 @@ export function BoardStudioPanel() {
                   <th>Min</th>
                   <th>Max</th>
                   <th>Grade</th>
-                  <th />
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>

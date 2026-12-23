@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Express } from 'express';
-import { registerBoardSandboxRoutes } from './boardSandboxRoutes.ts';
+import { registerBoardSandboxRoutes, type BoardSandboxRouteOptions } from './boardSandboxRoutes.ts';
 import { signPapertrailToken } from '../middleware/auth.ts';
 import type { RbacActor } from '../lib/rbac.ts';
 import type { BoardStore, CustomBoardRecord } from '../db/boardRepositories.ts';
@@ -106,12 +106,13 @@ function fakeBoardStore() {
   return { store, rows };
 }
 
-function setup() {
+function setup(options: Partial<BoardSandboxRouteOptions> = {}) {
   const { app, routes } = harness();
   const fake = fakeBoardStore();
   registerBoardSandboxRoutes(app, {
     store: fake.store,
     resolveActor: async ({ uid }) => ACTORS[uid] ?? { uid, role: 'member', permissions: [], isOwner: false },
+    ...options,
   });
   return { routes, fake };
 }
@@ -252,4 +253,83 @@ test('an empty translation request is rejected before the engine runs', async ()
   const { routes } = setup();
   const res = await call(routes, 'POST /api/ai/translate-board', authed(teacherToken, { questions: [] }));
   assert.equal(res.statusCode, 400);
+});
+
+const TRANSLATE_BODY = {
+  sourceBoard: 'IB MYP',
+  targetBoard: 'AP',
+  questions: [
+    {
+      questionId: 'q1',
+      prompt: 'Evaluate the two models using the data.',
+      marks: 6,
+      rubricPoints: [
+        { id: 'A', code: 'A1', maxMarks: 3, howToEarn: 'Criterion A evidence.' },
+        { id: 'B', code: 'B1', maxMarks: 3, howToEarn: 'Criterion B evidence.' },
+      ],
+    },
+  ],
+};
+
+test('prose rewriting is opt-in and never runs by default', async () => {
+  let calls = 0;
+  const { routes } = setup({
+    rewriteProse: async () => {
+      calls += 1;
+      return { prompt: 'Rewritten prompt' };
+    },
+  });
+  const res = await call(routes, 'POST /api/ai/translate-board', authed(teacherToken, TRANSLATE_BODY));
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(calls, 0);
+  assert.equal(res.body.proseRewrite.applied, false);
+  assert.match(res.body.proseRewrite.reason, /Not requested/);
+});
+
+test('a rewritten prompt is accepted only when the rubric still reconciles', async () => {
+  const { routes } = setup({
+    rewriteProse: async ({ rubric }) => ({
+      prompt: 'A rewritten AP-style prompt.',
+      points: rubric.map((point) => ({
+        id: point.id,
+        howToEarn: 'AP-style scoring condition with explicit evidence.',
+        justification: 'This point isolates one AP scoring guideline.',
+      })),
+    }),
+  });
+  const res = await call(routes, 'POST /api/ai/translate-board', authed(teacherToken, { ...TRANSLATE_BODY, rewriteProse: true }));
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.proseRewrite.applied, true);
+  assert.equal(res.body.report.questions[0].prompt, 'A rewritten AP-style prompt.');
+  assert.ok(res.body.report.questions[0].rubricPoints.every((point: any) => /AP-style/.test(point.howToEarn)));
+  assert.equal(
+    res.body.report.questions[0].rubricPoints.reduce((sum: number, point: any) => sum + Math.round(point.maxMarks * 100), 0),
+    600,
+    'the AI can never change the deterministic mark total',
+  );
+});
+
+test('a broken or failed rewrite falls back to the deterministic report', async () => {
+  const { routes } = setup({
+    rewriteProse: async ({ rubric }) => ({
+      prompt: 'Broken rewrite',
+      points: rubric.map((point) => ({ id: point.id, howToEarn: '', justification: '' })),
+    }),
+  });
+  const invalid = await call(routes, 'POST /api/ai/translate-board', authed(teacherToken, { ...TRANSLATE_BODY, rewriteProse: true }));
+  assert.equal(invalid.statusCode, 200);
+  assert.equal(invalid.body.proseRewrite.applied, false);
+  assert.match(invalid.body.proseRewrite.reason, /structural audit/);
+  assert.notEqual(invalid.body.report.questions[0].prompt, 'Broken rewrite');
+
+  const failing = setup({
+    rewriteProse: async () => {
+      throw new Error('provider down');
+    },
+  });
+  const failed = await call(failing.routes, 'POST /api/ai/translate-board', authed(teacherToken, { ...TRANSLATE_BODY, rewriteProse: true }));
+  assert.equal(failed.statusCode, 200);
+  assert.equal(failed.body.proseRewrite.applied, false);
+  assert.match(failed.body.proseRewrite.reason, /provider down/);
+  assert.equal(failed.body.report.paperMarksTarget, 6);
 });

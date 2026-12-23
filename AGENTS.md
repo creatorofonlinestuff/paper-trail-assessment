@@ -482,6 +482,20 @@ update the matching section above too.
 - `responses.audit_overrides` JSONB persists per-row override justifications (schema v9), written by
   `saveGradesForAttempt` and returned in the grading-matrix DTO.
   Verify: `npx tsx --test src/lib/grading/gradebookOverride.test.ts src/db/pgliteHarness.test.ts`.
+- Peer-review pool end-to-end: table `peer_review_assignments` (schema v10), `src/lib/peer/peerReviewStore.ts`,
+  `src/db/peerReviewRepositories.ts`, `src/server/peerReviewRoutes.ts`
+  (`POST /api/assessments/:id/peer-pool`, `GET /api/peer-reviews/assigned`, `POST /api/peer-reviews/:id/submit`,
+  `POST /api/peer-reviews/:id/moderate`, `GET /api/assessments/:id/peer-reviews`) and `PeerReviewStudio.tsx`
+  under the Submissions matrix. Reviewer payloads are allowlisted (no author uid, name, email or submission id).
+  Verify: `npx tsx --test src/server/peerReviewRoutes.test.ts`.
+- AI prose rewrite for board translation: `POST /api/ai/translate-board` accepts `rewriteProse: true`, asks the
+  gateway to adapt the prompt/descriptors, then keeps the rewrite only if the deterministic marks and the
+  structural rubric audit still reconcile. Verify:
+  `npx tsx --test src/server/boardSandboxRoutes.test.ts`.
+- Export audit trail: `buildResponsesCsv` now emits the reconciled hundredths mark and the `Audit overrides`
+  column (RFC 4180 quoted, formula-injection neutralized). Verify: `npx tsx --test src/lib/paperUtils.test.ts`.
+- Permanent accessibility suite: `e2e/board-sandbox-translator.spec.ts` uses `@axe-core/playwright` on the board
+  sandbox, translator and student join dialog at 1440x900 and 390x844. Verify: `npm run test:e2e`.
 
 ## Current open work
 

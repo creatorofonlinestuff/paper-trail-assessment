@@ -16,15 +16,26 @@ import {
   listSystemBoardProfiles,
   normalizeBoardProfile,
   validateBoardProfile,
+  compileBoardDirectives,
   type BoardProfile,
 } from '../lib/boards/boardMetaSchema.ts';
 import { aggregateBoardProfile, simulateBoundaryDistribution } from '../lib/boards/gradeAggregator.ts';
 import { translateAssessmentDeterministically, type TranslationMarkPoint } from '../lib/boards/crossBoardTranslator.ts';
+import { auditRubricJustifications } from '../lib/grading/markPointAudit.ts';
+
+export type BoardProseRewriter = (input: {
+  sourceBoard: string;
+  targetBoard: string;
+  prompt: string;
+  rubric: TranslationMarkPoint[];
+  directives: string;
+}) => Promise<{ prompt?: string; points?: Array<{ id: string; howToEarn?: string; justification?: string }> } | null>;
 
 export interface BoardSandboxRouteOptions {
   store?: BoardStore;
   resolveActor?: (input: { uid: string; email?: string }) => Promise<RbacActor | null>;
   now?: () => number;
+  rewriteProse?: BoardProseRewriter;
 }
 
 function cleanText(value: unknown, max = 400): string {
@@ -177,6 +188,65 @@ export function registerBoardSandboxRoutes(app: Express, options: BoardSandboxRo
         grade: cleanText(boundary?.grade, 24),
       })),
     });
-    res.json({ ok: report.ok, report });
+    let proseRewrite: { applied: boolean; reason?: string } = { applied: false, reason: 'Not requested.' };
+    if (body.rewriteProse === true) {
+      if (!options.rewriteProse) {
+        proseRewrite = { applied: false, reason: 'No prose rewriter is configured; deterministic mapping kept.' };
+      } else {
+        try {
+          const first = report.questions[0];
+          const targetProfile = getSystemBoardProfile(report.targetBoard) ?? getSystemBoardProfile('universal')!;
+          const rewritten = await options.rewriteProse({
+            sourceBoard: report.sourceBoard,
+            targetBoard: report.targetBoard,
+            prompt: first?.prompt ?? '',
+            rubric: first?.rubricPoints ?? [],
+            directives: compileBoardDirectives(targetProfile),
+          });
+          if (rewritten && first) {
+            const byId = new Map((rewritten.points ?? []).map((point) => [String(point.id), point]));
+            const mergedPoints = first.rubricPoints.map((point) => {
+              const next = byId.get(point.id);
+              return next
+                ? {
+                    ...point,
+                    howToEarn: cleanText(next.howToEarn, 400) || point.howToEarn,
+                    justification: cleanText(next.justification, 600) || point.justification,
+                  }
+                : point;
+            });
+            const structuralAudit = auditRubricJustifications(
+              mergedPoints.map((point) => ({
+                id: point.id,
+                code: 'C',
+                maxMarks: point.maxMarks,
+                awarded: 0,
+                howToEarn: point.howToEarn,
+                justification: point.justification,
+              })),
+              { questionMax: first.marks, minimumJustificationChars: 8, minimumHowToEarnChars: 8 },
+            );
+            if (structuralAudit.ok) {
+              first.prompt = cleanText(rewritten.prompt, 4000) || first.prompt;
+              first.rubricPoints = mergedPoints;
+              proseRewrite = { applied: true };
+            } else {
+              proseRewrite = {
+                applied: false,
+                reason: 'The rewritten rubric failed the structural audit; deterministic mapping kept.',
+              };
+            }
+          } else {
+            proseRewrite = { applied: false, reason: 'The rewriter returned nothing; deterministic mapping kept.' };
+          }
+        } catch (error: any) {
+          proseRewrite = {
+            applied: false,
+            reason: `Prose rewrite failed (${String(error?.message || error).slice(0, 120)}); deterministic mapping kept.`,
+          };
+        }
+      }
+    }
+    res.json({ ok: report.ok, report, proseRewrite });
   });
 }

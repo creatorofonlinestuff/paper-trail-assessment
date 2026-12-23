@@ -1223,3 +1223,24 @@ test('isAnswerableQuestion and the navigator exclude stimuli, context blocks and
   assert.equal(nav.sections[0].questions.length, 6);
   assert.equal(nav.sections[0].totalMarks, 12);
 });
+
+test('buildResponsesCsv exports reconciled hundredths and audit override justifications', () => {
+  const csv = buildResponsesCsv({
+    assessmentTitle: 'Override Paper',
+    questions: [{ id: 'q1', position: 0, label: '1', prompt: 'Explain the trend.', marks: 4 }],
+    attempts: [{ id: 'att-1', student: { display_name: 'Avery' }, submitted_at: '2026-01-01T10:00:00Z' }],
+    responses: [
+      {
+        attempt_id: 'att-1',
+        question_id: 'q1',
+        answer: 'It rises.',
+        marks_awarded: 2.5,
+        audit_overrides: { '=CMD()': { awarded: 1.5, justification: 'Teacher accepted the unit.' } },
+      },
+    ],
+  });
+  assert.ok(csv.includes('Marks awarded (hundredths)'));
+  assert.ok(csv.includes('"250"'));
+  assert.ok(csv.includes('Teacher accepted the unit.'));
+  assert.ok(csv.includes('"\'=CMD()=1.5'), 'a formula-leading override key must be neutralized');
+});

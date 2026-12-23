@@ -1047,7 +1047,7 @@ export function buildResponsesCsv(params: {
     'Question',
     'Question text',
     'Response',
-    ...(includeMarks ? ['Marks awarded', 'Maximum marks', 'Feedback'] : []),
+    ...(includeMarks ? ['Marks awarded', 'Marks awarded (hundredths)', 'Maximum marks', 'Feedback', 'Audit overrides'] : []),
   ];
 
   const rows: unknown[][] = [header];
@@ -1068,6 +1068,22 @@ export function buildResponsesCsv(params: {
             ? resp.marks_awarded
             : '';
       const feedback = gradeRow?.feedback ?? resp?.feedback ?? '';
+      const overrides = resp?.audit_overrides ?? gradeRow?.audit_overrides ?? {};
+      const overrideText =
+        overrides && typeof overrides === 'object'
+          ? Object.entries(overrides as Record<string, any>)
+              .map(([criterionId, entry]) =>
+                [
+                  `${criterionId}=${entry?.awarded ?? ''}`,
+                  entry?.justification ? String(entry.justification) : '',
+                ]
+                  .filter(Boolean)
+                  .join(': '),
+              )
+              .join(' | ')
+          : '';
+      const marksHundredths =
+        marksAwarded === '' || !Number.isFinite(Number(marksAwarded)) ? '' : Math.round(Number(marksAwarded) * 100);
 
       rows.push([
         attempt.student?.display_name || 'Student',
@@ -1076,7 +1092,7 @@ export function buildResponsesCsv(params: {
         question.label || String((question.position ?? idx) + 1),
         question.prompt || '',
         answerText(resp?.answer),
-        ...(includeMarks ? [marksAwarded, question.marks ?? 0, feedback] : []),
+        ...(includeMarks ? [marksAwarded, marksHundredths, question.marks ?? 0, feedback, overrideText] : []),
       ]);
     }
   }

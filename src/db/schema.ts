@@ -964,3 +964,33 @@ export const customBoards = pgTable('custom_boards', {
   uniqueIndex('custom_boards_owner_slug_idx').on(table.ownerUid, table.slug),
   index('custom_boards_owner_updated_idx').on(table.ownerUid, table.updatedAt),
 ]);
+
+export const peerReviewAssignments = pgTable('peer_review_assignments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id').notNull(),
+  submissionId: text('submission_id').notNull(),
+  authorUid: text('author_uid').notNull(),
+  reviewerUid: text('reviewer_uid').notNull(),
+  anonymousAlias: text('anonymous_alias').notNull(),
+  status: text('status').notNull().default('assigned'),
+  rubricJson: jsonb('rubric_json').$type<unknown[]>().notNull().default([]),
+  submissionExcerpt: text('submission_excerpt').notNull().default(''),
+  criterionScoresJson: jsonb('criterion_scores_json').$type<unknown[]>().notNull().default([]),
+  totalHundredths: integer('total_hundredths').notNull().default(0),
+  maxMarksHundredths: integer('max_marks_hundredths').notNull().default(0),
+  feedbackText: text('feedback_text').notNull().default(''),
+  calibrationScore: doublePrecision('calibration_score').notNull().default(1),
+  spreadHundredths: integer('spread_hundredths').notNull().default(0),
+  consensusHundredths: integer('consensus_hundredths').notNull().default(0),
+  quorumStatus: text('quorum_status').notNull().default('pending'),
+  moderatedBy: text('moderated_by').notNull().default(''),
+  moderationNote: text('moderation_note').notNull().default(''),
+  finalHundredths: integer('final_hundredths'),
+  submittedAt: timestamp('submitted_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('peer_review_assignments_submission_reviewer_idx').on(table.submissionId, table.reviewerUid),
+  index('peer_review_assignments_assessment_idx').on(table.assessmentId, table.status),
+  index('peer_review_assignments_reviewer_idx').on(table.reviewerUid, table.status),
+]);

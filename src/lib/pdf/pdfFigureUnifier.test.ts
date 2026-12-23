@@ -191,3 +191,28 @@ test('a paper with a raster figure still exports a valid student and teacher PDF
   assert.match(student.filename, /student-copy\.pdf$/);
   assert.match(teacher.filename, /teacher-copy\.pdf$/);
 });
+
+test('teacher PDFs carry override notes while student PDFs strip them', async () => {
+  const assessment = { title: 'Override Paper', subject_name: 'Science', grade: '10', duration_minutes: 30, code: 'OVR1' };
+  const questions = [
+    { label: '1', prompt: 'Explain the trend in the data.', marks: 4, answer_key: 'SECRET-ANSWER-KEY' },
+  ];
+  const overrides = { '1': { M1: { awarded: 1.5, justification: 'Accepted a valid unit.' } } };
+  const teacher = await generateFormattedAssessmentPdf(assessment, questions, {
+    preset: 'teacher_copy',
+    auditOverridesByQuestion: overrides,
+  });
+  const student = await generateFormattedAssessmentPdf(assessment, questions, {
+    preset: 'student_copy',
+    auditOverridesByQuestion: overrides,
+  });
+  const teacherText = Buffer.from(teacher.bytes).toString('latin1');
+  const studentText = Buffer.from(student.bytes).toString('latin1');
+  assert.ok(teacherText.includes('Adjusted by teacher'));
+  assert.ok(teacherText.includes('Accepted a valid unit.'));
+  assert.ok(teacherText.includes('SECRET-ANSWER-KEY'));
+  assert.equal(studentText.includes('Adjusted by teacher'), false);
+  assert.equal(studentText.includes('Accepted a valid unit.'), false);
+  assert.equal(studentText.includes('SECRET-ANSWER-KEY'), false);
+  assert.match(studentText, /^%PDF-/);
+});

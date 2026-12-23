@@ -39,7 +39,7 @@ import {
   resolveBoardProfile,
 } from './src/lib/boardSynthesisEngine.ts';
 import { buildBoardAuthenticityDirective } from './src/lib/boardAuthenticity.ts';
-import { generateAssessmentImage } from './src/server/imageGenerationService.ts';
+import { generateAssessmentImage, isImageGenerationConfigured } from './src/server/imageGenerationService.ts';
 import { diagramAiPayloadSchema, stimulusAiPayloadSchema } from './src/lib/builder/studioSchemas.ts';
 import { buildCsr, csrStats } from './src/lib/math/csrMatrix.ts';
 import { runPythonScript } from './src/server/pythonRuntime.ts';
@@ -75,6 +75,7 @@ import {
   completeChatTextWithFallback,
   completeJsonWithFallback,
   extractJsonFromText,
+  aiProviderReadiness,
   type AiProviderId,
   type AiTaskKind,
 } from './src/server/aiGateway.ts';
@@ -2036,6 +2037,10 @@ async function startServer() {
       lastDatabaseError: lastError
         ? { context: lastError.context, code: lastError.code, message: lastError.message, atMs: lastError.atMs }
         : null,
+      ai: {
+        ...aiProviderReadiness(),
+        imageGeneration: isImageGenerationConfigured(),
+      },
       uptimeSeconds: Math.round(process.uptime()),
     });
   });

@@ -220,11 +220,11 @@ export function PeerReviewStudio({
           <thead>
             <tr>
               <th>Alias</th>
-              <th>Author uid</th>
+              <th>Student reference</th>
               <th>Reviews</th>
               <th>Spread</th>
               <th>Consensus</th>
-              <th>Quorum</th>
+              <th>Status</th>
               <th>Final</th>
               <th />
             </tr>

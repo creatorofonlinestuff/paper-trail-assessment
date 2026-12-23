@@ -496,6 +496,19 @@ update the matching section above too.
   column (RFC 4180 quoted, formula-injection neutralized). Verify: `npx tsx --test src/lib/paperUtils.test.ts`.
 - Permanent accessibility suite: `e2e/board-sandbox-translator.spec.ts` uses `@axe-core/playwright` on the board
   sandbox, translator and student join dialog at 1440x900 and 390x844. Verify: `npm run test:e2e`.
+- Student peer drawer: `PeerReviewAssignedDrawer.tsx` in the Student peer tab consumes
+  `GET /api/peer-reviews/assigned`, shows only neutral aliases plus the student-safe rubric, validates marks with
+  `exactMarks.ts` and submits via `POST /api/peer-reviews/:id/submit`.
+- PDF override trail: `assessmentPdfExport.ts` renders teacher `audit_overrides` as an "Adjusted by teacher"
+  block in teacher copies only; student copies strip overrides, markschemes and rationales.
+  Verify: `npx tsx --test src/lib/pdf/pdfFigureUnifier.test.ts`.
+- Provider readiness: `/api/health` reports `ai` booleans from `aiProviderReadiness()` in `aiGateway.ts`
+  (plus `imageGeneration`) and never a key, prefix or length. Verify:
+  `npx tsx --test src/server/aiGateway.test.ts`.
+- Zero-jargon UI policy: `src/lib/uiJargonGuard.ts` scans visible JSX text and user-facing attributes for banned
+  internal terms; `uiJargonBaseline.json` freezes pre-existing copy so any new leak fails
+  `src/lib/uiJargonGuard.test.ts`. Update the baseline only for pre-existing copy with
+  `UPDATE_UI_JARGON_BASELINE=1`.
 
 ## Current open work
 

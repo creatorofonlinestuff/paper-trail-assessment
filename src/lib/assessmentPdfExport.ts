@@ -52,6 +52,11 @@ export interface AssessmentPdfOptions {
     status?: string;
     comment?: string;
   }>;
+  /** Per-question teacher overrides, keyed by question id/label. Teacher copies only. */
+  auditOverridesByQuestion?: Record<
+    string,
+    Record<string, { awarded?: number; justification?: string }>
+  >;
 }
 
 function drawVectorQrStub(
@@ -473,6 +478,37 @@ export async function generateFormattedAssessmentPdf(
         } else {
           y += 8;
         }
+      }
+
+      const overrideKeys = [
+        String((q as any)?.id ?? ''),
+        String((q as any)?.question_id ?? ''),
+        String((q as any)?.label ?? ''),
+        String(idx + 1),
+      ].filter(Boolean);
+      const overrides =
+        overrideKeys.map((key) => options.auditOverridesByQuestion?.[key]).find((entry) => entry && Object.keys(entry).length) ??
+        null;
+      const overrideEntries = overrides ? Object.entries(overrides) : [];
+      if (overrideEntries.length > 0 && (contentPolicy.markscheme || contentPolicy.attemptResults)) {
+        const lines = overrideEntries.map(
+          ([pointId, entry]) =>
+            `${pointId} = ${entry?.awarded ?? 'kept'} - ${String(entry?.justification ?? '').slice(0, 220)}`,
+        );
+        const textLines = doc.splitTextToSize(lines.join('\n'), contentW - 60);
+        const blockHeight = textLines.length * 10 + 20;
+        ensureSpace(blockHeight + 6);
+        applyFill(hexToPdfRgb(PDF_THEME_TOKENS.semantic.warningSoft));
+        doc.rect(margin + 24, y, contentW - 24, blockHeight, 'F');
+        doc.setFont(FONT, WEIGHT.bold);
+        doc.setFontSize(TYPE.label);
+        applyInk(hexToPdfRgb(PDF_THEME_TOKENS.semantic.warning));
+        doc.text('Adjusted by teacher', margin + 30, y + 11);
+        doc.setFont(FONT, WEIGHT.regular);
+        doc.setFontSize(TYPE.caption);
+        applyInk(INK.secondary);
+        doc.text(textLines, margin + 30, y + 23);
+        y += blockHeight + 6;
       }
     }
   }

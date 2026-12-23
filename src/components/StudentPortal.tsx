@@ -228,6 +228,7 @@ import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { RichContentEditor } from './RichContentEditor';
 import { ResourceLibrary } from './ResourceLibrary';
 import { JoinClassCard } from './JoinClassCard';
+import { PeerReviewAssignedDrawer } from './PeerReviewAssignedDrawer';
 import { ScientificCalculator } from './ScientificCalculator';
 import { SectionQuestionNavigator } from './SectionQuestionNavigator';
 import { ExamHighlighter } from './ExamHighlighter';
@@ -816,6 +817,7 @@ export function StudentPortal({
               )}
               {visitedTabs.has('peer') && (
                 <div className="student-kept-page" hidden={tab !== 'peer'}>
+                  <PeerReviewAssignedDrawer />
                   <PeerGradingPage workspace={workspace} currentUserId={profile.id} />
                 </div>
               )}

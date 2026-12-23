@@ -552,6 +552,44 @@ function isKeyConfigured(envVar: string): boolean {
   return Boolean(readProviderKey(envVar));
 }
 
+export interface AiProviderReadiness {
+  gemini: boolean;
+  openai: boolean;
+  anthropic: boolean;
+  mistral: boolean;
+  openrouter: boolean;
+  groq: boolean;
+  deepseek: boolean;
+  anyTextProvider: boolean;
+}
+
+/**
+ * Booleans only: which providers have a usable key on this instance. Never
+ * returns a key, a prefix or a length, so it is safe for /api/health.
+ */
+export function aiProviderReadiness(): AiProviderReadiness {
+  const readiness = {
+    gemini: isKeyConfigured('GEMINI_API_KEY'),
+    openai: isKeyConfigured('OPENAI_API_KEY'),
+    anthropic: isKeyConfigured('ANTHROPIC_API_KEY'),
+    mistral: isKeyConfigured('MISTRAL_API_KEY'),
+    openrouter: isKeyConfigured('OPENROUTER_API_KEY'),
+    groq: isKeyConfigured('GROQ_API_KEY'),
+    deepseek: isKeyConfigured('DEEPSEEK_API_KEY'),
+  };
+  return {
+    ...readiness,
+    anyTextProvider:
+      readiness.gemini ||
+      readiness.openai ||
+      readiness.anthropic ||
+      readiness.mistral ||
+      readiness.openrouter ||
+      readiness.groq ||
+      readiness.deepseek,
+  };
+}
+
 function hashInput(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
 }

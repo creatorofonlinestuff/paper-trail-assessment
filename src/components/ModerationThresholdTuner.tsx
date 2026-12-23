@@ -197,7 +197,7 @@ export function ModerationThresholdTuner({
           </label>
           <label style={{ display: 'grid', gap: 6 }}>
             <span>
-              Deterministic audit sample · <strong>{percent(policy.auditSampleRate)}</strong>
+              Random check · <strong>{percent(policy.auditSampleRate)}</strong>
             </span>
             <input
               type="range"

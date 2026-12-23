@@ -169,9 +169,28 @@ test('hybrid cipher: plaintext never appears in the envelope', async () => {
 
 test('hybrid cipher: 1 MiB payload seals and opens within a sane budget', async () => {
   const text = 'Z'.repeat(1024 * 1024);
-  const started = Date.now();
+  const smallText = 'Z'.repeat(256 * 1024);
+  // Warm up WebCrypto so provider setup is not charged to the measured sample.
+  await openPolymorphicPayload(await sealPolymorphicPayload(smallText, sessionKey, CONTEXT), sessionKey, CONTEXT);
+
+  const smallStarted = performance.now();
+  const smallSealed = await sealPolymorphicPayload(smallText, sessionKey, CONTEXT);
+  assert.equal(await openPolymorphicPayload(smallSealed, sessionKey, CONTEXT), smallText);
+  const smallElapsed = performance.now() - smallStarted;
+
+  const started = performance.now();
   const sealed = await sealPolymorphicPayload(text, sessionKey, CONTEXT);
   assert.equal(await openPolymorphicPayload(sealed, sessionKey, CONTEXT), text);
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < 15_000, `hybrid cipher took ${elapsed}ms for 1 MiB`);
+  const elapsed = performance.now() - started;
+
+  // A shared parallel runner can stall any single wall-clock sample, so the
+  // absolute ceiling is deliberately generous; a real O(N^2) regression takes
+  // minutes, not seconds.
+  assert.ok(elapsed < 30_000, `hybrid cipher took ${Math.round(elapsed)}ms for 1 MiB`);
+  // The scaling ratio is the load-independent guard: 4x the payload must stay
+  // far below quadratic growth.
+  assert.ok(
+    elapsed < smallElapsed * 12 + 2_000,
+    `super-linear scaling: ${Math.round(smallElapsed)}ms for 256 KiB -> ${Math.round(elapsed)}ms for 1 MiB`,
+  );
 });

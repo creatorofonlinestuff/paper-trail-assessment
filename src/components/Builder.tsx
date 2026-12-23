@@ -96,6 +96,7 @@ import {
 import { buildNuancedExamDirective } from '../lib/examBlueprint';
 import { boardOriginalityBrief } from '../lib/figures/boardFigureDirector';
 import { MARKS_JUSTIFIED_RUBRIC_DIRECTIVE } from '../lib/promptNuance';
+import { PacingStrip } from './PacingStrip';
 import { buildAssessmentBlueprint } from '../lib/blueprintEngine';
 import { normalizeReturnPolicy } from '../lib/reviewPolicy/reviewPolicy';
 import { normalizeExamAiAccess } from '../lib/examAiAccess';
@@ -1802,6 +1803,7 @@ export function Builder({
             ...question,
             image_data_url: String(figure.imageDataUrl || ''),
             media_caption: String(figure.caption || ''),
+            figure_kind: String(figure.kind || ''),
             split_stimulus: true,
           };
         }),
@@ -3638,6 +3640,22 @@ export function Builder({
                   <p>
                     Clearly separate Instructions, Reading Text / Sources, Sections, and Questions — just like a real digital exam paper.
                   </p>
+                  <PacingStrip
+                    questions={questions.map((question) => ({
+                      questionId: question.client_id,
+                      label: String(question.label),
+                      prompt: String(question.prompt || ''),
+                      source: String(question.source || ''),
+                      marks: Number(question.marks) || 0,
+                      questionType: String(question.question_type || ''),
+                      options: Array.isArray(question.options) ? question.options.map(String) : [],
+                      figureKind: (question as any).figure_kind,
+                      hasFigure: Boolean(question.image_data_url),
+                    }))}
+                    board={board}
+                    programme={form.ib_programme}
+                    declaredDurationMinutes={Number(form.duration_minutes) || undefined}
+                  />
                 </div>
                 <div className="builder-canvas-actions">
                   {!lockQuestions && (

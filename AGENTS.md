@@ -440,6 +440,14 @@ update the matching section above too.
   `auditMarkPoints`, and `MARKS_JUSTIFIED_RUBRIC_DIRECTIVE` in `src/lib/promptNuance.ts` injected into Builder
   paper generation and the question studio. Verify:
   `npx tsx --test src/lib/grading/markPointAudit.test.ts src/lib/figures/*.test.ts`.
+- Student difficulty & pacing estimator: `src/lib/pacing/pacingEstimator.ts` (board minutes-per-mark profiles,
+  four command-term tiers, stimulus reading, figure inspection and rubric-step overhead, difficulty index,
+  fatigue curve, bottleneck flags) and `src/lib/pacing/translationPacingDiff.ts` (before/after board translation
+  delta, target window fit, material question shifts, auto-fit mark trim). UI: `PacingStrip.tsx` in the Builder
+  canvas header. Verify: `npx tsx --test src/lib/pacing/pacingEstimator.test.ts src/components/PacingStrip.test.ts`.
+- Cipher performance guard: `polymorphicCipher.test.ts` now warms up WebCrypto, uses a generous absolute
+  ceiling and a load-independent 4x-payload scaling assertion instead of a single tight wall-clock budget.
+  Verify: `npx tsx --test src/lib/polymorphicCipher/polymorphicCipher.test.ts`.
 
 ## Current open work
 

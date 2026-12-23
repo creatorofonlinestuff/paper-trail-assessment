@@ -138,7 +138,7 @@ export function AssessmentConfigExportModal({
       >
         <div className="pt-modal-head">
           <div>
-            <div className="eyebrow">VERSIONED BLUEPRINT · SCHEMA v1.0.0</div>
+            <div className="eyebrow">VERSIONED BLUEPRINT · LAYOUT v1.0.0</div>
             <h2 id="export-config-title">Export assessment configuration</h2>
             <p className="export-config-sub">
               Download a clean, re-importable JSON specification or a selectable-text PDF blueprint

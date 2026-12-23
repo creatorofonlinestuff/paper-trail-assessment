@@ -1,5 +1,11 @@
 import { buildTrainingContextPrompt } from './trainingBankEngine.ts';
 import { createTextStimulus, type TextStimulusKind } from './stimulusWorkspace.ts';
+import {
+  auditPaperIntegrity,
+  ensureQuestionCount,
+  scenarioAnchor,
+  type IntegrityReport,
+} from './generation/paperIntegrity.ts';
 
 export interface CustomExamGenParams {
   mode: 'scratch' | 'variant' | 'weakness';
@@ -12,6 +18,8 @@ export interface CustomExamGenParams {
   subjectAndTopics: string;
   totalMarks: number;
   durationMinutes: number;
+  /** Exact number of questions the teacher asked for. */
+  questionCount?: number;
   difficulty: 'Standard' | 'Rigorous / Honors';
   questionMix: {
     mcq: boolean;
@@ -60,6 +68,7 @@ export interface GeneratedCustomExam {
   subject: string;
   duration_minutes: number;
   total_marks: number;
+  integrity?: IntegrityReport;
   sections: Array<{
     sectionNumber: number;
     title: string;
@@ -176,38 +185,57 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
   const teacherCaption = String(params.imageCaption || params.videoCaption || '').trim();
 
   const baseQs = Array.isArray(params.baseAssessment?.questions) ? params.baseAssessment.questions : [];
-  const qCount = isVariant && baseQs.length > 0 ? baseQs.length : Math.min(8, Math.max(3, Math.round(totalMarks / 8)));
+  const askedCount = Math.round(Number(params.questionCount) || 0);
+  const qCount =
+    askedCount > 0
+      ? Math.min(40, Math.max(1, askedCount))
+      : isVariant && baseQs.length > 0
+        ? baseQs.length
+        : Math.min(8, Math.max(3, Math.round(totalMarks / 8)));
+  const topicLabel = subj.split(/[—–:]/)[0].trim() || subj;
+  const commandTerms = ['Explain', 'Calculate', 'Justify', 'Interpret', 'Evaluate', 'Design', 'Compare', 'Predict'];
+  const marksForIndex = (index: number): number => {
+    const original = Number(baseQs[index]?.marks);
+    if (original > 0) return Math.round(original);
+    const base = Math.floor(totalMarks / qCount);
+    const remainder = totalMarks % qCount;
+    return Math.max(1, base + (index < remainder ? 1 : 0));
+  };
   const questions: GeneratedExamQuestion[] = [];
 
   for (let i = 0; i < qCount; i += 1) {
     const origQ = baseQs[i];
     const isMcq = params.questionMix.mcq && (i === 0 || origQ?.question_type === 'multiple_choice');
     const isProof = params.questionMix.proofs && (i === qCount - 1 || origQ?.question_type === 'proof');
-    const marks = origQ?.marks ? Number(origQ.marks) : Math.max(2, Math.round(totalMarks / qCount));
+    const marks = marksForIndex(i);
     const label = origQ?.display_label || `Q${i + 1}`;
+    const scenario = scenarioAnchor(subj, i);
+    const command = commandTerms[i % commandTerms.length];
 
-    let prompt = origQ?.prompt
-      ? `[Variant Retake] Modified scenario for: ${origQ.prompt}`
-      : `Analyze and solve the core problem regarding ${subj}. Show all working steps clearly.`;
-
-    if (params.mode === 'weakness') {
-      prompt = `[Targeted Weakness Practice] Focused reinforcement on core principle: ${origQ?.prompt || subj}.`;
-    }
+    let prompt =
+      params.mode === 'weakness'
+        ? `[Targeted Weakness Practice] In ${scenario}, a student's earlier work on "${String(origQ?.prompt || topicLabel).slice(0, 160)}" broke down at the key step. Diagnose the likely misconception, repair it, and solve a fresh version.`
+        : params.mode === 'variant' && origQ?.prompt
+          ? `[Variant Retake] ${origQ.prompt}\n\nRe-cast this in ${scenario}: keep the same skill and demand, but change the context, the data and the reasoning path.`
+          : `${command} how ${topicLabel} applies in ${scenario}. State the principle you use, show every step, and check units and assumptions.`;
 
     let qType: GeneratedExamQuestion['question_type'] = origQ?.question_type || 'long';
     let options: string[] | undefined = origQ?.options;
+    const modeTag =
+      params.mode === 'variant' ? '[Variant Retake] ' : params.mode === 'weakness' ? '[Targeted Weakness Practice] ' : '';
 
     if (isMcq && !options) {
       qType = 'multiple_choice';
+      prompt = `${modeTag}In ${scenario}, which use of ${topicLabel} is most defensible?`;
       options = [
-        `Primary correct derivation for ${subj}`,
-        'Incorrect distractor hypothesis A',
-        'Incomplete boundary case B',
-        'None of the above options',
+        `Applying ${topicLabel} after checking the assumptions that actually hold here`,
+        `Applying ${topicLabel} without checking whether its conditions are met`,
+        `Replacing ${topicLabel} with a memorised formula that ignores the context`,
+        `Reporting a precise value with the wrong units`,
       ];
     } else if (isProof) {
       qType = 'proof';
-      prompt = `Using rigorous induction or algebraic proof, establish the identity for variant scenario ${label}.`;
+      prompt = `${modeTag}Prove a general statement about ${topicLabel} that would survive changing the numbers in ${scenario}. Define your variables, justify every step, and explain why the result is not a coincidence.`;
     }
 
     const stimulusKind = STIMULUS_ROTATION[i % STIMULUS_ROTATION.length];
@@ -273,24 +301,44 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
     });
   }
 
-  const mid = Math.ceil(questions.length / 2);
+  let fillAttempt = 0;
+  const enforced = ensureQuestionCount<GeneratedExamQuestion>(questions, qCount, (index) => {
+    const anchor = scenarioAnchor(subj, index + fillAttempt + 7);
+    fillAttempt += 1;
+    const command = commandTerms[(index + fillAttempt) % commandTerms.length];
+    return {
+      id: `gen_fill_${index}_${fillAttempt}`,
+      display_label: `Q${index + 1}`,
+      question_type: 'long',
+      prompt: `${command} the situation in ${anchor} through ${topicLabel}. Identify the key variable, justify the model you choose, and evaluate one limitation of your answer.`,
+      marks: marksForIndex(index),
+      answer_key: `A complete response names the principle, applies it to ${anchor}, and checks the result against the context.`,
+      explanation: `Examiner guidance: reward a correct principle, a justified model and an honest limitation for ${topicLabel}.`,
+      bloom_level: 'Apply',
+    };
+  });
+
+  const finalQuestions = enforced.questions;
+  const integrity = auditPaperIntegrity(finalQuestions, { expectedCount: qCount, subject: subj });
+  const mid = Math.max(1, Math.ceil(finalQuestions.length / 2));
   return {
     title: `${prefix}${subj} (${board} — ${params.difficulty})`,
     subject: subj,
     duration_minutes: duration,
     total_marks: totalMarks,
+    integrity,
     sections: [
       {
         sectionNumber: 1,
         title: 'Section A — Core Calculations & Retake Scenarios',
         description: `Variant foundational items for ${subj}.${trainingContext ? ' (Informed by vetted past training examples)' : ''}`,
-        questions: questions.slice(0, mid),
+        questions: finalQuestions.slice(0, mid),
       },
       {
         sectionNumber: 2,
         title: 'Section B — Structured Analysis & Advanced Proofs',
         description: `Variant advanced analytical tasks and proofs.`,
-        questions: questions.slice(mid),
+        questions: finalQuestions.slice(mid),
       },
     ],
   };

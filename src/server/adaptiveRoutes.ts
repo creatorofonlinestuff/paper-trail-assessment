@@ -41,6 +41,7 @@ import {
   buildVaultContextDirective,
   normalizeStudentVaultState,
 } from '../lib/studentVaultContext.ts';
+import { expandPaletteMood } from './promptExpander.ts';
 
 function parseEnvAdminEmails(): string[] {
   const raw = String(process.env.ADMIN_EMAILS || '').trim();
@@ -488,6 +489,8 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
     const paletteContext = req.body?.context && typeof req.body.context === 'object' ? req.body.context : {};
     const subjectHint = String(paletteContext.subject || req.body?.subject || '').trim().slice(0, 80);
     const roleHint = String(paletteContext.role || req.body?.role || '').trim().slice(0, 40);
+    const moodExpansion = expandPaletteMood(mood);
+    const effectiveAvoid = [...new Set([...avoidList, ...moodExpansion.avoid])];
 
     const buildLocalTasteFallback = (reasonText: string) => {
       const leadAccent = normalizeHex(seedHex || safeSwatches[safeSwatches.length - 1] || '#B88635', '#B88635');
@@ -497,9 +500,9 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
       const warmBias = Number.isFinite(tempVal) && tempVal !== 0
         ? tempVal > 0
         : Number(taste?.averageWarmth ?? 0.15) >= 0;
-      const avoidGreen = avoidList.includes('no_green');
-      const avoidPurple = avoidList.includes('no_purple');
-      const avoidYellow = avoidList.includes('no_yellow_gold');
+      const avoidGreen = effectiveAvoid.includes('no_green');
+      const avoidPurple = effectiveAvoid.includes('no_purple');
+      const avoidYellow = effectiveAvoid.includes('no_yellow_gold');
       const companionAccent = avoidGreen
         ? (avoidYellow ? '#2C5F7C' : '#9A6B26')
         : warmBias
@@ -582,10 +585,16 @@ export function registerAdaptiveAndQuotaRoutes(app: express.Express) {
         `Average warmth (-1 cool .. +1 warm): ${Number(taste?.averageWarmth ?? 0.1).toFixed(2)}\n` +
         `Average saturation (0..1): ${Number(taste?.averageSaturation ?? 0.45).toFixed(2)}\n` +
         `Preferred hue family: ${String(taste?.preferredHueFamily || 'Archival Ink, Sage & Warm Brass').slice(0, 60)}\n` +
-        `Avoid rules: ${avoidList.join(', ') || 'no_neon'}\n` +
+        `Avoid rules: ${effectiveAvoid.join(', ') || 'no_neon'}\n` +
         `Recent chosen hex swatches: ${safeSwatches.join(', ') || '#14100E, #E5A93C'}\n` +
         (seedHex ? `Optional user seed hex: ${normalizeHex(seedHex, '#E5A93C')}\n` : '') +
         (mood ? `Optional user mood/vibe: "${mood}"\n` : '') +
+        (moodExpansion.descriptors.length
+          ? `Expanded mood cues (from the same short request): ${moodExpansion.descriptors.join('; ')}\n`
+          : '') +
+        (moodExpansion.warmth ? `Warmth cue: ${moodExpansion.warmth > 0 ? 'warmer' : 'cooler'} than neutral\n` : '') +
+        (moodExpansion.modeHint ? `Mode cue: ${moodExpansion.modeHint}\n` : '') +
+        `Saturation cue: ${moodExpansion.saturationHint}\n` +
         `Rules:\n` +
         `- Return strictly 6-digit hex codes (#RRGGBB).\n` +
         `- Avoid garish neon, lime-yellow glare, or generic purple-cyan gradients. Design refined, readable academic/studio themes.\n` +

@@ -63,6 +63,7 @@ import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
 import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
 import { registerBoardSandboxRoutes } from './src/server/boardSandboxRoutes.ts';
 import { registerPeerReviewRoutes } from './src/server/peerReviewRoutes.ts';
+import { registerExportAccessRoutes } from './src/server/exportAccessRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
 import { strictAuditQuestionGrade } from './src/lib/grading/strictGradingLoop.ts';
 import { gradingTelemetry } from './src/lib/grading/gradingTelemetry.ts';
@@ -186,6 +187,8 @@ import {
   synthesizeCustomExamPaper,
   type CustomExamGenParams,
 } from './src/lib/customExamGeneratorEngine.ts';
+import { normalizePaperQuestions, originalityGenerationDirective } from './src/lib/generation/paperIntegrity.ts';
+import { expandTeacherPrompt, summarizeExpandedPrompt } from './src/server/promptExpander.ts';
 import {
   decodeProfilePalettePayload,
   encodeCompactCustomPaletteForProfile,
@@ -2081,6 +2084,7 @@ async function startServer() {
     },
   });
   registerPeerReviewRoutes(app);
+  registerExportAccessRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 
@@ -7207,6 +7211,23 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ai/expand-prompt', async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim().slice(0, 800);
+    if (!prompt) {
+      res.status(400).json({ error: 'Write what you want to change first.' });
+      return;
+    }
+    const context = req.body?.context && typeof req.body.context === 'object' ? req.body.context : {};
+    const expanded = expandTeacherPrompt(prompt, {
+      board: String(context.board || ''),
+      subject: String(context.subject || ''),
+      difficulty: String(context.difficulty || ''),
+      questionCount: Number(context.questionCount) || undefined,
+      totalMarks: Number(context.totalMarks) || undefined,
+    });
+    res.json({ expanded, summary: summarizeExpandedPrompt(expanded) });
+  });
+
   app.post('/api/ai/generate-custom-exam', async (req, res) => {
     const body = req.body || {};
     const mode: 'scratch' | 'variant' | 'weakness' =
@@ -7215,8 +7236,13 @@ async function startServer() {
     const subjectAndTopics = String(body.subjectAndTopics || '').trim() || 'Core Academic Topics';
     const totalMarks = Math.max(10, Math.min(200, Math.round(Number(body.totalMarks) || 40)));
     const durationMinutes = Math.max(10, Math.min(240, Math.round(Number(body.durationMinutes) || 60)));
+    const questionCount = Math.max(0, Math.min(40, Math.round(Number(body.questionCount) || 0)));
     const difficulty: 'Standard' | 'Rigorous / Honors' =
       body.difficulty === 'Rigorous / Honors' ? 'Rigorous / Honors' : 'Standard';
+    const teacherPrompt = String(body.teacherPrompt || body.prompt || '').trim().slice(0, 800);
+    const expandedPrompt = teacherPrompt
+      ? expandTeacherPrompt(teacherPrompt, { board, subject: subjectAndTopics, difficulty, questionCount, totalMarks })
+      : null;
     const questionMix = {
       mcq: body.questionMix?.mcq !== false,
       structured: body.questionMix?.structured !== false,
@@ -7274,6 +7300,7 @@ async function startServer() {
         }\n` +
         `Subject & Topics: ${subjectAndTopics}\n` +
         `Target Total Marks: ${totalMarks} | Duration: ${durationMinutes} min | Difficulty: ${difficulty}\n` +
+        (questionCount ? `Exact Question Count: ${questionCount}\n` : '') +
         `Question Mix: ${mixLabels || 'Structured Multi-Part'}\n` +
         (includeStimuli
           ? 'Stimulus Generation: ENABLED — include self-contained source passages, datasets, or scenarios in `source` and set `split_stimulus: true` when a stimulus carries across questions.\n'
@@ -7297,6 +7324,13 @@ async function startServer() {
         (criteriaList.length ? `Available Criteria: ${JSON.stringify(criteriaList)}\n` : '') +
         baseSummary +
         trainingSnippet +
+        `\n\n${originalityGenerationDirective({
+          questionCount: questionCount || Math.min(12, Math.max(3, Math.round(totalMarks / 8))),
+          subject: subjectAndTopics,
+          board,
+          avoidPrompts: (baseAssessment?.questions || []).map((q: any) => String(q?.prompt || '')),
+        })}` +
+        (expandedPrompt ? `\n\n${expandedPrompt.directive}` : '') +
         `\n\n${STIMULUS_MEDIA_AUTHORING_DIRECTIVE}`;
 
       const customVaultEntry = buildStudentVaultEntryFromRequest(body as Record<string, any>);
@@ -7390,7 +7424,7 @@ async function startServer() {
       if (!sections.length) throw new Error('Empty generated sections.');
 
       let qIdx = 0;
-      const normalizedSections = sections.map((sec: any, sIdx: number) => ({
+      let normalizedSections = sections.map((sec: any, sIdx: number) => ({
         sectionNumber: Number(sec.sectionNumber || sIdx + 1),
         title: String(sec.title || `Section ${String.fromCharCode(65 + sIdx)}`),
         description: String(sec.description || ''),
@@ -7427,6 +7461,33 @@ async function startServer() {
           };
         }),
       }));
+
+      const expectedCount =
+        questionCount || normalizedSections.reduce((sum: number, section: any) => sum + section.questions.length, 0);
+      const fillPool = synthesizeCustomExamPaper({
+        mode,
+        baseAssessment,
+        board,
+        subjectAndTopics,
+        totalMarks,
+        durationMinutes,
+        difficulty,
+        questionCount: Math.min(40, expectedCount + 4),
+        questionMix,
+        matchPastApproved: false,
+        includeDiagrams,
+        includeStimuli,
+        includeYouTube,
+      })
+        .sections.flatMap((section) => section.questions)
+        .filter((question) => Boolean(question.prompt));
+      let fillIndex = 0;
+      normalizedSections = normalizePaperQuestions({ sections: normalizedSections }, {
+        expectedCount,
+        subject: subjectAndTopics,
+        avoidPrompts: (baseAssessment?.questions || []).map((question: any) => String(question?.prompt || '')),
+        fill: () => fillPool[fillIndex++] || null,
+      }).paper.sections;
 
       const flatQs = normalizedSections.flatMap((s: any) => s.questions);
       await enrichGeneratedQuestionsWithMedia(flatQs, {
@@ -7506,6 +7567,7 @@ async function startServer() {
         totalMarks,
         durationMinutes,
         difficulty,
+        questionCount: questionCount || undefined,
         questionMix,
         matchPastApproved,
         includeDiagrams,

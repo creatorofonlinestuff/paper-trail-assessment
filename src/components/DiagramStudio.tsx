@@ -4,6 +4,7 @@ import { renderDiagramSvg, type DiagramForce, type DiagramKind, type DiagramSpec
 import { lockDiagramContext } from '../lib/stimuli/contextLock';
 import { isAbortError, StudioGenerationError, StudioRequestController } from '../lib/builder/studioAiClient';
 import { diagramAiPayloadSchema, repairJsonText } from '../lib/builder/studioSchemas';
+import { draftDiagramFromDescription } from '../lib/builder/diagramDraft';
 import { applyDiagramSeed, pqFingerprint } from '../lib/builder/studioState';
 import { createPcg64, seedFromString, seedToHex } from '../lib/math/pcg64';
 import { Badge, Popover, Tabs } from './ui/pt-ui';
@@ -127,7 +128,7 @@ export function DiagramStudio({
     const nextSeed = seedToHex(createPcg64(seed).nextUint64());
     setSeed(nextSeed);
     setSpec((current) => applyDiagramSeed(current, nextSeed));
-    setNotice('Parameters re-rolled deterministically from the new PCG64 seed.');
+    setNotice('Parameters re-rolled from the new seed.');
   };
 
   const generate = async () => {
@@ -150,7 +151,12 @@ export function DiagramStudio({
       const parsed = diagramAiPayloadSchema.safeParse(repairJsonText(reply));
       if (!parsed.success) {
         const issues = parsed.error.issues.slice(0, 6).map((issue) => `${issue.path.join('.') || 'payload'}: ${issue.message}`);
-        setNotice(`The AI diagram needs a fix: ${issues.join('; ')}`);
+        const draft = draftDiagramFromDescription(describeText, spec, seed);
+        setSpec(draft);
+        setAriaTitle(draft.title || 'Technical diagram');
+        setAriaDescription(draft.ariaDescription || describeText);
+        onGenerated?.(draft, seed);
+        setNotice(`The AI diagram needs a fix: ${issues.join('; ')}. A draft was drawn from your description instead - adjust it before inserting.`);
         return;
       }
       const payload = parsed.data;
@@ -187,7 +193,14 @@ export function DiagramStudio({
         }
         return;
       }
-      setNotice(error instanceof StudioGenerationError ? error.message : error?.message || 'Could not generate the diagram right now.');
+      const draft = draftDiagramFromDescription(describeText, spec, seed);
+      setSpec(draft);
+      setAriaTitle(draft.title || 'Technical diagram');
+      setAriaDescription(draft.ariaDescription || describeText);
+      onGenerated?.(draft, seed);
+      setNotice(
+        `${error instanceof StudioGenerationError ? error.message : error?.message || 'Could not generate the diagram right now.'} A draft was drawn from your description instead - adjust it before inserting.`,
+      );
     } finally {
       setGenerating(false);
     }
@@ -226,11 +239,11 @@ export function DiagramStudio({
   };
 
   return (
-    <section className={`diagram-studio ${compact ? 'is-compact' : ''}`} aria-label="Deterministic technical diagram studio">
+    <section className={`diagram-studio ${compact ? 'is-compact' : ''}`} aria-label="Technical diagram studio">
       <div className="diagram-studio-head">
         <div>
           <div className="eyebrow">
-            <GitBranch size={13} /> DETERMINISTIC VECTOR DIAGRAMS
+            <GitBranch size={13} /> PRECISE VECTOR DIAGRAMS
           </div>
           <h3>Diagram Studio</h3>
           <p>Structured specs in, crisp labeled SVG out - no raster image model, no out-of-scope pictures.</p>

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   acknowledgeDeltas,
+  appendRestoreVersion,
   canonicalize,
   chunkRefs,
   createSyncDelta,
@@ -87,6 +88,27 @@ test('restore returns the old content without deleting the newer version', async
   assert.equal(restored.content, 'first');
   assert.equal(history.versions[0].content, 'second');
   assert.equal(restoreTestVersion(history, 'missing').ok, false);
+});
+
+test('restoring an old version appends a new head and never deletes the versions in between', async () => {
+  let history = emptyHistory();
+  for (let version = 1; version <= 5; version += 1) {
+    history = (await recordTestVersion(history, { content: `content ${version}`, author: 'Rao', nowMs: version })).history;
+  }
+  // Newest first: v5, v4, v3, v2, v1. Restore v2.
+  const target = history.versions.find((version) => version.version === 2);
+  assert.ok(target);
+  const appended = await appendRestoreVersion(history, target!.id, { author: 'Rao', nowMs: 99 });
+  assert.equal(appended.ok, true);
+  assert.equal(appended.snapshot?.version, 6);
+  assert.equal(appended.snapshot?.label, 'Restored from v2');
+  assert.equal(appended.snapshot?.content, 'content 2');
+  assert.deepEqual(
+    appended.history.versions.map((version) => version.version),
+    [6, 5, 4, 3, 2, 1],
+  );
+  assert.equal(appended.history.head, appended.snapshot?.id);
+  assert.equal((await appendRestoreVersion(history, 'missing', { author: 'Rao' })).ok, false);
 });
 
 test('diffing two versions reports added and removed lines', () => {

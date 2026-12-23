@@ -31052,3 +31052,178 @@ html[data-app-palette="editorial-ink"] {
   }
 }
 
+/* IT personnel console: requests stay calm, technical details stay tucked away. */
+.it-ops-panel { display: grid; gap: 1rem; }
+.it-ops-actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.it-ops-password {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--action) 12%);
+}
+.it-ops-password strong { display: flex; align-items: center; gap: 0.4rem; }
+.it-ops-password code {
+  display: block; margin: 0.35rem 0; font-size: 1.05rem; letter-spacing: 0.06em; word-break: break-all;
+}
+.it-ops-password small { color: var(--muted); }
+.it-ops-request-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.65rem; }
+.it-ops-request {
+  border: 1px solid var(--border); border-radius: 12px; padding: 0.85rem 1rem; background: var(--surface);
+}
+.it-ops-request.is-pending { border-left: 3px solid var(--warning, #D49A3E); }
+.it-ops-request.is-approved { border-left: 3px solid var(--success, #43B581); }
+.it-ops-request.is-denied { border-left: 3px solid var(--danger, #E56B6F); }
+.it-ops-request-head { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+.it-ops-request p { margin: 0.35rem 0; }
+.it-ops-request-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.5rem; }
+.it-ops-request-actions input {
+  flex: 1 1 220px; min-height: 44px; padding: 0.5rem 0.75rem; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--canvas); color: var(--ink); font-size: 16px;
+}
+.it-ops-technical {
+  border: 1px dashed var(--border); border-radius: 12px; padding: 0.75rem 1rem; background: var(--surface-sunken, transparent);
+}
+.it-ops-technical summary { cursor: pointer; display: flex; align-items: center; gap: 0.4rem; font-weight: 600; }
+.it-ops-technical dl { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 0.45rem 1rem; margin: 0.75rem 0 0; }
+.it-ops-technical dt { font-weight: 600; }
+.it-ops-technical dd { margin: 0; color: var(--muted); }
+@media (max-width: 640px) {
+  .it-ops-technical dl { grid-template-columns: 1fr; }
+  .it-ops-technical dd { margin-bottom: 0.5rem; }
+}
+
+/* Locked export: quiet, explicit, and honest about what leaves the device. */
+.locked-export-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.25rem; }
+.locked-export-grid h3 { display: flex; align-items: center; gap: 0.4rem; margin: 0.4rem 0 0.5rem; }
+.locked-export-policy {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.4rem 0.75rem;
+  padding: 0.75rem; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 0.75rem;
+}
+.locked-export-policy label { display: flex; align-items: flex-start; gap: 0.45rem; font-size: 0.85rem; }
+.locked-export-policy small { display: block; color: var(--muted); font-size: 0.7rem; }
+.locked-export-password-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.locked-export-password-row input { flex: 1 1 180px; }
+.locked-export-generated {
+  display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+  padding: 0.5rem 0.7rem; border-radius: 10px; background: var(--surface-sunken, rgba(0,0,0,0.04));
+}
+.locked-export-generated code { font-size: 0.95rem; letter-spacing: 0.04em; word-break: break-all; }
+.locked-export-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.5rem 0; }
+.locked-export-preview {
+  max-height: 220px; overflow: auto; font-size: 0.72rem; padding: 0.75rem;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-sunken, rgba(0,0,0,0.04));
+  white-space: pre-wrap; word-break: break-word;
+}
+
+/* Mobile exam shell: the question comes before the question rail, and the rail
+   becomes a one-handed jump strip pinned above the home/gesture bar. */
+@media (max-width: 760px) {
+  .exam-screen .exam-layout-sidebar {
+    flex-direction: column;
+    min-height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .exam-screen .exam-right-main {
+    order: -1;
+    max-width: 100%;
+    padding: 10px 10px calc(84px + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }
+  .exam-screen .exam-question-area {
+    border-radius: 14px;
+    padding: 14px 12px;
+  }
+  .exam-screen .exam-header-container {
+    position: sticky;
+    top: 0;
+    z-index: 45;
+    padding-top: env(safe-area-inset-top);
+    background: var(--paper);
+  }
+  .exam-screen .exam-topbar.slim-unified-topbar {
+    min-height: 0;
+    padding: 6px 10px;
+    gap: 6px;
+    backdrop-filter: none;
+  }
+  .exam-screen .exam-topbar-integrity,
+  .exam-screen .exam-topbar-sync-status,
+  .exam-screen .exam-progress-strip {
+    display: none;
+  }
+  .exam-screen .exam-topbar-left .brand {
+    display: none;
+  }
+  .exam-screen .exam-topbar-title {
+    font-size: 13px;
+    line-height: 1.25;
+  }
+  .exam-screen .exam-topbar-center {
+    gap: 6px;
+  }
+  .exam-screen .exam-topbar-right {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    padding: 2px 16px 2px 0;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x;
+  }
+  .exam-screen .exam-topbar-right::-webkit-scrollbar {
+    display: none;
+  }
+  .exam-screen .exam-topbar-right > * {
+    flex: 0 0 auto;
+  }
+  .exam-screen .exam-left-sidebar {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 0;
+    z-index: 50;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    max-height: 38dvh;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border: 1px solid color-mix(in srgb, var(--line) 76%, #C9A87C 24%);
+    border-bottom: 0;
+    border-radius: 14px 14px 0 0;
+    background: color-mix(in srgb, var(--paper) 94%, #F1E3CC 6%);
+    box-shadow: 0 -12px 30px -22px rgba(40, 28, 12, 0.5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .exam-screen .exam-sidebar-nav-list {
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 6px;
+    padding: 0 0 4px;
+    touch-action: pan-x;
+    scroll-snap-type: x proximity;
+  }
+  .exam-screen .exam-sidebar-q-pill {
+    scroll-snap-align: start;
+    min-height: 40px;
+    white-space: nowrap;
+  }
+  .exam-screen .sq-nav-shell {
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .exam-screen .sq-section-tabs,
+  .exam-screen .sq-subtabs-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    touch-action: pan-x;
+  }
+  .exam-screen .answer-area textarea,
+  .exam-screen .exam-text-answer-wrap textarea,
+  .exam-screen .wy-textarea,
+  .exam-screen .exam-question-area input,
+  .exam-screen .exam-question-area select {
+    font-size: 16px;
+  }
+}
+

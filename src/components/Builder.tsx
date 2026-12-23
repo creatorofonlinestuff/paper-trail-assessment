@@ -184,6 +184,7 @@ import { autoRebalanceMarks, detectCommandTerm, markAwareGenerationBrief, valida
 import { MarkBudgetPanel } from './MarkBudgetPanel';
 import { QuestionBankTrainingPanel, type QuestionBankTrainingSettings } from './QuestionBankTrainingPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
+import { LockedExportDialog } from './LockedExportDialog';
 import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { canonicalize } from '../lib/versions/testVersionHistory';
 import {
@@ -3806,6 +3807,42 @@ export function Builder({
                   ]);
                   showToast(`Draft question (${draft.marks} marks) added. Review it before saving.`, 'success');
                 }}
+              />
+              <LockedExportDialog
+                testId={String((form as any)?.id || 'unsaved-draft')}
+                title={String((form as any)?.title || 'Untitled test')}
+                subject={String((form as any)?.subject_label || '')}
+                board={String((form as any)?.grade || (form as any)?.blueprint?.board || '')}
+                grade={String((form as any)?.grade || '')}
+                durationMinutes={Number((form as any)?.duration_minutes) || undefined}
+                instructions={String((form as any)?.instructions || '')}
+                questions={questions
+                  .filter((question) => question.question_type !== 'section' && question.question_type !== 'content')
+                  .map((question, index) => ({
+                    id: String((question as any).id || `q${index + 1}`),
+                    label: String(question.label || index + 1),
+                    prompt: String(question.prompt || ''),
+                    marks: Number(question.marks) || 0,
+                    questionType: String(question.question_type || 'long'),
+                    options: Array.isArray(question.options) ? question.options.map(String) : undefined,
+                    source: String(question.source || ''),
+                    stimulus: String((question as any).stimulus_text || ''),
+                    imageDataUrl: String((question as any).image_data_url || ''),
+                    answerKey: String((question as any).answer_key || ''),
+                    explanation: String((question as any).explanation || ''),
+                    criteria: (question as any).criteria,
+                  }))}
+                markscheme={questions
+                  .map((question) => String((question as any).answer_key || ''))
+                  .filter(Boolean)
+                  .join('\n\n')}
+                teacherNotes={String((form as any)?.teacher_notes || '')}
+                settings={{
+                  duration_minutes: (form as any)?.duration_minutes,
+                  grade: (form as any)?.grade,
+                  board: (form as any)?.blueprint?.board,
+                }}
+                metadata={{ subject: (form as any)?.subject_label, instructions: (form as any)?.instructions }}
               />
               <VersionHistoryDrawer
                 assessmentId={String((form as any)?.id || 'unsaved-draft')}

@@ -24,11 +24,12 @@ import { burrowsDelta, merkleRoot, stylometricDriftAdvisory } from '../lib/psych
 import { defaultSafeStorage, readSafeJson, writeSafeJson } from '../lib/storage/safeLocalStore';
 import { Button, Empty, Field, Notice } from './UI';
 import { AdminInvitesPanel, InviteRedeemCard } from './AdminInvitesPanel';
+import { ITOperationsPanel } from './ITOperationsPanel';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { createAdminRealtimeClient, publishAdminEvent, type AdminRealtimeStatus } from '../lib/adminRealtimeClient';
 import { getAuthHeaders } from '../lib/authHeaders';
 
-export type AdminSection = 'people' | 'appeals' | 'vault' | 'blind' | 'health';
+export type AdminSection = 'people' | 'appeals' | 'vault' | 'blind' | 'health' | 'it';
 
 export interface AdminPerson {
   userUid: string;
@@ -172,6 +173,7 @@ const SECTIONS: Array<{ id: AdminSection; label: string }> = [
   { id: 'vault', label: 'Exam vault' },
   { id: 'blind', label: 'Blind tests' },
   { id: 'health', label: 'Insights & health' },
+  { id: 'it', label: 'IT personnel' },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -885,7 +887,7 @@ function InsightsSection({ analytics }: { analytics: any }) {
               </p>
               <details>
                 <summary>How this is calculated</summary>
-                <code>weighted standard deviation over score bands (midpoints)</code>
+                <code>spread across score bands, weighted by each band's midpoint</code>
               </details>
             </article>
 
@@ -1398,6 +1400,12 @@ export function AdminWorkspace({
           )}
           {section === 'blind' && <BlindTestsSection />}
           {section === 'health' && <InsightsSection analytics={analytics} />}
+          {section === 'it' && (
+            <ITOperationsPanel
+              actorEmail={actor?.email || 'Administrator'}
+              actorRole={actor?.role || 'sub_admin'}
+            />
+          )}
 
           {outbox.length > 0 && (
             <section className="admin-ws-outbox">

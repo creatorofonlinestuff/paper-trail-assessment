@@ -5161,7 +5161,7 @@ function ExamAttempt({
             </div>
           </aside>
 
-          <main className="exam-right-main">
+          <div className="exam-right-main" role="region" aria-label="Question area">
             <section className="exam-question-area" style={{ width: '100%', maxWidth: 1180, margin: '0 auto' }}>
 
           <SectionQuestionNavigator
@@ -5859,7 +5859,7 @@ function ExamAttempt({
             <Empty title="This paper has no questions" text="Let your teacher know that the assessment needs questions." />
           )}
             </section>
-          </main>
+          </div>
         </div>
       )}
 

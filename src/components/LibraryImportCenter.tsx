@@ -442,7 +442,7 @@ export function LibraryImportCenter({
         <Upload size={26} />
         <strong>Drop CSV, JSON, past papers, syllabi, videos, or a whole folder here</strong>
         <p className="muted-copy">
-          Safeguards active: strict JSON schema checks, duplicate detection, untrusted filename sanitization, and CSV
+          Safeguards active: strict JSON structure checks, duplicate detection, untrusted filename sanitization, and CSV
           formula-injection protection (<code>= + - @</code>).
         </p>
         <div className="folder-upload-actions">
@@ -498,7 +498,7 @@ export function LibraryImportCenter({
         <div className="card">
           <div className="card-head-inline">
             <div>
-              <div className="eyebrow">STRICT SCHEMA &amp; PREVIEW BEFORE COMMIT</div>
+              <div className="eyebrow">STRICT STRUCTURE &amp; PREVIEW BEFORE COMMIT</div>
               <h3>Paste or review CSV / JSON assessments</h3>
             </div>
             <div className="segmented-inline">
@@ -724,7 +724,7 @@ export function LibraryImportCenter({
                     <tr>
                       <th>Keep</th>
                       <th>File (sanitized)</th>
-                      <th>AI / Heuristic Detection</th>
+                      <th>AI / Rule-Based Detection</th>
                       <th>Category</th>
                       <th>Subject</th>
                       <th>Year</th>

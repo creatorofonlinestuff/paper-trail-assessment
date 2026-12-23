@@ -1,16 +1,1 @@
-{
-  "src/components/AdminWorkspace.tsx::standard deviation": 1,
-  "src/components/AssessmentConfigExportModal.tsx::schema": 1,
-  "src/components/BoardInteropPanel.tsx::deterministic": 1,
-  "src/components/DiagramStudio.tsx::deterministic": 2,
-  "src/components/exam/AdaptiveExamRunner.tsx::deterministic": 1,
-  "src/components/LearningRecoveryConsole.tsx::deterministic": 2,
-  "src/components/LibraryImportCenter.tsx::heuristic": 1,
-  "src/components/LibraryImportCenter.tsx::schema": 2,
-  "src/components/LiveProctoringConsole.tsx::deterministic": 1,
-  "src/components/NextTierPreview.tsx::deterministic": 1,
-  "src/components/QuestionBankManager.tsx::deterministic": 3,
-  "src/components/QuestionStudioPanel.tsx::deterministic": 1,
-  "src/components/TeacherPortal.tsx::deterministic": 1,
-  "src/components/VersionHistoryDrawer.tsx::idempotent": 1
-}
+{}

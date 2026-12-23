@@ -67,7 +67,7 @@ export function BoardInteropPanel() {
             <GraduationCap size={13} /> MULTI-BOARD CURRICULUM ENGINE
           </div>
           <h2>One score, every board</h2>
-          <p>IB MYP A–D, IB DP, AP, IGCSE and custom boards share one deterministic aggregation pipeline.</p>
+          <p>IB MYP A–D, IB DP, AP, IGCSE and custom boards share one consistent aggregation pipeline.</p>
         </div>
         <Badge tone={result.grade ? 'success' : 'neutral'}>
           <BadgeCheck size={11} /> {board.name}: {result.grade}

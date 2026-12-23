@@ -965,6 +965,23 @@ export const customBoards = pgTable('custom_boards', {
   index('custom_boards_owner_updated_idx').on(table.ownerUid, table.updatedAt),
 ]);
 
+export const exportAccessRequests = pgTable('export_access_requests', {
+  id: text('id').primaryKey(),
+  testId: text('test_id').notNull(),
+  testTitle: text('test_title').notNull().default(''),
+  requesterUid: text('requester_uid').notNull(),
+  requesterName: text('requester_name').notNull().default(''),
+  contact: text('contact').notNull().default(''),
+  reason: text('reason').notNull().default(''),
+  status: text('status').notNull().default('pending'),
+  historyJson: jsonb('history_json').$type<unknown[]>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('export_access_requests_status_idx').on(table.status, table.createdAt),
+  index('export_access_requests_requester_idx').on(table.requesterUid, table.createdAt),
+]);
+
 export const peerReviewAssignments = pgTable('peer_review_assignments', {
   id: uuid('id').primaryKey().defaultRandom(),
   assessmentId: uuid('assessment_id').notNull(),

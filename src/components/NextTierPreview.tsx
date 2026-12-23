@@ -771,7 +771,7 @@ export function NextTierPreview() {
             <div className="section-card" key={sample.title}>
               <div className="section-heading">
                 <div>
-                  <div className="eyebrow">DETERMINISTIC GRADING RECONCILIATION</div>
+                  <div className="eyebrow">CONSISTENT GRADING REVIEW</div>
                   <h2>{sample.title}</h2>
                   <p>{sample.note}</p>
                 </div>

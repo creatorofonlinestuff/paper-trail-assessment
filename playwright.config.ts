@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// PAPERTRAIL_E2E_PORT lets a second instance run beside another dev server
+// (PORT selects the HTTP port and HMR_PORT the Vite hot-reload port).
+const port = String(process.env.PAPERTRAIL_E2E_PORT || process.env.PORT || '3000');
+const baseURL = process.env.PLAYWRIGHT_BASE_URL || `http://localhost:${port}`;
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 90_000,
@@ -9,7 +14,7 @@ export default defineConfig({
   retries: 0,
   reporter: [['list']],
   use: {
-    baseURL: 'http://localhost:3000',
+    baseURL,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'off',
@@ -17,7 +22,7 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
     command: 'npm run dev',
-    url: 'http://localhost:3000',
+    url: baseURL,
     reuseExistingServer: true,
     timeout: 120_000,
   },

@@ -297,10 +297,10 @@ export function LiveProctoringConsole({ assessmentTitle = 'Biology Paper 2 · Ce
             <div>
               <div className="eyebrow"><WifiOff size={12} /> RECONNECT PLAN</div>
               <p className="muted small-note" style={{ margin: '6px 0' }}>
-                Attempt 3 waits <strong>{reconnect.delayMs} ms</strong> (deterministic PCG64 jitter) and replays{' '}
+                Attempt 3 waits <strong>{reconnect.delayMs} ms</strong> (repeatable jitter) and replays{' '}
                 <strong>{reconnect.frames.length}</strong> missed frame{reconnect.frames.length === 1 ? '' : 's'} from the persisted log.
               </p>
-              <Disclosure summary="Why the reconnect is deterministic">
+              <Disclosure summary="Why the reconnect is repeatable">
                 <p>
                   Backoff is <code>min(max, base·2^attempt) · (1 + 0.3·PCG64(seed:attempt))</code>. The frame log lives in
                   safeLocalStore, so a reload or a dead Wi-Fi window replays exactly the missed events - no duplicates,

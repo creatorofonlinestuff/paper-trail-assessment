@@ -206,7 +206,7 @@ export function AdaptiveExamRunner() {
             <Brain size={13} /> ADAPTIVE STUDENT EXAM RUNNER
           </div>
           <h2>Live timed session · server-side grading</h2>
-          <p>PCG64 variants, deterministic SVG, KL item routing and POMDP hints - answer keys never reach this page.</p>
+          <p>Personalised variants, precise SVG figures, adaptive item routing and smart hints - answer keys never reach this page.</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <Badge tone={view?.submitted ? 'success' : view ? 'accent' : 'neutral'}>

@@ -626,6 +626,21 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
           created_at TIMESTAMP NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
+        `CREATE TABLE IF NOT EXISTS export_access_requests (
+          id TEXT PRIMARY KEY,
+          test_id TEXT NOT NULL,
+          test_title TEXT NOT NULL DEFAULT '',
+          requester_uid TEXT NOT NULL,
+          requester_name TEXT NOT NULL DEFAULT '',
+          contact TEXT NOT NULL DEFAULT '',
+          reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending',
+          history_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS export_access_requests_status_idx ON export_access_requests(status, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS export_access_requests_requester_idx ON export_access_requests(requester_uid, created_at DESC);`,
         `CREATE UNIQUE INDEX IF NOT EXISTS peer_review_assignments_submission_reviewer_idx ON peer_review_assignments(submission_id, reviewer_uid);`,
         `CREATE INDEX IF NOT EXISTS peer_review_assignments_assessment_idx ON peer_review_assignments(assessment_id, status);`,
         `CREATE INDEX IF NOT EXISTS peer_review_assignments_reviewer_idx ON peer_review_assignments(reviewer_uid, status);`,

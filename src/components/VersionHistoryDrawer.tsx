@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CloudOff, CloudUpload, GitCompare, History, RotateCcw, Save, ShieldCheck } from 'lucide-react';
 import {
   acknowledgeDeltas,
+  appendRestoreVersion,
   createSyncDelta,
   loadDeltaOutbox,
   loadVersionHistory,
@@ -106,15 +107,23 @@ export function VersionHistoryDrawer({
     }
   };
 
-  const restore = (version: TestVersionSnapshot) => {
+  const restore = async (version: TestVersionSnapshot) => {
     const restored = restoreTestVersion(history, version.id);
     if (!restored.ok || restored.content == null) {
       setNotice(restored.error || 'Could not restore that version.');
       return;
     }
+    const appended = await appendRestoreVersion(history, version.id, { author: authorName });
+    if (appended.ok && persistVersionHistory(appended.history).ok) {
+      setHistory(appended.history);
+    }
     onRestore(restored.content, version);
     setPreview(null);
-    setNotice(`Restored version ${version.version}. The newer version is still in history.`);
+    setNotice(
+      appended.ok && appended.snapshot
+        ? `Restored v${version.version} as v${appended.snapshot.version}. Every newer version is still in history.`
+        : `Restored version ${version.version}. The newer version is still in history.`,
+    );
   };
 
   const queueSync = async () => {
@@ -295,7 +304,7 @@ export function VersionHistoryDrawer({
                 <p>
                   Each snapshot is content-addressed with SHA-256 and linked to its parent. Content is split with
                   Rabin content-defined chunking, so unchanged chunks are shared across versions. Identical saves are
-                  deduplicated. Sync deltas merge by id (commutative and idempotent) and acknowledgement only moves
+                  deduplicated. Sync deltas merge by id (order-independent and safe to repeat) and acknowledgement only moves
                   forward.
                 </p>
               </div>
@@ -333,7 +342,7 @@ export function VersionHistoryDrawer({
                         <Button type="button" variant="quiet" onClick={() => setPreview(version)}>
                           <GitCompare size={12} /> Compare
                         </Button>
-                        <Button type="button" variant="secondary" onClick={() => restore(version)}>
+                        <Button type="button" variant="secondary" onClick={() => void restore(version)}>
                           <RotateCcw size={12} /> Restore
                         </Button>
                       </div>
@@ -455,7 +464,7 @@ export function VersionHistoryDrawer({
               <Button type="button" variant="secondary" onClick={() => setPreview(null)}>
                 Close
               </Button>
-              <Button type="button" onClick={() => restore(preview)}>
+              <Button type="button" onClick={() => void restore(preview)}>
                 <RotateCcw size={13} /> Restore v{preview.version}
               </Button>
             </div>

@@ -2368,7 +2368,7 @@ function Grader({
                   variant="secondary"
                   disabled={wholePaperBusy || !gradableQuestions.length}
                   onClick={() => gradeEntirePaperOffline(false)}
-                  title="Zero-API deterministic check for objective items and provisional rubric feedback for short answers"
+                  title="Instant on-device check for objective items and provisional rubric feedback for short answers"
                 >
                   <CheckCircle2 size={15} />
                   Grade offline (local)

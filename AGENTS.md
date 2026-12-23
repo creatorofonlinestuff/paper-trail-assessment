@@ -510,6 +510,38 @@ update the matching section above too.
   `src/lib/uiJargonGuard.test.ts`. Update the baseline only for pre-existing copy with
   `UPDATE_UI_JARGON_BASELINE=1`.
 
+- Generation integrity: `src/lib/generation/paperIntegrity.ts` enforces the exact requested question
+  count, semantic near-duplicate rejection, history/clone avoidance and an off-subject cliché guard;
+  `normalizePaperQuestions` is applied in `/api/ai/generate-custom-exam` and
+  `geminiClient.generateCustomExamPaper`. `CustomExamGeneratorModal` now has a Questions field.
+  Verify: `npx tsx --test src/lib/generation/paperIntegrity.test.ts src/lib/customExamGeneratorEngine.test.ts`.
+- One-line prompt expander: `src/server/promptExpander.ts` performs word-level intent analysis
+  (difficulty, grade, board, subject, cognitive verbs) into a structured directive, exposed at
+  `POST /api/ai/expand-prompt` and injected into custom paper generation; `expandPaletteMood` feeds
+  concrete cues into `/api/ai/recommend-palettes`. Verify: `npx tsx --test src/server/promptExpander.test.ts`.
+- Append-only restore: `appendRestoreVersion` in `src/lib/versions/testVersionHistory.ts` records a
+  restore as a new head (`Restored from vN`) and never deletes versions in between; the
+  `VersionHistoryDrawer` persists it before applying the old content.
+  Verify: `npx tsx --test src/lib/versions/testVersionHistory.test.ts`.
+- Locked exports: `src/lib/security/lockedExport.js` style module at `src/lib/security/lockedExport.ts`
+  (AES-GCM-256 + PBKDF2-SHA256 in the browser, selectable export policy, unambiguous password
+  generator, no password or hash stored). Teacher UI: `LockedExportDialog.tsx` in the Builder.
+  Admin requests: table `export_access_requests` (schema v11), `src/db/exportAccessRepositories.ts`,
+  routes `src/server/exportAccessRoutes.ts`, IT tab `ITOperationsPanel.tsx`. A decision is final for
+  that admin; only a different admin can supersede it. Request spam is rate-limited per test and
+  globally. Verify: `npx tsx --test src/lib/security/lockedExport.test.ts src/server/exportAccessRoutes.test.ts`.
+- Mobile exam shell: the final CSS block keeps the question above the question rail on phones and
+  pins the rail as a safe-area-aware jump strip; the nested exam `<main>` is now a labelled region.
+  Verify: `npx playwright test e2e/mobile-exam.spec.ts` at 390x844, 360x800 and 412x915
+  (above-the-fold, zero overflow, zero Axe violations).
+- Diagram draft fallback: `src/lib/builder/diagramDraft.ts` turns a one-line description into an
+  editable `DiagramSpec` when the AI planner is unavailable or returns a bad shape; `DiagramStudio`
+  always ends with a usable figure. Verify: `npx tsx --test src/lib/builder/diagramDraft.test.ts`.
+- Zero-jargon baseline is now empty (`src/lib/uiJargonBaseline.json` = `{}`); all previous legacy
+  entries were rewritten in plain English. Verify: `npx tsx --test src/lib/uiJargonGuard.test.ts`.
+- Playwright port override: `PAPERTRAIL_E2E_PORT` (or `PORT`) selects the E2E base URL so a second
+  instance can run beside another dev server; default remains 3000.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

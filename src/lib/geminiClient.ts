@@ -18,7 +18,9 @@ import {
   synthesizeCustomExamPaper,
   type CustomExamGenParams,
   type GeneratedCustomExam,
+  type GeneratedExamQuestion,
 } from './customExamGeneratorEngine';
+import { normalizePaperQuestions } from './generation/paperIntegrity';
 
 function buildSmartOfflineLearningFallback(body: Record<string, unknown>, reason: string) {
   const task = String(body?.task || '');
@@ -1179,8 +1181,24 @@ export async function generateCustomExamPaper(
       trainingExamples?: any[];
     },
 ): Promise<{ paper: GeneratedCustomExam; offlineFallback?: boolean }> {
+  const requestedCount = Math.round(Number(params.questionCount) || 0);
+  const finalize = (paper: GeneratedCustomExam): GeneratedCustomExam => {
+    if (requestedCount <= 0) return paper;
+    const pool = synthesizeCustomExamPaper({ ...params, questionCount: Math.min(40, requestedCount + 4) })
+      .sections.flatMap((section) => section.questions)
+      .filter((question) => Boolean(question.prompt));
+    let poolIndex = 0;
+    const normalized = normalizePaperQuestions<GeneratedExamQuestion, GeneratedCustomExam>(paper, {
+      expectedCount: Math.min(40, requestedCount),
+      subject: params.subjectAndTopics,
+      avoidPrompts: (params.baseAssessment?.questions || []).map((question) => String(question?.prompt || '')),
+      fill: () => pool[poolIndex++] || null,
+    });
+    return { ...normalized.paper, integrity: normalized.report };
+  };
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { paper: synthesizeCustomExamPaper(params), offlineFallback: true };
+    return { paper: finalize(synthesizeCustomExamPaper(params)), offlineFallback: true };
   }
   try {
     const authHeader = await getOptionalAuthHeader();
@@ -1192,14 +1210,14 @@ export async function generateCustomExamPaper(
     const payload = await response.json().catch(() => ({}));
     if (response.ok && payload?.paper?.sections?.length) {
       return {
-        paper: payload.paper as GeneratedCustomExam,
+        paper: finalize(payload.paper as GeneratedCustomExam),
         offlineFallback: Boolean(payload.offlineFallback),
       };
     }
   } catch {
     // Fall back to deterministic exam synthesizer when network/server is unavailable
   }
-  return { paper: synthesizeCustomExamPaper(params), offlineFallback: true };
+  return { paper: finalize(synthesizeCustomExamPaper(params)), offlineFallback: true };
 }
 
 

@@ -174,7 +174,7 @@ export function QuestionStudioPanel({
                 onChange={(event) => commitPrompt({ marks: Math.max(0, Number(event.target.value) || 0) })}
               />
             </Field>
-            <Field label="Difficulty seed (deterministic variants)">
+            <Field label="Difficulty seed (repeatable variants)">
               <input
                 value={state.prompt.difficultySeed}
                 readOnly

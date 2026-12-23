@@ -416,10 +416,10 @@ export function QuestionBankManager({
     <div className="page-stack qbank-shell">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">CURRICULUM BANK &amp; DETERMINISTIC ADAPTIVE ENGINE</div>
+          <div className="eyebrow">CURRICULUM BANK &amp; ADAPTIVE ENGINE</div>
           <h1>TEA Question Bank Manager</h1>
           <p>
-            Categorize items by TEA learning standards, gate quality through Draft → Approved review, tag distractor misconceptions, and audit deterministic adaptive selection.
+            Categorize items by TEA learning standards, gate quality through Draft → Approved review, tag distractor misconceptions, and audit rule-based adaptive selection.
           </p>
         </div>
         <div className="qbank-head-actions">
@@ -899,7 +899,7 @@ export function QuestionBankManager({
       {subTab === 'simulator' && (
         <div className="qbank-sim-layout">
           <section className="section-card">
-            <div className="eyebrow">DETERMINISTIC SELECTION INSPECTOR (NO LLM IN DECISION LOOP)</div>
+            <div className="eyebrow">RULE-BASED SELECTION INSPECTOR (NO AI IN THE DECISION LOOP)</div>
             <h2 style={{ margin: '4px 0 6px' }}>Audit adaptive selection &amp; policy on your approved bank</h2>
             <p className="muted" style={{ margin: '0 0 14px', fontSize: 13 }}>
               Draft and Retired items are strictly excluded. Adjust per-session behavioural signals below to verify how target success <code>p*</code> and item utility respond without labeling students.

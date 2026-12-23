@@ -58,6 +58,7 @@ export function CustomExamGeneratorModal({
   const [subjectAndTopics, setSubjectAndTopics] = useState('');
   const [totalMarks, setTotalMarks] = useState(40);
   const [durationMinutes, setDurationMinutes] = useState(60);
+  const [questionCount, setQuestionCount] = useState(8);
   const [difficulty, setDifficulty] = useState<'Standard' | 'Rigorous / Honors'>('Standard');
   const [mixMcq, setMixMcq] = useState(true);
   const [mixStructured, setMixStructured] = useState(true);
@@ -91,6 +92,8 @@ export function CustomExamGeneratorModal({
       if (Number(initialBaseAssessment.duration_minutes) > 0) {
         setDurationMinutes(Math.max(10, Math.min(240, Math.round(Number(initialBaseAssessment.duration_minutes)))));
       }
+      const baseCount = Number(initialBaseAssessment.question_count ?? initialBaseAssessment.questionCount);
+      if (baseCount > 0) setQuestionCount(Math.max(1, Math.min(40, Math.round(baseCount))));
       const prog = String(initialBaseAssessment.ib_programme || '').toLowerCase();
       if (prog.includes('dp')) setBoard('IB DP');
       else if (prog.includes('ap')) setBoard('AP');
@@ -160,6 +163,7 @@ export function CustomExamGeneratorModal({
         subjectAndTopics: subjectAndTopics.trim() || basePayload?.subject || 'Core Academic Topics',
         totalMarks: Math.max(10, Math.min(200, Math.round(Number(totalMarks) || 40))),
         durationMinutes: Math.max(10, Math.min(240, Math.round(Number(durationMinutes) || 60))),
+        questionCount: Math.max(1, Math.min(40, Math.round(Number(questionCount) || 8))),
         difficulty,
         questionMix: {
           mcq: mixMcq,
@@ -209,6 +213,11 @@ export function CustomExamGeneratorModal({
           setError(`Variant rigor check failed. ${variantAuditSummary(report)}`);
           return;
         }
+      }
+
+      if (paper.integrity && !paper.integrity.ok) {
+        setError(`Paper integrity check failed. ${paper.integrity.issues.join(' ')}`);
+        return;
       }
 
       const builderDraft = convertGeneratedExamToBuilderDraft(paper, {
@@ -341,6 +350,8 @@ export function CustomExamGeneratorModal({
                     if (label) setSubjectAndTopics(label);
                     if (Number(found.total_marks) > 0) setTotalMarks(Number(found.total_marks));
                     if (Number(found.duration_minutes) > 0) setDurationMinutes(Number(found.duration_minutes));
+                    const count = Number(found.question_count ?? found.questionCount);
+                    if (count > 0) setQuestionCount(Math.max(1, Math.min(40, Math.round(count))));
                   }
                 }}
               >
@@ -394,6 +405,16 @@ export function CustomExamGeneratorModal({
                     max={240}
                     value={durationMinutes}
                     onChange={(e) => setDurationMinutes(Number(e.target.value) || 60)}
+                  />
+                </label>
+                <label>
+                  <span>Questions</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    value={questionCount}
+                    onChange={(e) => setQuestionCount(Math.max(1, Math.min(40, Number(e.target.value) || 8)))}
                   />
                 </label>
               </div>

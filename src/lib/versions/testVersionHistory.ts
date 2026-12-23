@@ -228,6 +228,44 @@ export function restoreTestVersion(
   return { ok: true, content: match.content, version: match };
 }
 
+/**
+ * Restoring is a new versioned event, never a rewind.
+ *
+ * The restored snapshot is appended as a fresh head that points at the old
+ * content, so versions newer than the restore target stay in the history and
+ * a mistaken restore can itself be restored.
+ */
+export async function appendRestoreVersion(
+  history: TestVersionHistory,
+  versionId: string,
+  input: { author: string; nowMs?: number },
+): Promise<{ ok: boolean; history: TestVersionHistory; snapshot?: TestVersionSnapshot; error?: string }> {
+  const match = history.versions.find((version) => version.id === versionId);
+  if (!match) {
+    return { ok: false, history, error: 'That version is no longer in the local history.' };
+  }
+  const head = history.versions.find((version) => version.id === history.head) || history.versions[0] || null;
+  const snapshot = await createTestVersion({
+    assessmentId: history.assessmentId,
+    version: (history.versions[0]?.version || 0) + 1,
+    content: match.content,
+    author: input.author,
+    label: `Restored from v${match.version}`,
+    parentHash: head?.merkleRoot || '',
+    nowMs: input.nowMs,
+  });
+  return {
+    ok: true,
+    snapshot,
+    history: {
+      assessmentId: history.assessmentId,
+      versions: [snapshot, ...history.versions].slice(0, MAX_VERSIONS),
+      head: snapshot.id,
+      updatedAtMs: snapshot.createdAtMs,
+    },
+  };
+}
+
 /** Line diff with bounded LCS so a 10k-line paper cannot freeze the UI. */
 export function summarizeVersionDiff(from: string, to: string): {
   added: number;

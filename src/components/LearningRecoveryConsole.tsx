@@ -211,7 +211,7 @@ export function LearningRecoveryConsole() {
             <GitBranch size={13} /> PREREQUISITE-AWARE RECOVERY
           </div>
           <h2>BKT remediation and printable OMR in one console</h2>
-          <p>Shapley credit finds the bottleneck, BKT updates as you record responses, and the print run is deterministic.</p>
+          <p>Shapley credit finds the bottleneck, BKT updates as you record responses, and the print run is repeatable.</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <Badge tone={cycles.length ? 'danger' : 'success'}>
@@ -313,7 +313,7 @@ export function LearningRecoveryConsole() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
             <StatTile label="Questions" value={booklet.questionCount} hint={`${booklet.sections.length} sections`} tone="accent" />
             <StatTile label="Total marks" value={booklet.totalMarks} hint={`${booklet.durationMinutes} minutes`} />
-            <StatTile label="Seed" value={<span style={{ fontSize: 11, fontFamily: 'monospace' }}>{booklet.seed.slice(0, 10)}</span>} hint="PCG64 deterministic" />
+            <StatTile label="Seed" value={<span style={{ fontSize: 11, fontFamily: 'monospace' }}>{booklet.seed.slice(0, 10)}</span>} hint="Repeatable booklet seed" />
             <StatTile label="Warnings" value={booklet.warnings.length} tone={booklet.warnings.length ? 'warning' : 'success'} />
           </div>
 

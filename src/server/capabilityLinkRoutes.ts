@@ -24,6 +24,13 @@ import {
   toPublicCapabilityLink,
   type CapabilityLinkStore,
 } from '../lib/security/capabilityLinkStore.ts';
+import {
+  claimSeat,
+  computeSeatFingerprint,
+  readSeatCookie,
+  serializeSeatCookie,
+  type SeatBinding,
+} from '../lib/security/seatLockSession.ts';
 
 export interface CapabilityActorProfile {
   role: string;
@@ -92,20 +99,94 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
       return { role: String(user?.role || 'student'), isAdmin: Boolean((user as any)?.isAdmin) };
     });
 
-  async function resolveForActor(uid: string, pathOrUrl: string) {
-    if (!uid) return { ok: false as const };
-    const resolved = resolvePolymorphicLink({ pathOrUrl, secret: secret.secret, nowMs: now() });
+  interface ResolveContext {
+    uid: string;
+    pathOrUrl: string;
+    cookieHeader?: string;
+    fingerprintHash?: string;
+    seatLabel?: string;
+  }
+
+  async function resolveForActor(context: ResolveContext) {
+    const resolved = resolvePolymorphicLink({
+      pathOrUrl: context.pathOrUrl,
+      secret: secret.secret,
+      nowMs: now(),
+    });
     if (!resolved.ok) return { ok: false as const };
     const record = await options.store.findByNonce(resolved.payload.nonce);
     if (!record) return { ok: false as const };
     if (!capabilityTokenMatchesHash(resolved.token, record.tokenHash)) return { ok: false as const };
     if (record.revokedAtMs !== null) return { ok: false as const };
     if (record.expiresAtMs <= now() || record.notBeforeMs > now()) return { ok: false as const };
-    if (!authorizeCapabilityPayload(resolved.payload, { userId: uid }).ok) return { ok: false as const };
     if (record.boundUserId && record.boundUserId !== resolved.payload.boundUserId) {
       return { ok: false as const };
     }
+
+    if (resolved.payload.boundUserId) {
+      if (!context.uid) return { ok: false as const };
+      if (!authorizeCapabilityPayload(resolved.payload, { userId: context.uid }).ok) {
+        return { ok: false as const };
+      }
+      return { ok: true as const, payload: resolved.payload, record };
+    }
+
+    if (record.allowGuestSeat) {
+      const fingerprintHash = String(context.fingerprintHash ?? '');
+      if (!fingerprintHash) return { ok: false as const };
+      const existing: SeatBinding | null = record.seatClaimedAtMs
+        ? {
+            linkNonce: record.nonce,
+            seatId: record.seatId ?? '',
+            fingerprintHash: record.seatFingerprintHash ?? '',
+            claimedAtMs: record.seatClaimedAtMs,
+            generation: record.seatGeneration,
+          }
+        : null;
+      const claim = claimSeat({
+        linkNonce: record.nonce,
+        fingerprintHash,
+        existing,
+        presentedCookie: context.cookieHeader ? readSeatCookie(context.cookieHeader) : null,
+        secret: secret.secret,
+        nowMs: now(),
+        expiresAtMs: record.expiresAtMs,
+        generation: record.seatGeneration,
+      });
+      if (!claim.ok) return { ok: false as const };
+      if (claim.firstClaim) {
+        const claimed = await options.store.claimSeat({
+          nonce: record.nonce,
+          fingerprintHash,
+          seatId: claim.seat.seatId,
+          seatLabel: String(context.seatLabel ?? '').slice(0, 120) || 'Student device',
+        });
+        if (!claimed) return { ok: false as const };
+      }
+      return {
+        ok: true as const,
+        payload: resolved.payload,
+        record,
+        seatCookie: serializeSeatCookie(claim.cookie, {
+          maxAgeSeconds: Math.max(60, Math.floor((record.expiresAtMs - now()) / 1000)),
+        }),
+      };
+    }
+
+    if (!context.uid) return { ok: false as const };
+    if (!authorizeCapabilityPayload(resolved.payload, { userId: context.uid }).ok) {
+      return { ok: false as const };
+    }
     return { ok: true as const, payload: resolved.payload, record };
+  }
+
+  function fingerprintFromRequest(req: AuthedRequest): string {
+    return computeSeatFingerprint({
+      userAgent: String(req.headers['user-agent'] ?? ''),
+      acceptLanguage: String(req.headers['accept-language'] ?? ''),
+      platform: String((req.headers as any)['sec-ch-ua-platform'] ?? ''),
+      timezone: String((req.headers as any)['x-timezone'] ?? ''),
+    });
   }
 
   app.post('/api/capability-links', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -142,7 +223,17 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
 
       const explicitBound = str(body.boundUserId);
       const seatHash = str(body.seatHash, 256);
-      const boundUserId = explicitBound || target.studentId || uid;
+      const allowGuestSeat = Boolean(body.allowGuestSeat);
+      if (allowGuestSeat && !manager) {
+        res.status(403).json({ ok: false, error: 'Only a teacher or admin can create a guest seat link.' });
+        return;
+      }
+      if (allowGuestSeat && (explicitBound || target.studentId)) {
+        res.status(422).json({ ok: false, error: 'A guest-seat link cannot also be locked to an account.' });
+        return;
+      }
+      const boundUserId =
+        explicitBound || target.studentId || (allowGuestSeat ? undefined : uid);
       if (!manager && boundUserId !== uid) {
         res.status(403).json({ ok: false, error: 'Students can only mint links for themselves.' });
         return;
@@ -172,6 +263,7 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
         target,
         boundUserId,
         seatHash: seatHash || null,
+        allowGuestSeat,
         notBeforeMs: minted.notBeforeMs,
         expiresAtMs: minted.expiresAtMs,
       });
@@ -184,8 +276,9 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
           url: minted.url,
           nonce: minted.nonce,
           expiresAtIso: new Date(minted.expiresAtMs).toISOString(),
-          boundUserId,
+          boundUserId: boundUserId ?? null,
           seatLocked: Boolean(seatHash),
+          guestSeatAllowed: allowGuestSeat,
         },
       });
     } catch (error: any) {
@@ -220,6 +313,25 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
     }
   });
 
+  app.post('/api/capability-links/:id/reset-seat', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const id = str(req.params.id, 64);
+      if (!UUID_PATTERN.test(id) && !/^link-\d+$/.test(id)) {
+        res.status(400).json({ ok: false, error: 'A link id is required.' });
+        return;
+      }
+      const profile = await resolveActorProfile(String(req.uid || ''));
+      const reset = await options.store.resetSeat(id, String(req.uid || ''), profile.isAdmin);
+      if (!reset) {
+        res.status(404).json({ ok: false, error: 'Link not found.' });
+        return;
+      }
+      res.json({ ok: true, reset: true });
+    } catch (error: any) {
+      res.status(500).json({ ok: false, error: error?.message || 'Could not reset the seat.' });
+    }
+  });
+
   app.get(
     '/api/resolve-link',
     (_req, res, next) => {
@@ -229,12 +341,21 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
     attachOptionalActor,
     async (req: AuthedRequest, res: Response) => {
       try {
-        const pathOrUrl = str(req.query.path ?? req.query.url ?? req.query.token, 2048);        const resolved = pathOrUrl
-          ? await resolveForActor(String(req.uid || ''), pathOrUrl)
+        const pathOrUrl = str(req.query.path ?? req.query.url ?? req.query.token, 2048);
+        const resolved = pathOrUrl
+          ? await resolveForActor({
+              uid: String(req.uid || ''),
+              pathOrUrl,
+              cookieHeader: req.headers.cookie,
+              fingerprintHash: fingerprintFromRequest(req),
+            })
           : ({ ok: false } as const);
         if (!resolved.ok) {
           res.status(404).json({ ok: false, error: 'This link is not available.' });
           return;
+        }
+        if ('seatCookie' in resolved && resolved.seatCookie) {
+          res.setHeader('Set-Cookie', resolved.seatCookie);
         }
         res.json({
           ok: true,
@@ -257,10 +378,19 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
     attachOptionalActor,
     async (req: AuthedRequest, res: Response) => {
       try {
-        const resolved = await resolveForActor(String(req.uid || ''), req.path);
+        const resolved = await resolveForActor({
+          uid: String(req.uid || ''),
+          pathOrUrl: req.path,
+          cookieHeader: req.headers.cookie,
+          fingerprintHash: fingerprintFromRequest(req),
+          seatLabel: String(req.headers['user-agent'] ?? '').slice(0, 120),
+        });
         if (!resolved.ok) {
           res.status(404).type('html').send(NEUTRAL_PAGE);
           return;
+        }
+        if ('seatCookie' in resolved && resolved.seatCookie) {
+          res.setHeader('Set-Cookie', resolved.seatCookie);
         }
         const target = resolved.payload.target;
         const params = new URLSearchParams({

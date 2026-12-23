@@ -49,6 +49,13 @@ export interface AdaptiveRouteDeps {
   random?: () => number;
   /** Schema v15 cold start: seed item calibration before the first adaptive session. */
   ensureCalibration?: (assessmentId: string) => Promise<void>;
+  /** Schema v17 root-cause pivot: redirect practice to the weakest prerequisite. */
+  resolveRootCause?: (input: { topicId: string; studentUid: string }) => Promise<{
+    topicId: string;
+    title: string;
+    mastery: number;
+    path: string[];
+  } | null>;
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -117,12 +124,25 @@ export function createAdaptivePracticeRoutes(deps: AdaptiveRouteDeps) {
       const termId = typeof body.termId === 'string' ? body.termId.trim().slice(0, 64) : '';
       const curriculumTopicId =
         typeof body.topicId === 'string' ? body.topicId.trim().slice(0, 64) : '';
+      const rootCause =
+        curriculumTopicId && deps.resolveRootCause
+          ? await deps.resolveRootCause({ topicId: curriculumTopicId, studentUid: actor.uid })
+          : null;
+      const effectiveTopicId =
+        rootCause && rootCause.topicId !== curriculumTopicId ? rootCause.topicId : curriculumTopicId;
       const eligible = await deps.store.listEligibleItems(assessmentId);
-      const pool = eligible.filter(
-        (item) =>
-          (!termId || item.termId === termId) &&
-          (!curriculumTopicId || item.curriculumTopicId === curriculumTopicId),
-      );
+      const filterPool = (topicId: string) =>
+        eligible.filter(
+          (item) =>
+            (!termId || item.termId === termId) &&
+            (!topicId || item.curriculumTopicId === topicId),
+        );
+      let pool = filterPool(effectiveTopicId);
+      let pivot = rootCause;
+      if (!pool.length && effectiveTopicId !== curriculumTopicId) {
+        pool = filterPool(curriculumTopicId);
+        pivot = null;
+      }
       if (!pool.length) {
         return {
           status: 404,
@@ -174,7 +194,14 @@ export function createAdaptivePracticeRoutes(deps: AdaptiveRouteDeps) {
       const current = selection.item
         ? pool.find((item) => item.itemId === selection.item!.id) ?? null
         : null;
-      return { status: 201, body: { ok: true, session: toStudentSession(session, current) } };
+      return {
+        status: 201,
+        body: {
+          ok: true,
+          session: toStudentSession(session, current),
+          ...(pivot ? { rootCause: pivot } : {}),
+        },
+      };
     },
 
     /** POST /api/adaptive/answer */

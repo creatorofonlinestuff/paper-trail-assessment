@@ -22,6 +22,7 @@ export interface MintedProtectedLink {
   expiresAtIso: string;
   boundUserId: string | null;
   seatLocked: boolean;
+  guestSeatAllowed?: boolean;
 }
 
 export interface ProtectedLinkSummary {
@@ -31,6 +32,9 @@ export interface ProtectedLinkSummary {
   target: ProtectedLinkTarget;
   boundUserId: string | null;
   seatLocked: boolean;
+  guestSeatAllowed: boolean;
+  seatClaimedAtIso: string | null;
+  seatLabel: string | null;
   status: ProtectedLinkStatus;
   notBeforeIso: string;
   expiresAtIso: string;
@@ -84,6 +88,7 @@ export async function mintProtectedLink(
     expiresInMinutes: number;
     boundUserId?: string;
     seatHash?: string;
+    allowGuestSeat?: boolean;
   },
   options: { fetchImpl?: typeof fetch; headers?: () => Promise<Record<string, string>> } = {},
 ): Promise<ProtectedLinkClientResult<MintedProtectedLink>> {
@@ -111,6 +116,17 @@ export async function revokeProtectedLink(
   return callJson<{ revoked: boolean }>(
     `/api/capability-links/${encodeURIComponent(linkId)}`,
     { method: 'DELETE' },
+    options,
+  );
+}
+
+export async function resetProtectedLinkSeat(
+  linkId: string,
+  options: { fetchImpl?: typeof fetch; headers?: () => Promise<Record<string, string>> } = {},
+): Promise<ProtectedLinkClientResult<{ reset: boolean }>> {
+  return callJson<{ reset: boolean }>(
+    `/api/capability-links/${encodeURIComponent(linkId)}/reset-seat`,
+    { method: 'POST' },
     options,
   );
 }

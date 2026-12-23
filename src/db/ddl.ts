@@ -1041,4 +1041,24 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         `CREATE INDEX IF NOT EXISTS capability_links_owner_created_idx ON capability_links(owner_uid, created_at DESC);`,
         `CREATE INDEX IF NOT EXISTS capability_links_nonce_idx ON capability_links(nonce);`,
         `CREATE INDEX IF NOT EXISTS capability_links_expiry_idx ON capability_links(expires_at, revoked_at);`,
+        // Schema v17: guest seat locking, prerequisite edges and pairwise moderation.
+        `ALTER TABLE capability_links ADD COLUMN IF NOT EXISTS allow_guest_seat BOOLEAN NOT NULL DEFAULT FALSE;`,
+        `ALTER TABLE capability_links ADD COLUMN IF NOT EXISTS seat_claimed_at TIMESTAMP;`,
+        `ALTER TABLE capability_links ADD COLUMN IF NOT EXISTS seat_id TEXT;`,
+        `ALTER TABLE capability_links ADD COLUMN IF NOT EXISTS seat_fingerprint_hash TEXT;`,
+        `ALTER TABLE capability_links ADD COLUMN IF NOT EXISTS seat_label TEXT;`,
+        `ALTER TABLE capability_links ADD COLUMN IF NOT EXISTS seat_generation INTEGER NOT NULL DEFAULT 0;`,
+        `ALTER TABLE curriculum_topics ADD COLUMN IF NOT EXISTS prerequisite_topic_ids JSONB NOT NULL DEFAULT '[]'::jsonb;`,
+        `CREATE TABLE IF NOT EXISTS pairwise_comparisons (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          term_id UUID REFERENCES academic_terms(id) ON DELETE CASCADE,
+          criterion_code TEXT NOT NULL DEFAULT 'A' CHECK (criterion_code IN ('A', 'B', 'C', 'D', 'OVERALL')),
+          winner_submission_id TEXT NOT NULL,
+          loser_submission_id TEXT NOT NULL,
+          judge_uid TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS pairwise_comparisons_owner_idx ON pairwise_comparisons(owner_uid, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS pairwise_comparisons_term_idx ON pairwise_comparisons(term_id, criterion_code);`,
       ];

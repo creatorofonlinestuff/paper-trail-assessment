@@ -23,6 +23,7 @@ import { ProtectedLinkPanel, type ProtectedLinkPanelProps } from './ProtectedLin
 import {
   listProtectedLinks,
   mintProtectedLink,
+  resetProtectedLinkSeat,
   revokeProtectedLink,
   type ProtectedLinkSummary,
 } from '../lib/capabilityLinkClient';
@@ -108,6 +109,15 @@ export function AssessmentConfigExportModal({
     async (linkId) => {
       const result = await revokeProtectedLink(linkId);
       if (!result.ok) throw new Error(result.error || 'Could not revoke the link.');
+      await loadProtectedLinks();
+    },
+    [loadProtectedLinks],
+  );
+
+  const handleResetProtectedLinkSeat = useCallback<NonNullable<ProtectedLinkPanelProps['onResetSeat']>>(
+    async (linkId) => {
+      const result = await resetProtectedLinkSeat(linkId);
+      if (!result.ok) throw new Error(result.error || 'Could not reset the seat.');
       await loadProtectedLinks();
     },
     [loadProtectedLinks],
@@ -321,6 +331,7 @@ export function AssessmentConfigExportModal({
               defaultPaperId={input.id}
               onMint={handleMintProtectedLink}
               onRevoke={handleRevokeProtectedLink}
+              onResetSeat={handleResetProtectedLinkSeat}
               onRefresh={loadProtectedLinks}
             />
           </div>

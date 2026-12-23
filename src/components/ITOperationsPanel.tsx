@@ -11,6 +11,7 @@ import { ProtectedLinkPanel } from './ProtectedLinkPanel';
 import {
   listProtectedLinks,
   mintProtectedLink,
+  resetProtectedLinkSeat,
   revokeProtectedLink,
   type ProtectedLinkSummary,
 } from '../lib/capabilityLinkClient';
@@ -216,6 +217,11 @@ export function ITOperationsPanel({ actorEmail, actorRole }: { actorEmail: strin
         onRevoke={async (linkId) => {
           const result = await revokeProtectedLink(linkId);
           if (!result.ok) throw new Error(result.error || 'Could not revoke the link.');
+          await loadProtectedLinks();
+        }}
+        onResetSeat={async (linkId) => {
+          const result = await resetProtectedLinkSeat(linkId);
+          if (!result.ok) throw new Error(result.error || 'Could not reset the seat.');
           await loadProtectedLinks();
         }}
         onRefresh={loadProtectedLinks}

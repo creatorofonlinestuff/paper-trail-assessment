@@ -11,6 +11,12 @@ export interface CapabilityLinkRecord {
   target: CapabilityTarget;
   boundUserId: string | null;
   seatHash: string | null;
+  allowGuestSeat: boolean;
+  seatClaimedAtMs: number | null;
+  seatId: string | null;
+  seatFingerprintHash: string | null;
+  seatLabel: string | null;
+  seatGeneration: number;
   notBeforeMs: number;
   expiresAtMs: number;
   revokedAtMs: number | null;
@@ -25,6 +31,7 @@ export interface CreateCapabilityLinkInput {
   target: CapabilityTarget;
   boundUserId?: string | null;
   seatHash?: string | null;
+  allowGuestSeat?: boolean;
   notBeforeMs: number;
   expiresAtMs: number;
 }
@@ -34,6 +41,13 @@ export interface CapabilityLinkStore {
   findByNonce(nonce: string): Promise<CapabilityLinkRecord | null>;
   listByOwner(ownerUid: string): Promise<CapabilityLinkRecord[]>;
   revoke(ownerUid: string, linkId: string): Promise<boolean>;
+  claimSeat(input: {
+    nonce: string;
+    fingerprintHash: string;
+    seatId: string;
+    seatLabel: string;
+  }): Promise<CapabilityLinkRecord | null>;
+  resetSeat(linkId: string, actorUid: string, canManageAll: boolean): Promise<boolean>;
 }
 
 export interface PublicCapabilityLink {
@@ -43,6 +57,9 @@ export interface PublicCapabilityLink {
   target: CapabilityTarget;
   boundUserId: string | null;
   seatLocked: boolean;
+  guestSeatAllowed: boolean;
+  seatClaimedAtIso: string | null;
+  seatLabel: string | null;
   status: 'active' | 'revoked' | 'expired';
   notBeforeIso: string;
   expiresAtIso: string;
@@ -64,6 +81,9 @@ export function toPublicCapabilityLink(
     target: record.target,
     boundUserId: record.boundUserId,
     seatLocked: Boolean(record.seatHash),
+    guestSeatAllowed: record.allowGuestSeat,
+    seatClaimedAtIso: record.seatClaimedAtMs === null ? null : new Date(record.seatClaimedAtMs).toISOString(),
+    seatLabel: record.seatLabel,
     status,
     notBeforeIso: new Date(record.notBeforeMs).toISOString(),
     expiresAtIso: new Date(record.expiresAtMs).toISOString(),

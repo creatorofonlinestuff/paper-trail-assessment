@@ -71,6 +71,7 @@ import { registerExtensionRoutes } from './src/server/extensionRoutes.ts';
 import { registerCapabilityLinkRoutes } from './src/server/capabilityLinkRoutes.ts';
 import { drizzleCapabilityLinkStore } from './src/db/capabilityLinkRepositories.ts';
 import { ensureAdaptiveCalibration } from './src/db/adaptiveBootstrapRepository.ts';
+import { findRootCauseForTopic } from './src/db/bktPrerequisiteRepository.ts';
 import { drizzleAdaptiveStore } from './src/db/adaptiveRepositories.ts';
 import { registerExportAccessRoutes } from './src/server/exportAccessRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
@@ -2101,6 +2102,7 @@ async function startServer() {
     ensureCalibration: async (assessmentId) => {
       await ensureAdaptiveCalibration(assessmentId);
     },
+    resolveRootCause: async ({ topicId, studentUid }) => findRootCauseForTopic({ topicId, studentUid }),
   });
   registerCurriculumRoutes(app);
   registerExtensionRoutes(app);

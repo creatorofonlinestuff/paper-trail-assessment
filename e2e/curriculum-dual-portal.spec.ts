@@ -84,11 +84,44 @@ test('the dual portal, term planner and IT console work on desktop', async ({ pa
   await page.locator('.pt-protected-item').first().getByRole('button', { name: 'Revoke' }).click();
   await expect(page.locator('.pt-protected-item')).toHaveCount(1);
 
+  await page.getByLabel('First device claims this link').check();
+  await page.getByRole('button', { name: 'Create protected link' }).click();
+  await expect(page.getByText(/seat claimed/)).toBeVisible();
+  await page.getByRole('button', { name: 'Reset seat' }).click();
+  await expect(page.getByText(/first device can claim/)).toBeVisible();
+
   expect(await seriousViolations(page, '.pt-it-console')).toEqual([]);
   expect(await hasHorizontalOverflow(page, '.pt-it-console')).toBe(false);
+
+  await page.getByRole('tab', { name: 'Root cause' }).click();
+  await expect(page.getByRole('heading', { name: 'Trace the root concept' })).toBeVisible();
+  await page.getByRole('button', { name: /Record a miss on/ }).click();
+  const rootPill = page.getByRole('button', { name: /Trace Root Concept/ });
+  await expect(rootPill).toBeVisible();
+  await rootPill.click();
+  await expect(page.getByText(/Practice now targets/)).toBeVisible();
+  expect(await seriousViolations(page, '.pt-root-cause-panel')).toEqual([]);
+  expect(await hasHorizontalOverflow(page, '.pt-root-cause-panel')).toBe(false);
+
+  await page.getByRole('tab', { name: 'Pairwise moderation' }).click();
+  await expect(page.getByRole('heading', { name: 'Compare two responses' })).toBeVisible();
+  for (let index = 1; index <= 8; index += 1) {
+    await page.keyboard.press('1');
+    await expect(page.getByText(`${index} / 8 comparisons`)).toBeVisible();
+  }
+  await expect(page.getByRole('heading', { name: 'Comparative scale' })).toBeVisible();
+  expect(await seriousViolations(page, '.pt-pairwise')).toEqual([]);
+  expect(await hasHorizontalOverflow(page, '.pt-pairwise')).toBe(false);
+
+  await page.getByRole('tab', { name: 'Rubric X-Ray' }).click();
+  await expect(page.getByRole('heading', { name: 'Margin cues' })).toBeVisible();
+  await page.getByRole('button', { name: 'Coaching tip for paragraph 1' }).click();
+  await expect(page.getByRole('note')).toContainText(/counter-perspective|source|judgment|mechanism/i);
+  expect(await seriousViolations(page, '.pt-xray')).toEqual([]);
+  expect(await hasHorizontalOverflow(page, '.pt-xray')).toBe(false);
 });
 
-test('the v15/v16 surfaces stay usable at 390px', async ({ page }) => {
+test('the v15-v17 surfaces stay usable at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/?preview=next-tier&sandbox=1&as=student');
   await expect(page.getByRole('heading', { name: 'Next-tier workspaces' })).toBeVisible();
@@ -107,4 +140,14 @@ test('the v15/v16 surfaces stay usable at 390px', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'IT & Technicalities' })).toBeVisible();
   expect(await seriousViolations(page, '.pt-it-console')).toEqual([]);
   expect(await hasHorizontalOverflow(page, '.pt-it-console')).toBe(false);
+
+  await page.getByRole('tab', { name: 'Pairwise moderation' }).click();
+  await expect(page.getByRole('heading', { name: 'Compare two responses' })).toBeVisible();
+  expect(await seriousViolations(page, '.pt-pairwise')).toEqual([]);
+  expect(await hasHorizontalOverflow(page, '.pt-pairwise')).toBe(false);
+
+  await page.getByRole('tab', { name: 'Rubric X-Ray' }).click();
+  await expect(page.getByRole('heading', { name: 'Margin cues' })).toBeVisible();
+  expect(await seriousViolations(page, '.pt-xray')).toEqual([]);
+  expect(await hasHorizontalOverflow(page, '.pt-xray')).toBe(false);
 });

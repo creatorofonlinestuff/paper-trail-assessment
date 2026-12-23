@@ -1,6 +1,6 @@
 /** Drizzle persistence for Schema v16 capability links. */
 
-import { desc, eq, isNull, and } from 'drizzle-orm';
+import { desc, eq, isNull, and, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { capabilityLinks } from './schema.ts';
 import type { CapabilityTarget } from '../lib/security/polymorphicLink.ts';
@@ -19,6 +19,12 @@ function toRecord(row: typeof capabilityLinks.$inferSelect): CapabilityLinkRecor
     target: (row.targetJson ?? {}) as unknown as CapabilityTarget,
     boundUserId: row.boundUserUid ?? null,
     seatHash: row.seatHash ?? null,
+    allowGuestSeat: row.allowGuestSeat,
+    seatClaimedAtMs: row.seatClaimedAt ? row.seatClaimedAt.getTime() : null,
+    seatId: row.seatId ?? null,
+    seatFingerprintHash: row.seatFingerprintHash ?? null,
+    seatLabel: row.seatLabel ?? null,
+    seatGeneration: row.seatGeneration,
     notBeforeMs: row.notBefore.getTime(),
     expiresAtMs: row.expiresAt.getTime(),
     revokedAtMs: row.revokedAt ? row.revokedAt.getTime() : null,
@@ -38,6 +44,7 @@ export const drizzleCapabilityLinkStore: CapabilityLinkStore = {
         targetJson: input.target as unknown as Record<string, unknown>,
         boundUserUid: input.boundUserId ?? null,
         seatHash: input.seatHash ?? null,
+        allowGuestSeat: input.allowGuestSeat ?? false,
         notBefore: new Date(input.notBeforeMs),
         expiresAt: new Date(input.expiresAtMs),
       })
@@ -75,6 +82,44 @@ export const drizzleCapabilityLinkStore: CapabilityLinkStore = {
           isNull(capabilityLinks.revokedAt),
         ),
       )
+      .returning({ id: capabilityLinks.id });
+    return rows.length > 0;
+  },
+
+  async claimSeat(input) {
+    const [row] = await db
+      .update(capabilityLinks)
+      .set({
+        seatClaimedAt: new Date(),
+        seatId: input.seatId,
+        seatFingerprintHash: input.fingerprintHash,
+        seatLabel: input.seatLabel,
+      })
+      .where(
+        and(
+          eq(capabilityLinks.nonce, input.nonce),
+          isNull(capabilityLinks.seatClaimedAt),
+          isNull(capabilityLinks.revokedAt),
+        ),
+      )
+      .returning();
+    return row ? toRecord(row) : null;
+  },
+
+  async resetSeat(linkId, actorUid, canManageAll) {
+    const condition = canManageAll
+      ? eq(capabilityLinks.id, linkId)
+      : and(eq(capabilityLinks.id, linkId), eq(capabilityLinks.ownerUid, actorUid));
+    const rows = await db
+      .update(capabilityLinks)
+      .set({
+        seatClaimedAt: null,
+        seatId: null,
+        seatFingerprintHash: null,
+        seatLabel: null,
+        seatGeneration: sql`${capabilityLinks.seatGeneration} + 1`,
+      })
+      .where(condition)
       .returning({ id: capabilityLinks.id });
     return rows.length > 0;
   },

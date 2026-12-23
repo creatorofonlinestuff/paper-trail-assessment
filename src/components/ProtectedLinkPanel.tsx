@@ -13,8 +13,10 @@ export interface ProtectedLinkPanelProps {
     target: ProtectedLinkTarget;
     expiresInMinutes: number;
     boundUserId?: string;
+    allowGuestSeat?: boolean;
   }) => Promise<MintedProtectedLink>;
   onRevoke: (linkId: string) => Promise<void>;
+  onResetSeat?: (linkId: string) => Promise<void>;
   onRefresh?: () => Promise<void>;
   defaultPaperId?: string;
   defaultRole?: ProtectedLinkRole;
@@ -38,6 +40,7 @@ export function ProtectedLinkPanel({
   links,
   onMint,
   onRevoke,
+  onResetSeat,
   onRefresh,
   defaultPaperId = '',
   defaultRole = 'student',
@@ -46,10 +49,12 @@ export function ProtectedLinkPanel({
   const [role, setRole] = useState<ProtectedLinkRole>(defaultRole);
   const [paperId, setPaperId] = useState(defaultPaperId);
   const [boundUserId, setBoundUserId] = useState('');
+  const [allowGuestSeat, setAllowGuestSeat] = useState(false);
   const [expiresInMinutes, setExpiresInMinutes] = useState('60');
   const [minted, setMinted] = useState<MintedProtectedLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [revokingId, setRevokingId] = useState('');
+  const [resettingId, setResettingId] = useState('');
   const [copied, setCopied] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -67,6 +72,7 @@ export function ProtectedLinkPanel({
         target,
         expiresInMinutes: Number(expiresInMinutes) || 60,
         ...(boundUserId.trim() ? { boundUserId: boundUserId.trim() } : {}),
+        ...(allowGuestSeat ? { allowGuestSeat: true } : {}),
       });
       setMinted(created);
       setMessage('New protected link created.');
@@ -99,6 +105,20 @@ export function ProtectedLinkPanel({
       setMessage(error instanceof Error ? error.message : 'Could not revoke the link.');
     } finally {
       setRevokingId('');
+    }
+  }
+
+  async function resetSeat(linkId: string) {
+    if (!onResetSeat) return;
+    setResettingId(linkId);
+    setMessage('');
+    try {
+      await onResetSeat(linkId);
+      setMessage('Seat reset. The student can claim the link on a new device.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not reset the seat.');
+    } finally {
+      setResettingId('');
     }
   }
 
@@ -153,6 +173,14 @@ export function ProtectedLinkPanel({
             ))}
           </select>
         </label>
+        <label className="pt-protected-check">
+          <input
+            type="checkbox"
+            checked={allowGuestSeat}
+            onChange={(event) => setAllowGuestSeat(event.target.checked)}
+          />
+          <span>First device claims this link</span>
+        </label>
         <button type="button" className="pt-primary-button" disabled={busy} onClick={() => void mint()}>
           {busy ? 'Creating…' : 'Create protected link'}
         </button>
@@ -184,11 +212,27 @@ export function ProtectedLinkPanel({
               </strong>
               <p>
                 {link.boundUserId ? `Locked to ${link.boundUserId}` : 'Not locked to an account'}
-                {link.seatLocked ? ' · seat locked' : ''} · expires {new Date(link.expiresAtIso).toLocaleString()}
+                {link.seatLocked ? ' · seat locked' : ''}
+                {link.guestSeatAllowed
+                  ? link.seatClaimedAtIso
+                    ? ` · seat claimed ${new Date(link.seatClaimedAtIso).toLocaleString()}`
+                    : ' · first device can claim'
+                  : ''}{' '}
+                · expires {new Date(link.expiresAtIso).toLocaleString()}
               </p>
             </div>
             <div className="pt-protected-item-actions">
               <Badge tone={statusTone(link.status)}>{link.status}</Badge>
+              {onResetSeat && link.guestSeatAllowed && link.seatClaimedAtIso && (
+                <button
+                  type="button"
+                  className="pt-secondary-button"
+                  disabled={resettingId === link.id}
+                  onClick={() => void resetSeat(link.id)}
+                >
+                  {resettingId === link.id ? 'Resetting…' : 'Reset seat'}
+                </button>
+              )}
               <button
                 type="button"
                 className="pt-danger-button"

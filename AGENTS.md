@@ -680,6 +680,33 @@ update the matching section above too.
   Express function and stamps `no-store`/`no-referrer`/`noindex` at the edge; without that rewrite decoy paths
   fall through to a static 404.
 
+- Guest seat-locked handoffs (Schema v17): `src/lib/security/seatLockSession.ts` claims the first browser
+  through a signed HttpOnly seat cookie plus a device fingerprint; `capability_links` gains
+  `allow_guest_seat`/`seat_claimed_at`/`seat_id`/`seat_fingerprint_hash`/`seat_label`/`seat_generation`.
+  A second device receives the same neutral 404, and `POST /api/capability-links/:id/reset-seat` (wired to
+  "Reset seat" in `ProtectedLinkPanel.tsx`) releases the seat. `src/lib/security/examFlightRecorder.ts` is an
+  append-only hash chain with paste-burst classification and deterministic reconciliation;
+  `src/lib/sync/flightRecorderIdb.ts` persists it append-only in IndexedDB.
+  Verify: `npx tsx --test src/lib/security/seatLockSession.test.ts src/lib/security/examFlightRecorder.test.ts src/server/capabilityLinkRoutes.test.ts`.
+- Coupled BKT prerequisite graph (Schema v17): `src/lib/psychometrics/bktPrerequisiteGraph.ts` runs a BKT
+  evidence update plus downward-only noisy-AND belief over a cycle-guarded DAG and reports the weakest
+  ancestor. `curriculum_topics.prerequisite_topic_ids` stores the edges,
+  `src/db/bktPrerequisiteRepository.ts` reads mastery from criterion evidence, and
+  `/api/adaptive/start` pivots its pool to the root topic when `topicId` is supplied.
+  Verify: `npx tsx --test src/lib/psychometrics/bktPrerequisiteGraph.test.ts`.
+- Pairwise comparative judgment (Schema v17): `src/lib/psychometrics/pairwiseModeration.ts` fits
+  Bradley-Terry-Luce with the MM algorithm, projects the cohort onto MYP 1-8, detects transitivity cycles and
+  builds least-compared pairs; `PairwiseModerationStudio.tsx` supports `1`/`2` keyboard picks; comparisons
+  persist in `pairwise_comparisons`. Verify:
+  `npx tsx --test src/lib/psychometrics/pairwiseModeration.test.ts`.
+- Command-term Rubric X-Ray (Schema v17): `src/lib/pedagogy/commandTermAnalyzer.ts` maps Describe/Analyze/
+  Evaluate/Synthesize/Justify to required analytical moves and flags paragraphs missing them;
+  `RubricXRayMargin.tsx` renders the margin dot with a one-sentence tip.
+  Verify: `npx tsx --test src/lib/pedagogy/commandTermAnalyzer.test.ts`.
+- Schema v17 UI is reachable from `/?preview=next-tier` under Root cause, Pairwise moderation and Rubric
+  X-Ray, and the v15-v17 E2E now exercises guest-seat reset, the root-cause pill, eight pairwise picks and
+  the X-Ray tip at both viewports. Verify: `npx playwright test e2e/curriculum-dual-portal.spec.ts`.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

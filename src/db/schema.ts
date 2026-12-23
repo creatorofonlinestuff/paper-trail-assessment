@@ -1183,6 +1183,7 @@ export const curriculumTopics = pgTable('curriculum_topics', {
   statementOfInquiry: text('statement_of_inquiry').notNull().default(''),
   atlSkillsJson: jsonb('atl_skills_json').$type<string[]>().notNull().default([]),
   learningObjectivesJson: jsonb('learning_objectives_json').$type<string[]>().notNull().default([]),
+  prerequisiteTopicIdsJson: jsonb('prerequisite_topic_ids').$type<string[]>().notNull().default([]),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
@@ -1285,9 +1286,29 @@ export const capabilityLinks = pgTable('capability_links', {
   notBefore: timestamp('not_before').defaultNow().notNull(),
   expiresAt: timestamp('expires_at').notNull(),
   revokedAt: timestamp('revoked_at'),
+  allowGuestSeat: boolean('allow_guest_seat').notNull().default(false),
+  seatClaimedAt: timestamp('seat_claimed_at'),
+  seatId: text('seat_id'),
+  seatFingerprintHash: text('seat_fingerprint_hash'),
+  seatLabel: text('seat_label'),
+  seatGeneration: integer('seat_generation').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (table) => [
   index('capability_links_owner_created_idx').on(table.ownerUid, table.createdAt),
   index('capability_links_nonce_idx').on(table.nonce),
   index('capability_links_expiry_idx').on(table.expiresAt, table.revokedAt),
+]);
+
+export const pairwiseComparisons = pgTable('pairwise_comparisons', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  termId: uuid('term_id').references(() => academicTerms.id, { onDelete: 'cascade' }),
+  criterionCode: text('criterion_code').notNull().default('A'),
+  winnerSubmissionId: text('winner_submission_id').notNull(),
+  loserSubmissionId: text('loser_submission_id').notNull(),
+  judgeUid: text('judge_uid').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('pairwise_comparisons_owner_idx').on(table.ownerUid, table.createdAt),
+  index('pairwise_comparisons_term_idx').on(table.termId, table.criterionCode),
 ]);

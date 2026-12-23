@@ -86,6 +86,12 @@ function memoryStore() {
         target: input.target,
         boundUserId: input.boundUserId ?? null,
         seatHash: input.seatHash ?? null,
+        allowGuestSeat: input.allowGuestSeat ?? false,
+        seatClaimedAtMs: null,
+        seatId: null,
+        seatFingerprintHash: null,
+        seatLabel: null,
+        seatGeneration: 0,
         notBeforeMs: input.notBeforeMs,
         expiresAtMs: input.expiresAtMs,
         revokedAtMs: null,
@@ -105,6 +111,27 @@ function memoryStore() {
       const record = records.find((entry) => entry.id === linkId && entry.ownerUid === ownerUid);
       if (!record || record.revokedAtMs !== null) return false;
       record.revokedAtMs = NOW;
+      return true;
+    },
+    async claimSeat(input) {
+      const record = records.find((entry) => entry.nonce === input.nonce);
+      if (!record || record.seatClaimedAtMs !== null) return null;
+      record.seatClaimedAtMs = NOW;
+      record.seatId = input.seatId;
+      record.seatFingerprintHash = input.fingerprintHash;
+      record.seatLabel = input.seatLabel;
+      return record;
+    },
+    async resetSeat(linkId, actorUid, canManageAll) {
+      const record = records.find(
+        (entry) => entry.id === linkId && (canManageAll || entry.ownerUid === actorUid),
+      );
+      if (!record) return false;
+      record.seatClaimedAtMs = null;
+      record.seatId = null;
+      record.seatFingerprintHash = null;
+      record.seatLabel = null;
+      record.seatGeneration += 1;
       return true;
     },
   };
@@ -298,3 +325,76 @@ test('revocation is owner-scoped', async () => {
   );
   assert.equal(owner.statusCode, 200);
 });
+
+function anonymousReq(path: string, headers: Record<string, string> = {}) {
+  return { headers, body: {}, params: {}, query: { path }, path };
+}
+
+test('a guest seat link claims the first browser and rejects the second', async () => {
+  const { routes, records } = setup();
+  const minted = await call(
+    routes,
+    'POST /api/capability-links',
+    authed(teacherToken, { target: { paperId: 'paper-1', role: 'student' }, allowGuestSeat: true }),
+  );
+  assert.equal(minted.statusCode, 201);
+  assert.equal(minted.body.link.guestSeatAllowed, true);
+  assert.equal(minted.body.link.boundUserId, null);
+  const path = minted.body.link.path;
+
+  const first = await call(routes, 'GET /c/*', anonymousReq(path, { 'user-agent': 'Chrome on Chromebook' }));
+  assert.equal(first.statusCode, 302);
+  const setCookie = String(first.headers['set-cookie'] ?? '');
+  assert.match(setCookie, /pt_seat=/);
+  assert.match(setCookie, /HttpOnly/);
+  assert.equal(records[0].seatClaimedAtMs, NOW);
+  assert.equal(records[0].seatLabel, 'Chrome on Chromebook');
+
+  const cookie = setCookie.split(';')[0];
+  const resumed = await call(
+    routes,
+    'GET /c/*',
+    anonymousReq(path, { 'user-agent': 'Chrome on Chromebook', cookie }),
+  );
+  assert.equal(resumed.statusCode, 302);
+
+  const secondBrowser = await call(routes, 'GET /c/*', anonymousReq(path, { 'user-agent': 'Chrome on Chromebook' }));
+  assert.equal(secondBrowser.statusCode, 404);
+  assert.match(String(secondBrowser.body), /This link isn't available/);
+});
+
+test('a seat reset lets the student re-claim from a new device', async () => {
+  const { routes, records } = setup();
+  const minted = await call(
+    routes,
+    'POST /api/capability-links',
+    authed(teacherToken, { target: { paperId: 'paper-1', role: 'student' }, allowGuestSeat: true }),
+  );
+  const path = minted.body.link.path;
+  const first = await call(routes, 'GET /c/*', anonymousReq(path, { 'user-agent': 'Old Chromebook' }));
+  assert.equal(first.statusCode, 302);
+
+  const reset = await call(
+    routes,
+    'POST /api/capability-links/:id/reset-seat',
+    authed(teacherToken, {}, { id: minted.body.link.id }),
+  );
+  assert.equal(reset.statusCode, 200);
+  assert.equal(records[0].seatClaimedAtMs, null);
+  assert.equal(records[0].seatGeneration, 1);
+
+  const reclaim = await call(routes, 'GET /c/*', anonymousReq(path, { 'user-agent': 'New Chromebook' }));
+  assert.equal(reclaim.statusCode, 302);
+  assert.equal(records[0].seatLabel, 'New Chromebook');
+});
+
+test('only a manager can mint a guest seat link', async () => {
+  const { routes } = setup();
+  const res = await call(
+    routes,
+    'POST /api/capability-links',
+    authed(studentToken, { target: { paperId: 'paper-1', role: 'student' }, allowGuestSeat: true }),
+  );
+  assert.equal(res.statusCode, 403);
+});
+

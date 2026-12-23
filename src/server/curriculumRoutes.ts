@@ -106,6 +106,7 @@ function toTopic(row: any) {
     statementOfInquiry: String(row.statement_of_inquiry || ''),
     atlSkills: list(row.atl_skills_json),
     learningObjectives: list(row.learning_objectives_json),
+    prerequisiteTopicIds: list(row.prerequisite_topic_ids),
     createdAtIso: iso(row.created_at),
   };
 }
@@ -353,13 +354,17 @@ export function registerCurriculumRoutes(app: Express, options: CurriculumRouteO
         res.status(422).json({ ok: false, error: 'A topic title is required.' });
         return;
       }
+      if (topic.prerequisiteTopicIds.some((id) => !UUID_PATTERN.test(id))) {
+        res.status(422).json({ ok: false, error: 'Every prerequisite must be a topic UUID.' });
+        return;
+      }
       const result = await query(
         `INSERT INTO curriculum_topics
            (subject_id, term_id, owner_uid, sequence_order, title, key_concept, related_concepts_json,
-            global_context, statement_of_inquiry, atl_skills_json, learning_objectives_json)
+            global_context, statement_of_inquiry, atl_skills_json, learning_objectives_json, prerequisite_topic_ids)
          VALUES ($1, $2, $3,
            COALESCE((SELECT MAX(sequence_order) + 1 FROM curriculum_topics WHERE term_id = $2), 1),
-           $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10::jsonb)
+           $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)
          RETURNING *`,
         [
           term.subject_id,
@@ -372,6 +377,7 @@ export function registerCurriculumRoutes(app: Express, options: CurriculumRouteO
           topic.statementOfInquiry,
           JSON.stringify(topic.atlSkills),
           JSON.stringify(topic.learningObjectives),
+          JSON.stringify(topic.prerequisiteTopicIds),
         ],
       );
       res.status(201).json({ ok: true, topic: toTopic(result.rows[0]) });

@@ -54,6 +54,9 @@ import type { StoredNotificationItem } from './shell/SmartSuggestionsBar';
 import { ItDiagnosticsPanel, type ExtensionTokenSummary, type SystemHealthSnapshot } from './it/ItDiagnosticsPanel';
 import { CurriculumTermPlanner } from './CurriculumTermPlanner';
 import { ProtectedLinkPanel } from './ProtectedLinkPanel';
+import { RootCauseRemediation } from './RootCauseRemediation';
+import { PairwiseModerationStudio } from './PairwiseModerationStudio';
+import { RubricXRayMargin } from './RubricXRayMargin';
 import type {
   MintedProtectedLink,
   ProtectedLinkSummary,
@@ -656,6 +659,9 @@ export function NextTierPreview() {
     | 'workspace'
     | 'curriculum'
     | 'it-console'
+    | 'root-cause'
+    | 'pairwise'
+    | 'xray'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -696,6 +702,7 @@ export function NextTierPreview() {
     target: ProtectedLinkTarget;
     expiresInMinutes: number;
     boundUserId?: string;
+    allowGuestSeat?: boolean;
   }): Promise<MintedProtectedLink> => {
     const id = `protected-${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)}`;
     const expiresAtIso = new Date(NOW + request.expiresInMinutes * 60_000).toISOString();
@@ -709,6 +716,9 @@ export function NextTierPreview() {
         target: request.target,
         boundUserId,
         seatLocked: false,
+        guestSeatAllowed: Boolean(request.allowGuestSeat),
+        seatClaimedAtIso: request.allowGuestSeat ? new Date(NOW).toISOString() : null,
+        seatLabel: request.allowGuestSeat ? 'Preview Chromebook' : null,
         status: 'active',
         notBeforeIso: new Date(NOW).toISOString(),
         expiresAtIso,
@@ -717,11 +727,28 @@ export function NextTierPreview() {
       },
       ...current,
     ]);
-    return { id, path, url: path, nonce: id, expiresAtIso, boundUserId, seatLocked: false };
+    return {
+      id,
+      path,
+      url: path,
+      nonce: id,
+      expiresAtIso,
+      boundUserId,
+      seatLocked: false,
+      guestSeatAllowed: Boolean(request.allowGuestSeat),
+    };
   };
 
   const revokePreviewProtectedLink = async (linkId: string) => {
     setProtectedLinks((current) => current.filter((link) => link.id !== linkId));
+  };
+
+  const resetPreviewProtectedSeat = async (linkId: string) => {
+    setProtectedLinks((current) =>
+      current.map((link) =>
+        link.id === linkId ? { ...link, seatClaimedAtIso: null, seatLabel: null } : link,
+      ),
+    );
   };
 
   useEffect(() => {
@@ -804,6 +831,9 @@ export function NextTierPreview() {
           { id: 'workspace', label: 'Dual portal' },
           { id: 'curriculum', label: 'Curriculum terms' },
           { id: 'it-console', label: 'IT technicalities' },
+          { id: 'root-cause', label: 'Root cause' },
+          { id: 'pairwise', label: 'Pairwise moderation' },
+          { id: 'xray', label: 'Rubric X-Ray' },
         ]}
       />
       {view === 'studio' && (
@@ -1211,10 +1241,14 @@ export function NextTierPreview() {
               links={protectedLinks}
               onMint={mintPreviewProtectedLink}
               onRevoke={revokePreviewProtectedLink}
+              onResetSeat={resetPreviewProtectedSeat}
             />
           }
         />
       )}
+      {view === 'root-cause' && <RootCauseRemediation />}
+      {view === 'pairwise' && <PairwiseModerationStudio />}
+      {view === 'xray' && <RubricXRayMargin />}
     </div>
   );
 }

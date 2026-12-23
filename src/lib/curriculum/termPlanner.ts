@@ -32,6 +32,7 @@ export interface UnitPlanTopicInput {
   statementOfInquiry?: string;
   atlSkills?: readonly string[];
   learningObjectives?: readonly string[];
+  prerequisiteTopicIds?: readonly string[];
 }
 
 export interface TermPlanInput {
@@ -53,6 +54,7 @@ export interface NormalizedUnitPlanTopic {
   statementOfInquiry: string;
   atlSkills: string[];
   learningObjectives: string[];
+  prerequisiteTopicIds: string[];
 }
 
 export interface NormalizedTermPlan {
@@ -152,6 +154,7 @@ export function normalizeUnitPlanTopic(topic: UnitPlanTopicInput, index = 0): No
     statementOfInquiry: cleanText(topic.statementOfInquiry, MAX_LONG_TEXT),
     atlSkills: cleanList(topic.atlSkills),
     learningObjectives: cleanList(topic.learningObjectives),
+    prerequisiteTopicIds: cleanList(topic.prerequisiteTopicIds, 40),
   };
 }
 

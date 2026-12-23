@@ -119,6 +119,41 @@ test('the dual portal, term planner and IT console work on desktop', async ({ pa
   await expect(page.getByRole('note')).toContainText(/counter-perspective|source|judgment|mechanism/i);
   expect(await seriousViolations(page, '.pt-xray')).toEqual([]);
   expect(await hasHorizontalOverflow(page, '.pt-xray')).toBe(false);
+
+  await page.getByRole('tab', { name: 'Flight recorder' }).click();
+  await expect(page.getByRole('heading', { name: 'Flight recorder' })).toBeVisible();
+  await page.getByLabel('Answer draft').fill('Hello flight recorder');
+  await page.getByRole('button', { name: 'Simulate paste burst' }).click();
+  await page.getByRole('button', { name: 'View question 2' }).click();
+  await expect(page.getByText(/\d+ events · verified/)).toBeVisible();
+  await expect(page.getByText(/1 paste burst flagged/)).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            new Promise<number>((resolve, reject) => {
+              const request = indexedDB.open('papertrail:flight-recorder:v1', 1);
+              request.onerror = () => reject(request.error);
+              request.onsuccess = () => {
+                const db = request.result;
+                if (!db.objectStoreNames.contains('flight_events')) {
+                  resolve(0);
+                  return;
+                }
+                const count = db.transaction('flight_events', 'readonly').objectStore('flight_events').count();
+                count.onsuccess = () => resolve(count.result);
+                count.onerror = () => reject(count.error);
+              };
+            }),
+        ),
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Load stored events' }).click();
+  await expect(page.getByText(/[1-9]\d* events in IndexedDB/)).toBeVisible();
+  expect(await seriousViolations(page, '.flight-lab')).toEqual([]);
+  expect(await hasHorizontalOverflow(page, '.flight-lab')).toBe(false);
 });
 
 test('the v15-v17 surfaces stay usable at 390px', async ({ page }) => {
@@ -148,6 +183,8 @@ test('the v15-v17 surfaces stay usable at 390px', async ({ page }) => {
 
   await page.getByRole('tab', { name: 'Rubric X-Ray' }).click();
   await expect(page.getByRole('heading', { name: 'Margin cues' })).toBeVisible();
+  await page.getByRole('button', { name: /Command-term coach/ }).click();
+  await expect(page.getByRole('note')).toBeVisible();
   expect(await seriousViolations(page, '.pt-xray')).toEqual([]);
   expect(await hasHorizontalOverflow(page, '.pt-xray')).toBe(false);
 });

@@ -194,6 +194,8 @@ import { saveTrainingRecord } from '../lib/trainingBankEngine';
 import { useExamTimer } from '../hooks/useExamTimer';
 import { clearExamStorage } from '../utils/resetSession';
 import { ErrorBoundary } from './ErrorBoundary';
+import { useExamFlightRecorder } from './exam/useExamFlightRecorder';
+import { useVisualViewportInset } from '../lib/mobile/useVisualViewportInset';
 import {
   Button,
   ConfirmDialog,
@@ -3297,7 +3299,29 @@ function ExamAttempt({
   const [assessment, setAssessment] = useState<any>(null);
   const [questions, setQuestions] = useState<any[]>([]);
   const [answers, setAnswers] = useState<Record<string, any>>({});
+  const {
+    integrity: flightIntegrity,
+    recordAnswerChange: recordFlightAnswer,
+    recordPaste: recordFlightPaste,
+    recordQuestionViewed: recordFlightQuestionView,
+    recordSubmit: recordFlightSubmit,
+  } = useExamFlightRecorder({ sessionId: String(attempt?.id || '') });
+  const keyboardInset = useVisualViewportInset();
+
+  useEffect(() => {
+    if (keyboardInset <= 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+      active.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [keyboardInset]);
+
   const [current, setCurrent] = useState(0);
+
+  useEffect(() => {
+    const active = questions[current];
+    if (active?.id) recordFlightQuestionView(active.id);
+  }, [current, questions, recordFlightQuestionView]);
   const [busy, setBusy] = useState(true);
   const [sebRecoveryUrl, setSebRecoveryUrl] = useState('');
   const [saving, setSaving] = useState(false);
@@ -3662,6 +3686,7 @@ function ExamAttempt({
     async (automatic: boolean) => {
       if (submitted) return;
       setConfirmSubmitOpen(false);
+      recordFlightSubmit();
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // Commit active hover duration before submitting
       const activeQ = questions[current];
@@ -3714,6 +3739,7 @@ function ExamAttempt({
       ownerPreview,
       questions,
       current,
+      recordFlightSubmit,
     ],
   );
 
@@ -4243,6 +4269,11 @@ function ExamAttempt({
 
   const setAnswer = (questionId: string, answer: any) => {
     if (isFrozen) return;
+    recordFlightAnswer({
+      questionId,
+      previousAnswer: answersRef.current[questionId]?.answer ?? '',
+      nextAnswer: answer,
+    });
     const prevTel = normalizeQuestionTelemetry(telemetryRef.current[questionId]);
     telemetryRef.current[questionId] = { ...prevTel, edits: prevTel.edits + 1 };
     telemetryDirtyRef.current.add(questionId);
@@ -4654,7 +4685,13 @@ function ExamAttempt({
         (displayPrefs.typeface === 'serif' ? 'exam-serif ' : displayPrefs.typeface === 'dyslexic' ? 'exam-dyslexic ' : '') +
         (isFrozen ? 'exam-frozen ' : '')
       }
-      style={{ '--exam-text-scale': textScale, '--exam-line-height': lineHeight } as React.CSSProperties}
+      style={
+        {
+          '--exam-text-scale': textScale,
+          '--exam-line-height': lineHeight,
+          '--keyboard-inset': `${keyboardInset}px`,
+        } as React.CSSProperties
+      }
       ref={examScreenRef}
       onScroll={handleExamScroll}
     >
@@ -4696,6 +4733,17 @@ function ExamAttempt({
               <ShieldCheck size={12} />
               <span>
                 {integritySummary.engine === 'rust-wasm' ? 'Rust/Wasm' : 'TS'} integrity · {integritySummary.snapshots}
+              </span>
+            </div>
+            <div
+              className="exam-topbar-integrity"
+              title="A tamper-evident on-device record of this attempt"
+            >
+              <ShieldCheck size={12} />
+              <span>
+                Attempt log · {flightIntegrity.eventCount}
+                {flightIntegrity.verified ? ' verified' : ' needs review'}
+                {flightIntegrity.pasteBurstCount > 0 ? ` · ${flightIntegrity.pasteBurstCount} paste` : ''}
               </span>
             </div>
             <div
@@ -5548,6 +5596,10 @@ function ExamAttempt({
                       if (!isFrozen && (event.key === 'Backspace' || event.key === 'Delete')) {
                         recordBackspace(question.id);
                       }
+                    }}
+                    onPaste={(event) => {
+                      const text = event.clipboardData?.getData('text') ?? '';
+                      if (text) recordFlightPaste({ questionId: question.id, chars: text.length, windowMs: 250 });
                     }}
                     onBlur={(event) => {
                       if (!isFrozen && !event.currentTarget.contains(event.relatedTarget as Node)) {

@@ -57,6 +57,7 @@ import { ProtectedLinkPanel } from './ProtectedLinkPanel';
 import { RootCauseRemediation } from './RootCauseRemediation';
 import { PairwiseModerationStudio } from './PairwiseModerationStudio';
 import { RubricXRayMargin } from './RubricXRayMargin';
+import { FlightRecorderLab } from './FlightRecorderLab';
 import type {
   MintedProtectedLink,
   ProtectedLinkSummary,
@@ -662,6 +663,7 @@ export function NextTierPreview() {
     | 'root-cause'
     | 'pairwise'
     | 'xray'
+    | 'flight-lab'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -834,6 +836,7 @@ export function NextTierPreview() {
           { id: 'root-cause', label: 'Root cause' },
           { id: 'pairwise', label: 'Pairwise moderation' },
           { id: 'xray', label: 'Rubric X-Ray' },
+          { id: 'flight-lab', label: 'Flight recorder' },
         ]}
       />
       {view === 'studio' && (
@@ -1249,6 +1252,7 @@ export function NextTierPreview() {
       {view === 'root-cause' && <RootCauseRemediation />}
       {view === 'pairwise' && <PairwiseModerationStudio />}
       {view === 'xray' && <RubricXRayMargin />}
+      {view === 'flight-lab' && <FlightRecorderLab />}
     </div>
   );
 }

@@ -52,11 +52,14 @@ export function PairwiseModerationStudio({
 }: PairwiseModerationStudioProps) {
   const [comparisons, setComparisons] = useState<PairwiseComparison[]>([]);
   const [lastPick, setLastPick] = useState('');
+  const [mobileView, setMobileView] = useState<'both' | 'left' | 'right'>('both');
+  const [skipped, setSkipped] = useState<string[]>([]);
 
   const ids = useMemo(() => responses.map((response) => response.id), [responses]);
   const byId = useMemo(() => new Map(responses.map((response) => [response.id, response])), [responses]);
   const queue = useMemo(() => buildPairwiseQueue(ids, comparisons, 8), [ids, comparisons]);
-  const current = queue[0] ?? null;
+  const pairKey = (pair: { leftId: string; rightId: string }) => [pair.leftId, pair.rightId].sort().join('|');
+  const current = queue.find((pair) => !skipped.includes(pairKey(pair))) ?? null;
   const complete = comparisons.length >= targetComparisons;
 
   const scale = useMemo(() => fitBradleyTerryLuce(ids, comparisons), [ids, comparisons]);
@@ -85,6 +88,18 @@ export function PairwiseModerationStudio({
   const left = current ? byId.get(current.leftId) : null;
   const right = current ? byId.get(current.rightId) : null;
 
+  const pick = (side: 'left' | 'right') => {
+    if (!current) return;
+    const winnerId = side === 'left' ? current.leftId : current.rightId;
+    const loserId = side === 'left' ? current.rightId : current.leftId;
+    setComparisons((previous) => [...previous, { winnerId, loserId }]);
+    setLastPick(`${byId.get(winnerId)?.alias ?? (side === 'left' ? 'Script A' : 'Script B')} judged stronger.`);
+  };
+
+  const skip = () => {
+    if (current) setSkipped((previous) => [...previous, pairKey(current)]);
+  };
+
   return (
     <section className="pt-pairwise" aria-labelledby="pairwise-heading">
       <header className="pt-pairwise-head">
@@ -101,7 +116,14 @@ export function PairwiseModerationStudio({
             {Math.min(comparisons.length, targetComparisons)} / {targetComparisons} comparisons
           </Badge>
           {comparisons.length > 0 && (
-            <button type="button" className="pt-secondary-button" onClick={() => setComparisons([])}>
+            <button
+              type="button"
+              className="pt-secondary-button"
+              onClick={() => {
+                setComparisons([]);
+                setSkipped([]);
+              }}
+            >
               Start over
             </button>
           )}
@@ -116,32 +138,59 @@ export function PairwiseModerationStudio({
       </p>
 
       {!complete && left && right ? (
-        <div className="pt-pairwise-grid">
-          {[
-            { key: '1', response: left },
-            { key: '2', response: right },
-          ].map(({ key, response }) => (
-            <article key={key} className="pt-pairwise-card">
-              <div className="pt-pairwise-card-head">
-                <Badge tone="neutral">{response.alias}</Badge>
-                <kbd>{key}</kbd>
-              </div>
-              <p>{response.text}</p>
+        <>
+          <div className="pt-pairwise-segments" role="group" aria-label="Comparison layout">
+            {(
+              [
+                ['left', 'Script A'],
+                ['right', 'Script B'],
+                ['both', 'Side by side'],
+              ] as const
+            ).map(([id, label]) => (
               <button
+                key={id}
                 type="button"
-                className="pt-primary-button"
-                onClick={() => {
-                  const winnerId = key === '1' ? current!.leftId : current!.rightId;
-                  const loserId = key === '1' ? current!.rightId : current!.leftId;
-                  setComparisons((previous) => [...previous, { winnerId, loserId }]);
-                  setLastPick(`${response.alias} judged stronger.`);
-                }}
+                aria-pressed={mobileView === id}
+                className={mobileView === id ? 'is-active' : ''}
+                onClick={() => setMobileView(id)}
               >
-                {key} · This response is stronger
+                {label}
               </button>
-            </article>
-          ))}
-        </div>
+            ))}
+          </div>
+          <div className="pt-pairwise-grid" data-mobile-view={mobileView}>
+            {[
+              { key: '1', response: left },
+              { key: '2', response: right },
+            ].map(({ key, response }) => (
+              <article key={key} className={`pt-pairwise-card ${key === '1' ? 'is-left' : 'is-right'}`}>
+                <div className="pt-pairwise-card-head">
+                  <Badge tone="neutral">{response.alias}</Badge>
+                  <kbd>{key}</kbd>
+                </div>
+                <p>{response.text}</p>
+                <button
+                  type="button"
+                  className="pt-primary-button"
+                  onClick={() => pick(key === '1' ? 'left' : 'right')}
+                >
+                  {key} · This response is stronger
+                </button>
+              </article>
+            ))}
+          </div>
+          <div className="pt-pairwise-thumb-actions">
+            <button type="button" className="pt-secondary-button" onClick={() => pick('left')}>
+              Pick A
+            </button>
+            <button type="button" className="pt-link-button" onClick={skip}>
+              Skip
+            </button>
+            <button type="button" className="pt-primary-button" onClick={() => pick('right')}>
+              Pick B
+            </button>
+          </div>
+        </>
       ) : (
         <div className="section-card">
           <div className="section-heading">

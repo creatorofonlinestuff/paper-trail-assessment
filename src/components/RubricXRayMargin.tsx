@@ -22,7 +22,10 @@ export function RubricXRayMargin({
 }: RubricXRayMarginProps) {
   const [draft, setDraft] = useState(initialDraft);
   const [openIndex, setOpenIndex] = useState<number | null>(null);
+  const [coachOpen, setCoachOpen] = useState(false);
   const result = useMemo(() => analyzeRubricXRay({ prompt, draft }), [prompt, draft]);
+  const firstTip = result.paragraphs.find((paragraph) => paragraph.cue === 'needs_attention')?.tip ?? '';
+  const requiredMoves = result.commandTerm.requiredMoves;
 
   return (
     <section className="pt-xray" aria-labelledby="xray-heading">
@@ -48,6 +51,34 @@ export function RubricXRayMargin({
           </span>
         ) : (
           <span>Every expected move appears at least once.</span>
+        )}
+      </div>
+
+      <div className="pt-xray-mobile-coach">
+        <button
+          type="button"
+          className="pt-xray-coach-pill"
+          aria-expanded={coachOpen}
+          aria-controls="xray-coach-card"
+          onClick={() => setCoachOpen((value) => !value)}
+        >
+          <span className="pt-root-cause-dot" aria-hidden="true" />
+          Command-term coach · {result.commandTerm.term}
+        </button>
+        {coachOpen && (
+          <div id="xray-coach-card" className="pt-xray-coach-card" role="note">
+            <p>{firstTip || 'Every expected move appears in your draft.'}</p>
+            {requiredMoves.length > 0 && (
+              <ul>
+                {requiredMoves.map((move) => (
+                  <li key={move}>
+                    {result.overallMissingMoves.includes(move) ? 'Needed · ' : 'Found · '}
+                    {move.replaceAll('_', ' ')}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </div>
 

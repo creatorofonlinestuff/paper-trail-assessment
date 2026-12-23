@@ -707,6 +707,24 @@ update the matching section above too.
   X-Ray, and the v15-v17 E2E now exercises guest-seat reset, the root-cause pill, eight pairwise picks and
   the X-Ray tip at both viewports. Verify: `npx playwright test e2e/curriculum-dual-portal.spec.ts`.
 
+- Mobile hardening: `src/lib/mobile/visualViewport.ts` computes the keyboard inset and
+  `useVisualViewportInset.ts` feeds a `--keyboard-inset` variable on the exam shell, so bottom-pinned exam
+  controls lift above the iOS/Android software keyboard and the focused field scrolls into view.
+  `RubricXRayMargin.tsx` swaps the margin dot for a 44px inline command-term coach below 768px, and
+  `PairwiseModerationStudio.tsx` adds a sticky Script A | Script B | Side-by-side switch plus 48px thumb-zone
+  Pick A / Skip / Pick B controls below 640px while keeping `1`/`2` on desktop.
+  Verify: `npx tsx --test src/lib/mobile/visualViewport.test.ts` and `npx playwright test e2e/mobile-viewport-matrix.spec.ts`.
+- Live flight recorder wiring: `src/lib/security/flightRecorderSession.ts` coalesces answer changes per
+  question for 250 ms, drains before paste/visibility/submit events, and swallows storage failures;
+  `src/components/exam/useExamFlightRecorder.ts` opens the append-only IndexedDB store and buffers events
+  until it is ready. `StudentPortal.tsx` records question views, answer deltas, paste bursts, tab visibility
+  and submission, and shows a compact attempt-log chip. `src/lib/security/sha256.ts` is a synchronous
+  isomorphic SHA-256 so the chain runs in the browser (Web Crypto is async and `node:crypto` is stubbed).
+  Verify: `npx tsx --test src/lib/security/sha256.test.ts src/lib/security/flightRecorderSession.test.ts`.
+- Mobile performance: `NextTierPreview` is now `React.lazy` in `App.tsx`, keeping the dev-only studios out of
+  the production entry chunk (entry fell from ~2.08 MB to ~1.54 MB, with a separate ~283 kB preview chunk).
+  Verify: `npm run build` shows the `NextTierPreview-*.js` chunk.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

@@ -41,7 +41,6 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { SebCodeGate, SebKioskBar, SebQuitDialog } from './components/SebKioskView';
 import { PapertrailLogo, WorkspaceLoadingScreen } from './components/PapertrailBrand';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
-import { NextTierPreview } from './components/NextTierPreview';
 import { Button } from './components/UI';
 import {
   type ShortcutActionId,
@@ -59,6 +58,11 @@ const TeacherPortal = lazy(() =>
 );
 const StudentPortal = lazy(() =>
   import('./components/StudentPortal').then((module) => ({ default: module.StudentPortal })),
+);
+// The development preview pulls in dozens of heavy studios; it must never sit
+// in the production entry chunk.
+const NextTierPreview = lazy(() =>
+  import('./components/NextTierPreview').then((module) => ({ default: module.NextTierPreview })),
 );
 
 export default function App() {
@@ -499,7 +503,11 @@ export default function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('preview') === 'next-tier';
   if (previewNextTier) {
-    return <NextTierPreview />;
+    return (
+      <Suspense fallback={<WorkspaceLoadingScreen message="Loading the preview workspace" />}>
+        <NextTierPreview />
+      </Suspense>
+    );
   }
 
   if (loading || !firebaseReady || !sbReady) {

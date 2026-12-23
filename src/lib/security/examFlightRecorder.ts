@@ -7,15 +7,19 @@
  * and report the conflict instead of silently discarding evidence.
  */
 
-import crypto from 'node:crypto';
+import { sha256Hex } from './sha256.ts';
 
 export type FlightEventKind =
   | 'session_start'
+  | 'question_viewed'
   | 'answer_change'
   | 'paste_burst'
   | 'focus_loss'
+  | 'visibility_hidden'
+  | 'visibility_visible'
   | 'heartbeat'
-  | 'reconnect';
+  | 'reconnect'
+  | 'attempt_submitted';
 
 export interface FlightEventInput {
   kind: FlightEventKind;
@@ -79,7 +83,7 @@ export function appendFlightEvent(
   };
   return {
     ...base,
-    eventHash: crypto.createHash('sha256').update(canonicalFlightPayload(base)).digest('hex'),
+    eventHash: sha256Hex(canonicalFlightPayload(base)),
   };
 }
 
@@ -90,10 +94,7 @@ export function verifyFlightChain(chain: readonly FlightEvent[]): FlightChainVer
     if (event.sequence !== index || event.prevHash !== prevHash) {
       return { valid: false, brokenAt: index, length: chain.length };
     }
-    const expected = crypto
-      .createHash('sha256')
-      .update(canonicalFlightPayload(event))
-      .digest('hex');
+    const expected = sha256Hex(canonicalFlightPayload(event));
     if (expected !== event.eventHash) return { valid: false, brokenAt: index, length: chain.length };
     prevHash = event.eventHash;
   }

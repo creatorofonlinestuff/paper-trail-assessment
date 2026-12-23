@@ -31639,3 +31639,86 @@ kbd { display: inline-block; min-width: 22px; padding: 1px 6px; border: 1px soli
 
 
 
+
+/* ---------------- Schema v17 mobile ergonomics ---------------- */
+.pt-xray-mobile-coach, .pt-pairwise-segments, .pt-pairwise-thumb-actions { display: none; }
+@media (max-width: 767px) {
+  .pt-xray-mobile-coach { display: flex; flex-direction: column; gap: 7px; }
+  .pt-xray-margin { display: none; }
+  .pt-xray-paragraph { grid-template-columns: minmax(0, 1fr); }
+  .pt-xray-coach-pill {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px;
+    padding: 9px 12px; border-radius: 11px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--ink); font: inherit; font-size: 0.82rem;
+    font-weight: 700; text-align: left; cursor: pointer;
+  }
+  .pt-xray-coach-card {
+    padding: 10px 12px; border-radius: 11px; border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line));
+    background: var(--warning-soft, #fff8e6); font-size: 0.82rem;
+  }
+  .pt-xray-coach-card p { margin: 0 0 6px; }
+  .pt-xray-coach-card ul { margin: 0; padding-left: 18px; text-transform: capitalize; }
+  .pt-xray-editor textarea { width: 100%; }
+}
+@media (max-width: 639px) {
+  .pt-pairwise-segments {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+    position: sticky; top: 0; z-index: 4; padding: 5px; border-radius: 11px;
+    background: var(--surface); border: 1px solid var(--line);
+  }
+  .pt-pairwise-segments button {
+    min-height: 40px; border: none; border-radius: 8px; background: transparent;
+    color: var(--muted); font: inherit; font-size: 0.76rem; font-weight: 650; cursor: pointer;
+  }
+  .pt-pairwise-segments button.is-active { background: var(--soft, #eef0f4); color: var(--ink); }
+  .pt-pairwise-grid[data-mobile-view='left'] .pt-pairwise-card.is-right,
+  .pt-pairwise-grid[data-mobile-view='right'] .pt-pairwise-card.is-left { display: none; }
+  .pt-pairwise-card .pt-primary-button { display: none; }
+  .pt-pairwise-thumb-actions {
+    display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; align-items: center;
+    position: sticky; bottom: calc(6px + env(safe-area-inset-bottom, 0px)); z-index: 4;
+    padding: 6px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); box-shadow: var(--shadow-xs);
+  }
+  .pt-pairwise-thumb-actions button { min-height: 48px; }
+  .pt-pairwise-thumb-actions .pt-link-button { min-width: 48px; padding-inline: 10px; }
+  .pt-protected-item { flex-direction: column; align-items: stretch; }
+  .pt-protected-item-actions { width: 100%; }
+  .pt-protected-item-actions > * { flex: 1 1 auto; min-height: 44px; }
+  .pt-protected-minted code { flex-basis: 100%; word-break: break-all; }
+  .pt-protected-form .pt-primary-button { width: 100%; min-height: 44px; }
+}
+
+/* Visual-viewport keyboard guard: bottom-pinned exam controls lift with the keyboard. */
+@media (max-width: 760px) {
+  .exam-screen .exam-right-main {
+    padding-bottom: calc(84px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
+  }
+  .exam-screen .exam-footer {
+    position: sticky;
+    bottom: calc(var(--keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px));
+    background: var(--paper);
+    z-index: 3;
+  }
+  .exam-screen .exam-footer .button {
+    min-height: 48px;
+    min-width: 48px;
+  }
+}
+
+/* Flight recorder lab */
+.flight-lab { display: flex; flex-direction: column; gap: 12px; }
+.flight-lab-field { display: flex; flex-direction: column; gap: 5px; font-size: 0.72rem; font-weight: 700; color: var(--muted); }
+.flight-lab-field textarea { font: inherit; font-size: 0.86rem; padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); resize: vertical; }
+.flight-lab-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 767px) {
+  .flight-lab-field textarea { font-size: 16px; }
+  .flight-lab-actions > * { flex: 1 1 150px; min-height: 44px; }
+}
+
+/* Touch-target floor for the v15-v17 workspaces on phones. */
+@media (max-width: 767px) {
+  :is(.pt-workspace-shell, .pt-it-console, .pt-planner, .pt-protected-links, .pt-pairwise, .pt-xray, .pt-root-cause-panel, .flight-lab) :is(button, select, input) {
+    min-height: 44px;
+  }
+}

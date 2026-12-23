@@ -27,6 +27,7 @@ export interface ItDiagnosticsPanelProps {
   onMintExtensionToken: (label: string) => Promise<{ rawToken: string; record: ExtensionTokenSummary }>;
   onRevokeExtensionToken: (tokenId: string) => Promise<void> | void;
   onExportDiagnosticsJson: () => void;
+  protectedLinks?: React.ReactNode;
 }
 
 export function ItDiagnosticsPanel({
@@ -36,6 +37,7 @@ export function ItDiagnosticsPanel({
   onMintExtensionToken,
   onRevokeExtensionToken,
   onExportDiagnosticsJson,
+  protectedLinks,
 }: ItDiagnosticsPanelProps) {
   const [tokenLabel, setTokenLabel] = useState('Chrome MV3 Companion');
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
@@ -187,6 +189,8 @@ export function ItDiagnosticsPanel({
           </Table>
         )}
       </div>
+
+      {protectedLinks}
     </section>
   );
 }

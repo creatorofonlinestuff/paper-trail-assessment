@@ -31553,3 +31553,27 @@ html[data-app-palette="editorial-ink"] {
   .pt-planner-form input, .pt-planner-form select, .pt-planner-form textarea { font-size: 16px; }
 }
 
+/* ---------------- Schema v16: protected capability links ---------------- */
+.pt-protected-links { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); }
+.pt-protected-links-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.pt-protected-links-head h2 { margin: 0 0 3px; font-size: 1rem; }
+.pt-protected-links-head p { margin: 0; max-width: 70ch; font-size: 0.8rem; color: var(--muted); line-height: 1.5; }
+.pt-protected-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.pt-protected-form label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 150px; font-size: 0.7rem; font-weight: 700; color: var(--muted); }
+.pt-protected-form input, .pt-protected-form select { font: inherit; font-size: 0.82rem; min-height: 36px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+.pt-protected-minted { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line)); border-radius: 10px; background: var(--warning-soft, #fff8e6); }
+.pt-protected-minted p { flex-basis: 100%; margin: 0; font-size: 0.78rem; font-weight: 650; }
+.pt-protected-minted code { flex: 1 1 220px; overflow-wrap: anywhere; padding: 5px 8px; border-radius: 7px; background: var(--surface); font-size: 0.74rem; }
+.pt-protected-message { margin: 0; font-size: 0.8rem; color: var(--action-strong); }
+.pt-protected-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.pt-protected-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; }
+.pt-protected-item strong { font-size: 0.82rem; }
+.pt-protected-item p { margin: 2px 0 0; font-size: 0.72rem; color: var(--muted); }
+.pt-protected-item-actions { display: flex; align-items: center; gap: 7px; }
+.export-config-protected { margin-top: 14px; }
+@media (max-width: 640px) {
+  .pt-protected-form label { flex-basis: 100%; }
+  .pt-protected-form input, .pt-protected-form select { font-size: 16px; }
+}
+
+

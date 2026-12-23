@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -19,6 +19,13 @@ import {
   type ExportScopePreset,
 } from '../lib/assessmentConfigExport';
 import { Button } from './UI';
+import { ProtectedLinkPanel, type ProtectedLinkPanelProps } from './ProtectedLinkPanel';
+import {
+  listProtectedLinks,
+  mintProtectedLink,
+  revokeProtectedLink,
+  type ProtectedLinkSummary,
+} from '../lib/capabilityLinkClient';
 
 const SCOPE_OPTIONS: Array<{
   id: ExportScopePreset;
@@ -64,6 +71,47 @@ export function AssessmentConfigExportModal({
   const [copied, setCopied] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfErr, setPdfErr] = useState('');
+  const [protectedLinks, setProtectedLinks] = useState<ProtectedLinkSummary[]>([]);
+  const [protectedErr, setProtectedErr] = useState('');
+
+  const loadProtectedLinks = useCallback(async () => {
+    if (!input.id) {
+      setProtectedLinks([]);
+      return;
+    }
+    const result = await listProtectedLinks();
+    if (result.ok && result.data) {
+      setProtectedLinks(result.data);
+      setProtectedErr('');
+    } else {
+      setProtectedErr(result.error || 'Protected links are not available right now.');
+    }
+  }, [input.id]);
+
+  useEffect(() => {
+    if (open && input.id) void loadProtectedLinks();
+  }, [open, input.id, loadProtectedLinks]);
+
+  const handleMintProtectedLink = useCallback<ProtectedLinkPanelProps['onMint']>(
+    async (request) => {
+      const result = await mintProtectedLink(request);
+      if (!result.ok || !result.data) {
+        throw new Error(result.error || 'Could not create the protected link.');
+      }
+      await loadProtectedLinks();
+      return result.data;
+    },
+    [loadProtectedLinks],
+  );
+
+  const handleRevokeProtectedLink = useCallback<ProtectedLinkPanelProps['onRevoke']>(
+    async (linkId) => {
+      const result = await revokeProtectedLink(linkId);
+      if (!result.ok) throw new Error(result.error || 'Could not revoke the link.');
+      await loadProtectedLinks();
+    },
+    [loadProtectedLinks],
+  );
 
   const payload = useMemo(
     () => buildAssessmentConfigJson(input, scope),
@@ -263,6 +311,20 @@ export function AssessmentConfigExportModal({
         </div>
 
         {pdfErr && <div className="seb-preflight-err">{pdfErr}</div>}
+
+        {input.id && (
+          <div className="export-config-protected">
+            {protectedErr && <div className="seb-preflight-err">{protectedErr}</div>}
+            <ProtectedLinkPanel
+              title="Copy protected link"
+              links={protectedLinks}
+              defaultPaperId={input.id}
+              onMint={handleMintProtectedLink}
+              onRevoke={handleRevokeProtectedLink}
+              onRefresh={loadProtectedLinks}
+            />
+          </div>
+        )}
 
         <div className="export-config-footer">
           <label className="export-inline-check">

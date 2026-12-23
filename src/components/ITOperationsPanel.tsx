@@ -7,6 +7,13 @@ import {
   type ExportAccessQueuePayload,
 } from '../lib/exportAccessClient';
 import { generateExportPassword, loadLockedExportState } from '../lib/security/lockedExport';
+import { ProtectedLinkPanel } from './ProtectedLinkPanel';
+import {
+  listProtectedLinks,
+  mintProtectedLink,
+  revokeProtectedLink,
+  type ProtectedLinkSummary,
+} from '../lib/capabilityLinkClient';
 
 /**
  * IT personnel console: the technical details live here so the rest of the
@@ -20,6 +27,7 @@ export function ITOperationsPanel({ actorEmail, actorRole }: { actorEmail: strin
   const [oneTimePassword, setOneTimePassword] = useState('');
   const [busyId, setBusyId] = useState('');
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [protectedLinks, setProtectedLinks] = useState<ProtectedLinkSummary[]>([]);
   const local = useMemo(() => loadLockedExportState(), []);
   const canDecide = actorRole === 'admin' || actorRole === 'owner';
 
@@ -38,6 +46,15 @@ export function ITOperationsPanel({ actorEmail, actorRole }: { actorEmail: strin
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadProtectedLinks = useCallback(async () => {
+    const result = await listProtectedLinks();
+    if (result.ok && result.data) setProtectedLinks(result.data);
+  }, []);
+
+  useEffect(() => {
+    void loadProtectedLinks();
+  }, [loadProtectedLinks]);
 
   const decide = async (id: string, decision: 'approved' | 'denied') => {
     setBusyId(id);
@@ -186,6 +203,23 @@ export function ITOperationsPanel({ actorEmail, actorRole }: { actorEmail: strin
           })}
         </ul>
       )}
+
+      <ProtectedLinkPanel
+        title="Protected workspace links"
+        links={protectedLinks}
+        onMint={async (request) => {
+          const result = await mintProtectedLink(request);
+          if (!result.ok || !result.data) throw new Error(result.error || 'Could not create the link.');
+          await loadProtectedLinks();
+          return result.data;
+        }}
+        onRevoke={async (linkId) => {
+          const result = await revokeProtectedLink(linkId);
+          if (!result.ok) throw new Error(result.error || 'Could not revoke the link.');
+          await loadProtectedLinks();
+        }}
+        onRefresh={loadProtectedLinks}
+      />
 
       <details className="it-ops-technical">
         <summary>

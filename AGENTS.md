@@ -664,6 +664,20 @@ update the matching section above too.
   creation, criterion entry, artifact capture, token mint/revoke and zero serious/critical Axe findings at
   1440x900 and 390x844. Verify: `npx playwright test e2e/curriculum-dual-portal.spec.ts`.
 
+- Polymorphic capability links (Schema v16): `src/lib/security/polymorphicLink.ts` seals an AES-256-GCM
+  payload with a TTL, user/seat binding and nonce inside varied decoy `/c/...` paths; filler is cosmetic and
+  tampering fails before any lookup. `src/db/capabilityLinkRepositories.ts` persists revocable rows in
+  `capability_links` (SCHEMA_VERSION 16), and `src/server/capabilityLinkRoutes.ts` serves
+  `POST/GET/DELETE /api/capability-links`, `GET /api/resolve-link` and the `/c/*` handoff with
+  `no-store`, `no-referrer` and `noindex` headers plus a neutral 404.
+  Verify: `npx tsx --test src/lib/security/polymorphicLink.test.ts src/lib/security/capabilityLinkStore.test.ts src/server/capabilityLinkRoutes.test.ts`.
+- Protected-link UI: `src/components/ProtectedLinkPanel.tsx` + `src/lib/capabilityLinkClient.ts` are mounted in
+  the assessment export modal (`AssessmentConfigExportModal.tsx`) and the IT personnel console
+  (`ITOperationsPanel.tsx`); each mint shows the URL once and the list supports one-click revocation.
+  Verify: `npm run lint` and `npx playwright test e2e/curriculum-dual-portal.spec.ts`.
+- The `/c/*` handoff redirects into the SPA with `portal`/`assessmentId`/`termId`/`topicId`; `App.tsx` honours the
+  `portal` override when resolving the initial workspace view.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

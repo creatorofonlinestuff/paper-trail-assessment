@@ -1023,4 +1023,22 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
         `CREATE INDEX IF NOT EXISTS extension_api_tokens_user_idx ON extension_api_tokens(user_uid, revoked_at);`,
+        // Schema v16: revocable capability links behind polymorphic decoy URLs.
+        `CREATE TABLE IF NOT EXISTS capability_links (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          nonce TEXT NOT NULL UNIQUE,
+          token_hash TEXT NOT NULL,
+          target_kind TEXT NOT NULL DEFAULT 'exam',
+          target_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          bound_user_uid TEXT,
+          seat_hash TEXT,
+          not_before TIMESTAMP NOT NULL DEFAULT NOW(),
+          expires_at TIMESTAMP NOT NULL,
+          revoked_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS capability_links_owner_created_idx ON capability_links(owner_uid, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS capability_links_nonce_idx ON capability_links(nonce);`,
+        `CREATE INDEX IF NOT EXISTS capability_links_expiry_idx ON capability_links(expires_at, revoked_at);`,
       ];

@@ -68,6 +68,8 @@ import { registerPeerReviewRoutes } from './src/server/peerReviewRoutes.ts';
 import { registerAdaptivePracticeRoutes } from './src/server/adaptivePracticeRoutes.ts';
 import { registerCurriculumRoutes } from './src/server/curriculumRoutes.ts';
 import { registerExtensionRoutes } from './src/server/extensionRoutes.ts';
+import { registerCapabilityLinkRoutes } from './src/server/capabilityLinkRoutes.ts';
+import { drizzleCapabilityLinkStore } from './src/db/capabilityLinkRepositories.ts';
 import { ensureAdaptiveCalibration } from './src/db/adaptiveBootstrapRepository.ts';
 import { drizzleAdaptiveStore } from './src/db/adaptiveRepositories.ts';
 import { registerExportAccessRoutes } from './src/server/exportAccessRoutes.ts';
@@ -2102,6 +2104,7 @@ async function startServer() {
   });
   registerCurriculumRoutes(app);
   registerExtensionRoutes(app);
+  registerCapabilityLinkRoutes(app, { store: drizzleCapabilityLinkStore });
   registerExportAccessRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */

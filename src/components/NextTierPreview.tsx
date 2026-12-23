@@ -53,6 +53,12 @@ import { WorkspaceShell, type WorkspaceUser } from './shell/WorkspaceShell';
 import type { StoredNotificationItem } from './shell/SmartSuggestionsBar';
 import { ItDiagnosticsPanel, type ExtensionTokenSummary, type SystemHealthSnapshot } from './it/ItDiagnosticsPanel';
 import { CurriculumTermPlanner } from './CurriculumTermPlanner';
+import { ProtectedLinkPanel } from './ProtectedLinkPanel';
+import type {
+  MintedProtectedLink,
+  ProtectedLinkSummary,
+  ProtectedLinkTarget,
+} from '../lib/capabilityLinkClient';
 import { resolveInitialPortalTab, resolveWorkspaceCapabilities, type PortalTabId } from '../lib/workspaceAccess';
 import { IdbTransport } from '../lib/sync/idbTransport';
 import { FirebaseBridge, type FirestoreLike } from '../lib/sync/firebaseBridge';
@@ -666,6 +672,7 @@ export function NextTierPreview() {
   });
   const [previewNotifications, setPreviewNotifications] = useState<StoredNotificationItem[]>(PREVIEW_NOTIFICATIONS);
   const [itTokens, setItTokens] = useState<ExtensionTokenSummary[]>(PREVIEW_TOKENS);
+  const [protectedLinks, setProtectedLinks] = useState<ProtectedLinkSummary[]>([]);
 
   const mintPreviewToken = async (label: string) => {
     const rawToken = `pt_ext_preview_${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
@@ -683,6 +690,38 @@ export function NextTierPreview() {
 
   const revokePreviewToken = async (tokenId: string) => {
     setItTokens((current) => current.filter((token) => token.id !== tokenId));
+  };
+
+  const mintPreviewProtectedLink = async (request: {
+    target: ProtectedLinkTarget;
+    expiresInMinutes: number;
+    boundUserId?: string;
+  }): Promise<MintedProtectedLink> => {
+    const id = `protected-${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)}`;
+    const expiresAtIso = new Date(NOW + request.expiresInMinutes * 60_000).toISOString();
+    const path = `/c/quiet/river-${(Date.now() % 89) + 1}/ptl_preview_${id}/notes`;
+    const boundUserId = request.boundUserId ?? request.target.studentId ?? null;
+    setProtectedLinks((current) => [
+      {
+        id,
+        nonce: id,
+        targetKind: request.target.paperId ? 'exam' : 'workspace',
+        target: request.target,
+        boundUserId,
+        seatLocked: false,
+        status: 'active',
+        notBeforeIso: new Date(NOW).toISOString(),
+        expiresAtIso,
+        revokedAtIso: null,
+        createdAtIso: new Date(NOW).toISOString(),
+      },
+      ...current,
+    ]);
+    return { id, path, url: path, nonce: id, expiresAtIso, boundUserId, seatLocked: false };
+  };
+
+  const revokePreviewProtectedLink = async (linkId: string) => {
+    setProtectedLinks((current) => current.filter((link) => link.id !== linkId));
   };
 
   useEffect(() => {
@@ -1166,6 +1205,14 @@ export function NextTierPreview() {
               void navigator.clipboard.writeText(bundle);
             }
           }}
+          protectedLinks={
+            <ProtectedLinkPanel
+              title="Protected workspace links"
+              links={protectedLinks}
+              onMint={mintPreviewProtectedLink}
+              onRevoke={revokePreviewProtectedLink}
+            />
+          }
         />
       )}
     </div>

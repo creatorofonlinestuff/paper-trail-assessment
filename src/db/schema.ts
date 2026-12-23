@@ -1272,3 +1272,22 @@ export const extensionApiTokens = pgTable('extension_api_tokens', {
 }, (table) => [
   index('extension_api_tokens_user_idx').on(table.userUid, table.revokedAt),
 ]);
+
+export const capabilityLinks = pgTable('capability_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  nonce: text('nonce').notNull().unique(),
+  tokenHash: text('token_hash').notNull(),
+  targetKind: text('target_kind').notNull().default('exam'),
+  targetJson: jsonb('target_json').$type<Record<string, unknown>>().notNull().default({}),
+  boundUserUid: text('bound_user_uid'),
+  seatHash: text('seat_hash'),
+  notBefore: timestamp('not_before').defaultNow().notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('capability_links_owner_created_idx').on(table.ownerUid, table.createdAt),
+  index('capability_links_nonce_idx').on(table.nonce),
+  index('capability_links_expiry_idx').on(table.expiresAt, table.revokedAt),
+]);

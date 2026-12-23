@@ -352,6 +352,8 @@ export default function App() {
 
     setLoading(true);
     setProfileIssue('');
+    const linkPortal = new URLSearchParams(window.location.search).get('portal');
+    const preferredViewOverride = linkPortal === 'student' || linkPortal === 'teacher' ? linkPortal : null;
     console.info('[AuthInit] Fetching workspace.getMe() for', activeSession);
 
     (async () => {
@@ -376,7 +378,7 @@ export default function App() {
         });
 
         const isGuest = activeSession.mode === 'guest' || String(res.profile?.id || '').startsWith('guest_');
-        const preferredView = readPreferredView();
+        const preferredView = preferredViewOverride ?? readPreferredView();
         const shouldOpenStudent =
           isGuest ||
           preferredView === 'student' ||
@@ -398,7 +400,7 @@ export default function App() {
           console.info('[AuthInit] Restored the last-known-good workspace snapshot.');
           setProfile(snapshot.profile);
           setTeacherExists(snapshot.teacherExists);
-          const preferredView = readPreferredView();
+          const preferredView = preferredViewOverride ?? readPreferredView();
           const shouldOpenStudent =
             activeSession.mode === 'guest' ||
             String(snapshot.profile?.id || '').startsWith('guest_') ||

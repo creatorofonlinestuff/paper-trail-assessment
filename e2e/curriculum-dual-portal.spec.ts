@@ -74,11 +74,21 @@ test('the dual portal, term planner and IT console work on desktop', async ({ pa
   await mintedRow.getByRole('button', { name: 'Revoke' }).click();
   await expect(mintedRow).toHaveCount(0);
 
+  await page.getByLabel('Assessment ID (optional)').fill('paper-1');
+  await page.getByRole('button', { name: 'Create protected link' }).click();
+  const firstProtected = await page.locator('.pt-protected-minted code').textContent();
+  await page.getByRole('button', { name: 'Create protected link' }).click();
+  const secondProtected = await page.locator('.pt-protected-minted code').textContent();
+  expect(firstProtected).not.toBe(secondProtected);
+  await expect(page.locator('.pt-protected-item')).toHaveCount(2);
+  await page.locator('.pt-protected-item').first().getByRole('button', { name: 'Revoke' }).click();
+  await expect(page.locator('.pt-protected-item')).toHaveCount(1);
+
   expect(await seriousViolations(page, '.pt-it-console')).toEqual([]);
   expect(await hasHorizontalOverflow(page, '.pt-it-console')).toBe(false);
 });
 
-test('the v15 surfaces stay usable at 390px', async ({ page }) => {
+test('the v15/v16 surfaces stay usable at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/?preview=next-tier&sandbox=1&as=student');
   await expect(page.getByRole('heading', { name: 'Next-tier workspaces' })).toBeVisible();

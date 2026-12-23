@@ -145,3 +145,26 @@ test('hallucinated ids are retried and then rejected', async () => {
   assert.equal(calls.length, 2);
   assert.equal(result.payload.offlineFallback, true);
 });
+
+test('a hallucinated criterion is stripped, retried once and flagged by the strict loop', async () => {
+  const hallucinated = {
+    grades: [
+      {
+        question_id: 'q1',
+        marks_awarded: 2,
+        feedback: 'Gave credit for an invented criterion.',
+        criterion_suggestions: [{ criterion_id: 'invented', suggested_marks: 2, rationale: 'Looks relevant.' }],
+      },
+    ],
+  };
+  const { calls, gateway } = queuedGateway([hallucinated, hallucinated]);
+  const result = await handleLearningAiRequest(wholePaperBody, gateway);
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 2, 'the handler retries once with a critique');
+  const grades = result.payload.grades as Array<{ marks_awarded: number; criterion_suggestions: unknown[] }>;
+  assert.equal(grades[0].marks_awarded, 0);
+  assert.deepEqual(grades[0].criterion_suggestions, []);
+  const audit = result.payload.rubricAudit as { needsReview: boolean; withheld: number };
+  assert.equal(audit.needsReview, true);
+  assert.ok(audit.withheld >= 1);
+});

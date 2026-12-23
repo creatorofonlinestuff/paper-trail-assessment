@@ -448,6 +448,20 @@ update the matching section above too.
 - Cipher performance guard: `polymorphicCipher.test.ts` now warms up WebCrypto, uses a generous absolute
   ceiling and a load-independent 4x-payload scaling assertion instead of a single tight wall-clock budget.
   Verify: `npx tsx --test src/lib/polymorphicCipher/polymorphicCipher.test.ts`.
+- Strict grading loop: `src/lib/grading/strictGradingLoop.ts` enforces rubric-valid mark codes, tariffs,
+  quoted evidence and concrete justifications around `auditMarkPoints({ requireJustification: true })`,
+  strips unsubstantiated marks and reconciles totals in exact hundredths (`exactMarks.ts`); structured counters
+  live in `gradingTelemetry.ts`. Wired into `deterministicGrading.ts`, `/api/ai-learning`
+  (`learningAiHandler.ts`) and the comprehensive marking endpoint in `server.ts`.
+  Verify: `npx tsx --test src/lib/grading/strictGradingLoop.test.ts src/lib/grading/learningAiHandler.test.ts`.
+- Two-pass bulk calibration: `src/lib/grading/bulkCalibration.ts` (stratified 5-8 anchors, deterministic
+  batches, blind anchor block, 1.5 SD drift guard) and `src/server/bulkGradingService.ts` (bounded pool,
+  anchor injection, automatic re-audit of drifted batches); route `POST /api/ai/bulk-grade-calibrated`.
+  Verify: `npx tsx --test src/lib/grading/bulkCalibration.test.ts src/server/bulkGradingService.test.ts`.
+- Atomic teacher overrides: `src/lib/grading/gradebookOverride.ts` rewrites one audited row's justification
+  and recomputes question/paper totals exactly; `GradingMatrix.tsx` sums criterion marks with `sumMarks` and
+  `MarkschemeAuditTable.tsx` renders Mark code / Max / Earned / How to earn / Justification / Evidence.
+  Verify: `npx tsx --test src/lib/grading/gradebookOverride.test.ts`.
 
 ## Current open work
 

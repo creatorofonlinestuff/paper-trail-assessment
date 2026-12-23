@@ -33,6 +33,7 @@ export interface RubricPointSpec {
   requiresUnit?: boolean;
   dependsOn?: string[];
   howToEarn?: string;
+  justification?: string;
 }
 
 export interface CarryForwardContext {
@@ -232,12 +233,14 @@ export function gradeDeterministicQuestion(input: DeterministicQuestionInput): D
         : 'No valid carried-forward method found.';
     }
 
-    return { ...base, awarded, evidence, reason, dependsOn: point.dependsOn };
+    return { ...base, awarded, evidence, reason, justification: reason, dependsOn: point.dependsOn };
   });
 
   const audit = auditMarkPoints(markPointInputs, {
     questionMax: fluff ? Math.min(1, maxMarks) : maxMarks,
     declaredTotal: input.modelDeclaredTotal,
+    requireJustification: true,
+    minimumJustificationChars: 8,
   });
 
   let awarded = audit.totalAwarded;

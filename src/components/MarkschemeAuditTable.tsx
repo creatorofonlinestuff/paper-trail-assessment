@@ -32,11 +32,12 @@ export function MarkschemeAuditTable({
         <thead>
           <tr>
             <th scope="col">Mark point</th>
+            <th scope="col">Mark code</th>
             <th scope="col">Max</th>
-            <th scope="col">Awarded</th>
+            <th scope="col">Earned</th>
+            <th scope="col">How to earn</th>
+            <th scope="col">Justification / deduction reason</th>
             <th scope="col">Evidence from student work</th>
-            <th scope="col">Why earned or lost</th>
-            <th scope="col">How to get full marks</th>
           </tr>
         </thead>
         <tbody>
@@ -44,23 +45,30 @@ export function MarkschemeAuditTable({
             <tr key={row.id} className={`audit-${row.status}`}>
               <th scope="row">
                 <strong>{row.id}</strong>
-                <small>
-                  {row.criterion} · {row.code}
-                </small>
+                <small>{row.criterion}</small>
                 <span className={`audit-status is-${row.status}`}>{STATUS_LABEL[row.status] ?? row.status}</span>
               </th>
+              <td className="markscheme-audit-code">{row.code}</td>
               <td className="markscheme-audit-number" data-label="Max">
                 {row.maxMarks}
               </td>
-              <td className="markscheme-audit-number" data-label="Awarded">
+              <td className="markscheme-audit-number" data-label="Earned">
                 {row.awarded}
+              </td>
+              <td data-label="How to earn">{row.howToEarn || <em className="muted">Follow the markscheme step.</em>}</td>
+              <td data-label="Justification / deduction reason">
+                {row.justification || row.reason ? (
+                  <>
+                    {row.justification && <span>{row.justification}</span>}
+                    {row.justification && row.reason && row.reason !== row.justification && <br />}
+                    {row.reason !== row.justification && <small className="muted">{row.reason}</small>}
+                  </>
+                ) : (
+                  <em className="muted">Not evaluated</em>
+                )}
               </td>
               <td data-label="Evidence from student work">
                 {row.evidence ? <q>{row.evidence}</q> : <em className="muted">No evidence quoted</em>}
-              </td>
-              <td data-label="Why earned or lost">{row.reason || <em className="muted">Not evaluated</em>}</td>
-              <td data-label="How to get full marks">
-                {row.howToEarn || <em className="muted">Follow the markscheme step.</em>}
               </td>
             </tr>
           ))}

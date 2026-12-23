@@ -62,6 +62,8 @@ import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
 import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
 import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
+import { strictAuditQuestionGrade } from './src/lib/grading/strictGradingLoop.ts';
+import { gradingTelemetry } from './src/lib/grading/gradingTelemetry.ts';
 import {
   aiQuotaEnforcementMiddleware,
   registerAdaptiveAndQuotaRoutes,
@@ -7599,6 +7601,33 @@ async function startServer() {
       });
 
       const report = extractJsonFromText(response.text || '{}');
+      const rawGrades = Array.isArray((report as any)?.question_grades) ? (report as any).question_grades : [];
+      if (rawGrades.length > 0) {
+        (report as any).question_grades = rawGrades.map((grade: any) => {
+          const questionId = String(grade?.question_id || '');
+          const item = items.find(
+            (entry: any) => String(entry?.question_id ?? entry?.id ?? '') === questionId,
+          );
+          const maxMarks = Math.max(0, Number(item?.marks) || 0);
+          const outcome = strictAuditQuestionGrade({
+            questionId,
+            maxMarks,
+            rubricPoints: [{ id: `${questionId}:Q1`, code: 'C', maxMarks, criterion: 'Question' }],
+            proposedPoints: [
+              {
+                id: `${questionId}:Q1`,
+                code: 'C',
+                awarded: Math.max(0, Number(grade?.marks_awarded) || 0),
+                evidence: String(grade?.feedback || '').slice(0, 600),
+                justification: String(grade?.feedback || ''),
+              },
+            ],
+            declaredTotal: Math.max(0, Number(grade?.marks_awarded) || 0),
+            telemetry: gradingTelemetry,
+          });
+          return { ...grade, marks_awarded: outcome.awarded };
+        });
+      }
       const saved = await saveAttemptAiReport(req.uid!, attemptId, {
         ...report,
         generated_at: new Date().toISOString(),

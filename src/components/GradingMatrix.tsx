@@ -43,6 +43,7 @@ import {
   MatrixCell,
   MatrixRow,
 } from '../lib/paperUtils';
+import { sumMarks } from '../lib/grading/exactMarks';
 import { initials, messageOf } from '../lib/storageUtils';
 import { AdvancedAnalyticsPanels } from './AdvancedAnalyticsPanels';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
@@ -270,8 +271,12 @@ export function GradingMatrix({
 
       const question = matrix.questions.find((q) => q.id === questionId);
       const maxMarks = Number(question?.marks ?? 100);
+      const criterionValues = draft.criterion_marks ? Object.values(draft.criterion_marks) : [];
+      const proposedMarks = criterionValues.length ? sumMarks(criterionValues) : Number(draft.marks_awarded || 0);
       const clampedMarks =
-        draft.marks_awarded == null ? 0 : Math.max(0, Math.min(maxMarks, Number(draft.marks_awarded || 0)));
+        draft.marks_awarded == null && !criterionValues.length
+          ? 0
+          : Math.max(0, Math.min(maxMarks, proposedMarks));
 
       inflightCountRef.current += 1;
       setAutoSaveState('saving');
@@ -591,7 +596,7 @@ export function GradingMatrix({
                 Math.min(Number(link.max_marks || 0), Number(cSug?.suggested_marks || 0)),
               );
             });
-            awarded = Object.values(critMarks).reduce((sum, val) => sum + Number(val || 0), 0);
+            awarded = sumMarks(Object.values(critMarks));
           }
 
           const cleanFeedback = cleanSingleQuestionFeedback(String(match.feedback || ''));
@@ -709,9 +714,8 @@ export function GradingMatrix({
           }
         }
         patch.criterion_marks = nextCrit;
-        patch.marks_awarded = questionCriteria.reduce(
-          (s: number, c: any) => s + Number(nextCrit[c.criterion_id] || 0),
-          0,
+        patch.marks_awarded = sumMarks(
+          questionCriteria.map((c: any) => Number(nextCrit[c.criterion_id] || 0)),
         );
       } else if (aiSuggestion.suggested_marks != null) {
         patch.marks_awarded = Math.max(

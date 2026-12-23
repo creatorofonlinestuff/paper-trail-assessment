@@ -44,6 +44,7 @@ import {
   MatrixRow,
 } from '../lib/paperUtils';
 import { sumMarks } from '../lib/grading/exactMarks';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { initials, messageOf } from '../lib/storageUtils';
 import { AdvancedAnalyticsPanels } from './AdvancedAnalyticsPanels';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
@@ -109,6 +110,8 @@ export function GradingMatrix({
   const [wholePaperBusyId, setWholePaperBusyId] = useState('');
   const [peerPublishBusyId, setPeerPublishBusyId] = useState('');
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number; studentName: string } | null>(null);
+  const [bulkBanner, setBulkBanner] = useState<{ graded: number; flagged: number; scripts: number } | null>(null);
+  const [flaggedAttemptIds, setFlaggedAttemptIds] = useState<string[]>([]);
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
   const [aiSuggestion, setAiSuggestion] = useState<any>(null);
   const [teacherContextNote, setTeacherContextNote] = useState('');
@@ -658,7 +661,7 @@ export function GradingMatrix({
     }
   };
 
-  const bulkGradeRows = async (targetRows: MatrixRow[]) => {
+  const legacyBulkGradeRows = async (targetRows: MatrixRow[]) => {
     if (readOnly || bulkProgress || wholePaperBusyId || !targetRows.length) return;
     bulkCancelRef.current = false;
     const total = targetRows.length;
@@ -699,6 +702,132 @@ export function GradingMatrix({
         : `Bulk graded ${succeeded} of ${total} student scripts and auto-saved every cell.`,
       succeeded > 0 ? 'success' : 'error',
     );
+  };
+
+  /**
+   * Calibrated two-pass grading, one question across every script at a time.
+   *
+   * The server locks a few reference answers first and then grades the rest
+   * against them, so the same answer cannot drift between two students. If the
+   * endpoint is unavailable the caller falls back to the per-script loop.
+   */
+  const calibratedBulkGradeRows = async (targetRows: MatrixRow[]): Promise<boolean> => {
+    const gradableQuestions = matrix.questions.filter((question) =>
+      targetRows.some((row) => {
+        const cell = row.cells.find((entry) => entry.questionId === question.id);
+        return cell && cell.status !== 'not_assigned' && answerText(cell.answer).trim().length > 0;
+      }),
+    );
+    if (!gradableQuestions.length) return false;
+
+    const auth = await getAuthHeaders();
+    const byAttempt = new Map<
+      string,
+      Array<{ question_id: string; marks_awarded: number; criterion_marks: Record<string, number>; feedback: string }>
+    >();
+    const flagged = new Set<string>();
+    let graded = 0;
+
+    for (let questionIndex = 0; questionIndex < gradableQuestions.length; questionIndex += 1) {
+      if (bulkCancelRef.current) break;
+      const question = gradableQuestions[questionIndex];
+      const submissions: Array<{ submission_id: string; text: string; max_marks: number; row: MatrixRow }> = [];
+      for (const row of targetRows) {
+        const cell = row.cells.find((entry) => entry.questionId === question.id);
+        if (!cell || cell.status === 'not_assigned') continue;
+        const text = answerText(cell.answer);
+        if (!text.trim()) continue;
+        submissions.push({
+          submission_id: `${row.attemptId}::${question.id}`,
+          text,
+          max_marks: Number(question.marks) || 0,
+          row,
+        });
+      }
+      if (!submissions.length) {
+        setBulkProgress({ current: questionIndex + 1, total: gradableQuestions.length, studentName: question.label || `Question ${questionIndex + 1}` });
+        continue;
+      }
+      const response = await fetch('/api/ai/bulk-grade-calibrated', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...auth },
+        body: JSON.stringify({
+          question: {
+            prompt: question.prompt,
+            rubric: question.answer_key || '',
+            marks: Number(question.marks) || 0,
+          },
+          submissions: submissions.map((entry) => ({
+            submission_id: entry.submission_id,
+            text: entry.text,
+            max_marks: entry.max_marks,
+          })),
+          options: { concurrency: 3, batchSize: 8 },
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.ok) {
+        throw new Error(String(data?.error || 'Calibrated grading is unavailable right now.'));
+      }
+      const grades = Array.isArray(data.grades) ? data.grades : [];
+      const flaggedIds = new Set<string>((Array.isArray(data.flaggedForReaudit) ? data.flaggedForReaudit : []).map(String));
+      for (const grade of grades) {
+        const match = submissions.find((entry) => entry.submission_id === grade.submissionId);
+        if (!match) continue;
+        const maxMarks = Number(question.marks) || 0;
+        const awarded = Math.max(0, Math.min(maxMarks, Number(grade.score) || 0));
+        const linked = Array.isArray(question.criteria) ? question.criteria : [];
+        const criterionMarks: Record<string, number> = {};
+        if (linked.length === 1) {
+          criterionMarks[linked[0].criterion_id] = Math.min(Number(linked[0].max_marks || maxMarks), awarded);
+        }
+        const feedback = String(
+          grade.justification || 'Marked against the locked reference answers for this paper.',
+        ).slice(0, 800);
+        const list = byAttempt.get(match.row.attemptId) || [];
+        list.push({ question_id: question.id, marks_awarded: awarded, criterion_marks: criterionMarks, feedback });
+        byAttempt.set(match.row.attemptId, list);
+        graded += 1;
+        if (flaggedIds.has(match.submission_id)) flagged.add(match.row.attemptId);
+      }
+      setBulkProgress({
+        current: questionIndex + 1,
+        total: gradableQuestions.length,
+        studentName: question.label || `Question ${questionIndex + 1}`,
+      });
+    }
+
+    const persistFn = onSaveAttemptGrades || workspace.saveGrades.bind(workspace);
+    for (const [attemptId, grades] of byAttempt) {
+      if (grades.length) await persistFn(attemptId, grades);
+    }
+    if (graded > 0) {
+      setBulkBanner({ graded, flagged: flagged.size, scripts: targetRows.length });
+      setFlaggedAttemptIds([...flagged]);
+    }
+    return graded > 0;
+  };
+
+  const bulkGradeRows = async (targetRows: MatrixRow[]) => {
+    if (readOnly || bulkProgress || wholePaperBusyId || !targetRows.length) return;
+    bulkCancelRef.current = false;
+    setBulkBanner(null);
+    setFlaggedAttemptIds([]);
+    setBulkProgress({ current: 0, total: targetRows.length, studentName: targetRows[0].studentName });
+    try {
+      const calibrated = await calibratedBulkGradeRows(targetRows);
+      if (calibrated) {
+        setBulkProgress(null);
+        setSelectedAttemptIds([]);
+        await onReload();
+        onNotice('Graded every response against the same reference answers and saved all cells.', 'success');
+        return;
+      }
+    } catch (error) {
+      setLocalError(messageOf(error));
+    }
+    setBulkProgress(null);
+    await legacyBulkGradeRows(targetRows);
   };
 
   const toggleRowSelect = (attemptId: string) => {
@@ -1070,9 +1199,9 @@ export function GradingMatrix({
                   variant="secondary"
                   disabled={Boolean(bulkProgress) || Boolean(wholePaperBusyId)}
                   onClick={() => bulkGradeRows(matrix.rows.filter((r) => r.status === 'submitted'))}
-                  title="Auto-grades objective answers locally and grades written items across concurrent workers"
+                  title="Marks every script against the same locked reference answers, then flags anything unusual for a quick look"
                 >
-                  <Sparkles size={14} /> Bulk grade all ({matrix.rows.filter((r) => r.status === 'submitted').length})
+                  <Sparkles size={14} /> Grade all ({matrix.rows.filter((r) => r.status === 'submitted').length})
                 </Button>
               )}
             </>
@@ -1092,6 +1221,27 @@ export function GradingMatrix({
           )}
         </div>
       </div>
+
+      {bulkBanner && (
+        <div className="bulk-grade-banner" role="status">
+          <CheckCircle2 size={16} />
+          <span>
+            Graded all {bulkBanner.graded} answers across {bulkBanner.scripts} scripts
+            {bulkBanner.flagged
+              ? ` · ${bulkBanner.flagged} answer${bulkBanner.flagged === 1 ? '' : 's'} flagged for a quick look`
+              : ' · nothing flagged'}
+            .
+          </span>
+          {bulkBanner.flagged > 0 && (
+            <Button type="button" variant="quiet" onClick={() => setSelectedAttemptIds(flaggedAttemptIds)}>
+              Select flagged
+            </Button>
+          )}
+          <button type="button" className="text-button" onClick={() => setBulkBanner(null)} aria-label="Dismiss grading summary">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {(() => {
         const flaggedAttempts = (attempts || []).filter(

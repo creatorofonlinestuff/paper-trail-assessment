@@ -189,6 +189,7 @@ import {
 } from './src/lib/customExamGeneratorEngine.ts';
 import { normalizePaperQuestions, originalityGenerationDirective } from './src/lib/generation/paperIntegrity.ts';
 import { expandTeacherPrompt, summarizeExpandedPrompt } from './src/server/promptExpander.ts';
+import { psychometricAuthoringDirective } from './src/lib/generation/psychometricAudit.ts';
 import {
   decodeProfilePalettePayload,
   encodeCompactCustomPaletteForProfile,
@@ -7331,6 +7332,7 @@ async function startServer() {
           avoidPrompts: (baseAssessment?.questions || []).map((q: any) => String(q?.prompt || '')),
         })}` +
         (expandedPrompt ? `\n\n${expandedPrompt.directive}` : '') +
+        `\n\n${psychometricAuthoringDirective()}` +
         `\n\n${STIMULUS_MEDIA_AUTHORING_DIRECTIVE}`;
 
       const customVaultEntry = buildStudentVaultEntryFromRequest(body as Record<string, any>);

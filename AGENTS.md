@@ -542,6 +542,22 @@ update the matching section above too.
 - Playwright port override: `PAPERTRAIL_E2E_PORT` (or `PORT`) selects the E2E base URL so a second
   instance can run beside another dev server; default remains 3000.
 
+- Psychometric balance and choice plausibility: `src/lib/generation/psychometricAudit.ts` scores each
+  item's demand from marks, thinking level, command word and stimulus, flags difficulty cliffs,
+  recall runs, repeated command words, giveaway/duplicate/absurd choices, length bias and fixed answer
+  positions. `psychometricAuthoringDirective()` is injected into custom paper generation, and
+  `GeneratedCustomExam.psychometrics` is persisted into the draft blueprint.
+  Verify: `npx tsx --test src/lib/generation/psychometricAudit.test.ts`.
+- Margin co-pilot: `src/lib/comments/marginComments.ts` holds per-question threads, replies,
+  author-only editing, resolve/reopen, safe one-click suggestions, student projection (always empty),
+  live presence merge and local persistence. `MarginCoPilot.tsx` renders inside each Builder question
+  card and its notes are part of the version-history content, so a restore brings them back.
+  Verify: `npx tsx --test src/lib/comments/marginComments.test.ts src/components/MarginCoPilot.test.ts`.
+- Calibrated bulk grading is now the default path behind `GradingMatrix` "Grade all": it calls
+  `POST /api/ai/bulk-grade-calibrated` per question across the selected scripts, persists the
+  returned marks and justifications, shows a plain-English summary banner with flagged scripts,
+  and falls back to the previous per-script loop if the endpoint is unavailable.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

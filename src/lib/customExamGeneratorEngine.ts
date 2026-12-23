@@ -6,6 +6,7 @@ import {
   scenarioAnchor,
   type IntegrityReport,
 } from './generation/paperIntegrity.ts';
+import { auditPsychometrics, type PsychometricReport } from './generation/psychometricAudit.ts';
 
 export interface CustomExamGenParams {
   mode: 'scratch' | 'variant' | 'weakness';
@@ -69,6 +70,7 @@ export interface GeneratedCustomExam {
   duration_minutes: number;
   total_marks: number;
   integrity?: IntegrityReport;
+  psychometrics?: PsychometricReport;
   sections: Array<{
     sectionNumber: number;
     title: string;
@@ -320,6 +322,18 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
 
   const finalQuestions = enforced.questions;
   const integrity = auditPaperIntegrity(finalQuestions, { expectedCount: qCount, subject: subj });
+  const psychometrics = auditPsychometrics(
+    finalQuestions.map((question) => ({
+      prompt: question.prompt,
+      marks: question.marks,
+      questionType: question.question_type,
+      bloomLevel: question.bloom_level,
+      options: question.options,
+      correctOption: question.question_type === 'multiple_choice' ? 0 : undefined,
+      source: question.source,
+      label: question.display_label,
+    })),
+  );
   const mid = Math.max(1, Math.ceil(finalQuestions.length / 2));
   return {
     title: `${prefix}${subj} (${board} — ${params.difficulty})`,
@@ -327,6 +341,7 @@ export function synthesizeCustomExamPaper(params: CustomExamGenParams): Generate
     duration_minutes: duration,
     total_marks: totalMarks,
     integrity,
+    psychometrics,
     sections: [
       {
         sectionNumber: 1,

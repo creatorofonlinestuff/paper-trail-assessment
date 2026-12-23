@@ -31114,6 +31114,80 @@ html[data-app-palette="editorial-ink"] {
   white-space: pre-wrap; word-break: break-word;
 }
 
+/* Calibrated grading summary: calm, plain English, no statistics. */
+.bulk-grade-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--success, #43B581);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 0.85rem;
+}
+.bulk-grade-banner > span { flex: 1 1 220px; }
+
+/* Margin co-pilot: per-question notes and suggestions, never student-facing. */
+.margin-copilot {
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 0.6rem 0.8rem;
+  margin: 0 0 0.9rem;
+  background: var(--surface-sunken, rgba(0, 0, 0, 0.02));
+}
+.margin-copilot summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  font-weight: 600;
+}
+.margin-copilot-count { margin-left: auto; color: var(--muted); font-weight: 500; font-size: 0.75rem; }
+.margin-copilot-body { display: grid; gap: 0.75rem; margin-top: 0.65rem; }
+.margin-suggestions {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+.margin-suggestion {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.6rem 0.7rem;
+  background: var(--surface);
+}
+.margin-suggestion-head { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.margin-suggestion-head em { margin-left: auto; font-style: normal; font-size: 0.7rem; color: var(--muted); }
+.margin-suggestion p { margin: 0.35rem 0; font-size: 0.85rem; }
+.margin-suggestion small { color: var(--muted); font-size: 0.72rem; line-height: 1.45; display: block; }
+.margin-suggestion-actions { margin-top: 0.4rem; }
+.margin-comment-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.margin-comment-list > li {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.55rem 0.65rem;
+  background: var(--surface);
+}
+.margin-comment-list > li.is-resolved { opacity: 0.72; }
+.margin-comment-head { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; }
+.margin-comment-head small { color: var(--muted); font-size: 0.7rem; }
+.margin-resolved-chip {
+  font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 1px 6px; border-radius: 999px; background: var(--soft); color: var(--muted);
+}
+.margin-comment-list p { margin: 0.3rem 0; font-size: 0.86rem; }
+.margin-comment-actions { display: flex; gap: 0.75rem; align-items: center; }
+.margin-reply-list { list-style: none; margin: 0.25rem 0 0.4rem; padding: 0 0 0 0.75rem; border-left: 2px solid var(--border); }
+.margin-reply-list li { font-size: 0.8rem; margin: 0.2rem 0; }
+.margin-reply-form, .margin-note-form, .margin-comment-edit { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; margin-top: 0.35rem; }
+.margin-reply-form input, .margin-note-form input, .margin-comment-edit input {
+  flex: 1 1 180px; min-height: 40px; padding: 0.4rem 0.6rem; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--canvas); color: var(--ink); font-size: 16px;
+}
+
 /* Mobile exam shell: the question comes before the question rail, and the rail
    becomes a one-handed jump strip pinned above the home/gesture bar. */
 @media (max-width: 760px) {

@@ -185,6 +185,8 @@ import { MarkBudgetPanel } from './MarkBudgetPanel';
 import { QuestionBankTrainingPanel, type QuestionBankTrainingSettings } from './QuestionBankTrainingPanel';
 import { VersionHistoryDrawer } from './VersionHistoryDrawer';
 import { LockedExportDialog } from './LockedExportDialog';
+import { MarginCoPilot } from './MarginCoPilot';
+import { loadMarginThreads, persistMarginThreads, type MarginThreadState } from '../lib/comments/marginComments';
 import { QuestionStudioPanel } from './QuestionStudioPanel';
 import { canonicalize } from '../lib/versions/testVersionHistory';
 import {
@@ -443,6 +445,14 @@ export function Builder({
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [exportConfigOpen, setExportConfigOpen] = useState(false);
+  const marginAssessmentId = String(assessment?.id || (form as any)?.id || 'draft');
+  const [marginThreads, setMarginThreads] = useState<MarginThreadState>(() => loadMarginThreads(marginAssessmentId));
+  useEffect(() => {
+    setMarginThreads(loadMarginThreads(marginAssessmentId));
+  }, [marginAssessmentId]);
+  useEffect(() => {
+    persistMarginThreads(marginThreads);
+  }, [marginThreads]);
 
   useEffect(() => {
     const onShortcut = (evt: Event) => {
@@ -3846,7 +3856,7 @@ export function Builder({
               />
               <VersionHistoryDrawer
                 assessmentId={String((form as any)?.id || 'unsaved-draft')}
-                content={canonicalize({ form, questions, studio: studioStates })}
+                content={canonicalize({ form, questions, studio: studioStates, margin: marginThreads })}
                 authorName="Teacher"
                 flushToken={studioRevision}
                 onRestore={(restored) => {
@@ -3859,6 +3869,13 @@ export function Builder({
                       studioStatesRef.current = normalized;
                       setStudioStates(normalized);
                       writeSafeJson(defaultSafeStorage(), studioStorageKey, normalized, 1);
+                    }
+                    if (parsed?.margin && Array.isArray(parsed.margin.comments)) {
+                      setMarginThreads({
+                        assessmentId: marginAssessmentId,
+                        comments: parsed.margin.comments,
+                        updatedAtMs: Date.now(),
+                      });
                     }
                   } catch {
                     // A malformed snapshot never replaces the live draft.
@@ -4148,6 +4165,7 @@ export function Builder({
                         : blockRole === 'text'
                           ? `Delete text block ${index + 1}`
                           : `Delete question '${question.label || index + 1}'`;
+                  const marginQuestionId = String(question.id || question.client_id || `q-${index}`);
 
                   return (
                     <article
@@ -4255,6 +4273,29 @@ export function Builder({
 
                       {expanded && (
                         <fieldset disabled={lockQuestions} className="question-editor-body">
+                          {!isSection && !isContent && (
+                            <MarginCoPilot
+                              assessmentId={marginAssessmentId}
+                              questionId={marginQuestionId}
+                              question={question}
+                              comments={marginThreads.comments.filter((comment) => comment.questionId === marginQuestionId)}
+                              authorName="Teacher"
+                              onChangeComments={(next) =>
+                                setMarginThreads((prev) => ({
+                                  ...prev,
+                                  comments: [
+                                    ...prev.comments.filter((comment) => comment.questionId !== marginQuestionId),
+                                    ...next,
+                                  ],
+                                  updatedAtMs: Date.now(),
+                                }))
+                              }
+                              onApplySuggestion={(patch, label) => {
+                                updateQuestion(index, { [patch.field]: patch.value });
+                                showToast(label, 'success');
+                              }}
+                            />
+                          )}
                           <div className="question-editor-top">
                             <Field label={isSection ? 'Section tag' : isContent ? 'Optional heading' : 'Question number'}>
                               <input

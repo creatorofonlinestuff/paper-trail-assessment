@@ -651,6 +651,7 @@ function convertGeneratedExamToBuilderDraft(
       difficulty: normalizedDifficulty,
       board: ctx.board,
       generated_at: new Date().toISOString(),
+      ...(paper.psychometrics ? { psychometrics: paper.psychometrics } : {}),
     },
     questions: flatQuestions,
   };

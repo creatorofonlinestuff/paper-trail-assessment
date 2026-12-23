@@ -918,7 +918,7 @@ export function AnalyticsPanel({
           <div className="eyebrow">{role === 'teacher' ? 'ADAPTIVE COHORT INSIGHTS' : 'ADAPTIVE LEARNING PROGRESS'}</div>
           <h1>{role === 'teacher' ? 'Mastery & Effort Analytics' : 'My Adaptive Learning Analytics'}</h1>
           <p>
-            Weighted EWMA mastery combined with observable effort micro-metrics and IRT next-item difficulty calibration.
+            A weighted mastery estimate that combines steady progress with observed effort, plus next-question difficulty tuning.
           </p>
         </div>
         <div className="ai-key-actions" style={{ marginTop: 0 }}>
@@ -1056,7 +1056,7 @@ export function AnalyticsPanel({
         />
         <Stat
           value={adaptive.recommendedTier}
-          label="Adaptive next tier (IRT)"
+          label="Adaptive next tier"
           icon={Compass}
           detail={`θ=${adaptive.thetaAbility} → target b=${adaptive.nextTargetDifficultyB} (~${adaptive.predictedSuccessAtTarget}% success)`}
         />

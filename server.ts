@@ -56,6 +56,7 @@ import { registerAdaptiveExamRoutes } from './src/server/adaptiveExamRoutes.ts';
 import { registerLiveClassroomRoutes } from './src/server/liveClassroomRoutes.ts';
 import { registerStudioAssetRoutes } from './src/server/studioAssetRoutes.ts';
 import { registerPaletteRoutes } from './src/server/paletteRoutes.ts';
+import { registerMarginCommentRoutes } from './src/server/marginCommentRoutes.ts';
 import { registerSyncRevisionRoutes } from './src/server/syncRevisionRoutes.ts';
 import { registerAdminRealtimeRoutes } from './src/server/adminRealtimeRoutes.ts';
 import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
@@ -2053,6 +2054,7 @@ async function startServer() {
   registerLiveClassroomRoutes(app);
   registerStudioAssetRoutes(app);
   registerPaletteRoutes(app);
+  registerMarginCommentRoutes(app);
   registerSyncRevisionRoutes(app);
   registerAdminRealtimeRoutes(app);
   registerRealWorldRoutes(app);

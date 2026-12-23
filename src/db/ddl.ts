@@ -760,4 +760,29 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
         );`,
         `CREATE INDEX IF NOT EXISTS admin_events_channel_id_idx ON admin_events(channel, id DESC);`,
+        // Margin co-pilot threads (teacher-only notes beside a question or rubric row).
+        // assessment_id is TEXT because drafts are keyed by a non-UUID id like "draft".
+        `CREATE TABLE IF NOT EXISTS margin_comments (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id TEXT NOT NULL,
+          owner_uid TEXT NOT NULL,
+          comment_key TEXT NOT NULL,
+          question_id TEXT NOT NULL DEFAULT '',
+          anchor TEXT NOT NULL DEFAULT 'question',
+          rubric_index INTEGER,
+          author TEXT NOT NULL DEFAULT '',
+          role TEXT NOT NULL DEFAULT 'teacher',
+          body TEXT NOT NULL DEFAULT '',
+          resolved_at_ms BIGINT,
+          replies_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_at_ms BIGINT NOT NULL DEFAULT 0,
+          updated_at_ms BIGINT NOT NULL DEFAULT 0,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (assessment_id, comment_key)
+        );`,
+        `CREATE INDEX IF NOT EXISTS margin_comments_assessment_updated_idx ON margin_comments(assessment_id, updated_at_ms DESC);`,
+        `CREATE INDEX IF NOT EXISTS margin_comments_owner_updated_idx ON margin_comments(owner_uid, updated_at_ms DESC);`,
+        `DROP TRIGGER IF EXISTS margin_comments_touch_updated_at ON margin_comments;`,
+        `CREATE TRIGGER margin_comments_touch_updated_at BEFORE UPDATE ON margin_comments FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
       ];

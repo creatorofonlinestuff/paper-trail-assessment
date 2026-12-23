@@ -31,6 +31,8 @@ import { MarkschemeAuditTable } from './MarkschemeAuditTable';
 import { GradingAuditDisclosure } from './GradingAuditDisclosure';
 import { RealWorldDataPanel } from './RealWorldDataPanel';
 import { ClassInvitePrivacyPanel } from './ClassInvitePrivacyPanel';
+import { GradingMatrix } from './GradingMatrix';
+import { LockedExportDialog } from './LockedExportDialog';
 import { gradeDeterministicQuestion } from '../lib/grading/deterministicGrading';
 import { normalizeStimulusDocument } from '../lib/stimuli/stimulusDocument';
 import { buildStimulusDocumentPrompt } from '../lib/stimuli/stimulusPrompt';
@@ -571,6 +573,7 @@ export function NextTierPreview() {
     | 'grading-audit'
     | 'real-world'
     | 'class-privacy'
+    | 'grading-export'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
@@ -646,7 +649,7 @@ export function NextTierPreview() {
           { id: 'grading', label: 'FR grading' },
           { id: 'proctor', label: 'Proctoring & DIF' },
           { id: 'recovery', label: 'BKT & Print/OMR' },
-          { id: 'psychometrics', label: '3PL & BKT lab' },
+          { id: 'psychometrics', label: 'Adaptive & mastery lab' },
           { id: 'stimulus-doc', label: 'Stimulus document' },
           { id: 'theme', label: 'Eye-comfort theme' },
           { id: 'grading-audit', label: 'Grading audit' },
@@ -654,6 +657,7 @@ export function NextTierPreview() {
           { id: 'exam', label: 'Adaptive exam' },
           { id: 'boards', label: 'Boards & interop' },
           { id: 'class-privacy', label: 'Class privacy' },
+          { id: 'grading-export', label: 'Grading & export' },
         ]}
       />
       {view === 'studio' && (
@@ -941,6 +945,60 @@ export function NextTierPreview() {
       {view === 'recovery' && <LearningRecoveryConsole />}
       {view === 'boards' && <BoardInteropPanel />}
       {view === 'class-privacy' && <ClassInvitePrivacyPanel />}
+      {view === 'grading-export' && (
+        <div className="section-card" style={{ display: 'grid', gap: 18 }}>
+          <div className="section-heading">
+            <div>
+              <div className="eyebrow">MARKING DESK</div>
+              <h2>Grade a batch and lock an export</h2>
+              <p>
+                The real marking matrix with two submitted scripts, followed by the password-locked export.
+                This harness runs the same components the teacher workspace uses.
+              </p>
+            </div>
+          </div>
+          <GradingMatrix
+            workspace={workspace}
+            assessment={{ id: 'preview_grading', title: 'Biology Paper 2', subject_name: 'Biology', ib_programme: 'MYP', results_published: false }}
+            questions={[
+              { id: 'pg1', label: '1', prompt: 'Explain how osmosis moves water across a membrane.', marks: 4, question_type: 'long', position: 1, answer_key: 'Water moves from high to low water potential (1), through a partially permeable membrane (1), until equilibrium (1), with one piece of evidence (1).', criteria: [] },
+              { id: 'pg2', label: '2', prompt: 'Calculate the solute potential of the cell.', marks: 3, question_type: 'short', position: 2, answer_key: 'psi = -iCRT (1), correct substitution (1), units (1).', criteria: [] },
+            ]}
+            criteria={[]}
+            attempts={[
+              { id: 'patt1', status: 'submitted', student_id: 'ps1', student: { display_name: 'Amara O.' }, student_name: 'Amara O.', started_at: '2026-12-20T09:00:00Z', submitted_at: '2026-12-20T09:40:00Z', question_ids: ['pg1', 'pg2'] },
+              { id: 'patt2', status: 'submitted', student_id: 'ps2', student: { display_name: 'Bilal K.' }, student_name: 'Bilal K.', started_at: '2026-12-20T09:05:00Z', submitted_at: '2026-12-20T09:44:00Z', question_ids: ['pg1', 'pg2'] },
+            ]}
+            responses={[
+              { id: 'pr1', attempt_id: 'patt1', question_id: 'pg1', answer: 'Water moves down the water potential gradient through a partially permeable membrane until equilibrium is reached.', marks_awarded: null, criterion_marks: {}, feedback: '' },
+              { id: 'pr2', attempt_id: 'patt1', question_id: 'pg2', answer: 'psi = -iCRT = -(2)(0.5)(8.31)(298) = -2476 kPa.', marks_awarded: null, criterion_marks: {}, feedback: '' },
+              { id: 'pr3', attempt_id: 'patt2', question_id: 'pg1', answer: 'Osmosis is the movement of water from high to low concentration across a membrane.', marks_awarded: null, criterion_marks: {}, feedback: '' },
+              { id: 'pr4', attempt_id: 'patt2', question_id: 'pg2', answer: 'Using psi = -iCRT gives a negative value in kPa.', marks_awarded: null, criterion_marks: {}, feedback: '' },
+            ]}
+            peerReviews={[]}
+            onSaveAttemptGrades={async () => ({ ok: true })}
+            onReload={async () => {}}
+            onNotice={() => {}}
+          />
+          <div style={{ padding: 12, border: '1px dashed var(--line)', borderRadius: 12 }}>
+            <LockedExportDialog
+              testId="preview-locked-export"
+              title="Biology Paper 2"
+              subject="Biology"
+              board="IB MYP"
+              grade="MYP 4"
+              durationMinutes={25}
+              instructions="Answer every question."
+              questions={[
+                { id: 'pg1', label: '1', prompt: 'Explain how osmosis moves water across a membrane.', marks: 4, answerKey: 'Water potential gradient; partially permeable membrane; equilibrium.', rubric: 'A1 names the gradient, R1 explains the membrane.' },
+                { id: 'pg2', label: '2', prompt: 'Calculate the solute potential of the cell.', marks: 3, answerKey: 'psi = -iCRT with units.', rubric: 'M1 formula, A1 answer, A1 units.' },
+              ]}
+              markscheme="Award one mark per correct step."
+              teacherNotes="Check the units question again."
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

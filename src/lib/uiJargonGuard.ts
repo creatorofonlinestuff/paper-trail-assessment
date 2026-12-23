@@ -9,6 +9,20 @@
  */
 
 export const BANNED_UI_JARGON = [
+  'IRT',
+  '2PL',
+  '3PL',
+  'Rasch',
+  'Fisher information',
+  'Krippendorff',
+  'Cronbach',
+  'Newton-Raphson',
+  'branch-and-bound',
+  'knapsack',
+  'logits',
+  'latent trait',
+  'theta',
+  'simplex',
   'EMA',
   'stratified anchor',
   'stratified anchors',

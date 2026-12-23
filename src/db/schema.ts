@@ -2,6 +2,7 @@ import { relations } from 'drizzle-orm';
 import {
   boolean,
   bigserial,
+  bigint,
   doublePrecision,
   index,
   integer,
@@ -1010,4 +1011,27 @@ export const peerReviewAssignments = pgTable('peer_review_assignments', {
   uniqueIndex('peer_review_assignments_submission_reviewer_idx').on(table.submissionId, table.reviewerUid),
   index('peer_review_assignments_assessment_idx').on(table.assessmentId, table.status),
   index('peer_review_assignments_reviewer_idx').on(table.reviewerUid, table.status),
+]);
+
+export const marginComments = pgTable('margin_comments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: text('assessment_id').notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  commentKey: text('comment_key').notNull(),
+  questionId: text('question_id').notNull().default(''),
+  anchor: text('anchor').notNull().default('question'),
+  rubricIndex: integer('rubric_index'),
+  author: text('author').notNull().default(''),
+  role: text('role').notNull().default('teacher'),
+  body: text('body').notNull().default(''),
+  resolvedAtMs: bigint('resolved_at_ms', { mode: 'number' }),
+  repliesJson: jsonb('replies_json').$type<unknown[]>().notNull().default([]),
+  createdAtMs: bigint('created_at_ms', { mode: 'number' }).notNull().default(0),
+  updatedAtMs: bigint('updated_at_ms', { mode: 'number' }).notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('margin_comments_assessment_key_idx').on(table.assessmentId, table.commentKey),
+  index('margin_comments_assessment_updated_idx').on(table.assessmentId, table.updatedAtMs),
+  index('margin_comments_owner_updated_idx').on(table.ownerUid, table.updatedAtMs),
 ]);

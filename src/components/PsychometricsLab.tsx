@@ -109,10 +109,10 @@ export function PsychometricsLab() {
   };
 
   return (
-    <section className="section-card" aria-label="3PL adaptive testing and BKT mastery lab">
+    <section className="section-card" aria-label="Adaptive practice and mastery lab">
       <div className="section-heading">
         <div>
-          <div className="eyebrow">PSYCHOMETRICS · 3PL CAT + BKT</div>
+          <div className="eyebrow">ADAPTIVE PRACTICE · SMART QUESTION CHOICE + MASTERY TRACKING</div>
           <h2>Adaptive ability and TEKS mastery</h2>
           <p>
             Fisher-information item selection with content balancing and Sympson-Hetter exposure control,

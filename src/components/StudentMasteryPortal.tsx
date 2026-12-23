@@ -241,11 +241,11 @@ export function StudentMasteryPortal({ studentName = 'Avery Chen' }: { studentNa
             </Button>
             <Popover ariaLabel="How the practice set is chosen" trigger={<button type="button" className="text-button">How this is chosen</button>}>
               <div className="pt-how-calc">
-                <strong>Knapsack + PCG64</strong>
+                <strong>Study planner + paper shuffling</strong>
                 <p>
-                  A 0-1 multidimensional knapsack maximizes expected information value under a 45-minute cap with exact
-                  blueprint quotas (4 MCQ, 1 short, 1 long). A seeded PCG64 stream then fixes the presentation order, so
-                  the same student always rebuilds the same set.
+                  The planner picks the questions that teach the most within your 45-minute cap while keeping the
+                  blueprint balance (4 quick checks, 1 short answer, 1 long answer). The order is shuffled the same way
+                  every time, so the same student always rebuilds the same set.
                 </p>
               </div>
             </Popover>

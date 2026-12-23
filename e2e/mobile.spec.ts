@@ -61,7 +61,7 @@ test('the preview studios are ergonomic at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/?preview=next-tier');
   await expectMobileErgonomics(page, 'preview');
-  await page.getByRole('tab', { name: '3PL & BKT lab' }).click();
+  await page.getByRole('tab', { name: 'Adaptive & mastery lab' }).click();
   await expect(page.getByRole('heading', { name: 'Adaptive ability and TEKS mastery' })).toBeVisible();
   await expectMobileErgonomics(page, 'psychometrics lab');
   await page.getByRole('tab', { name: 'Stimulus document' }).click();

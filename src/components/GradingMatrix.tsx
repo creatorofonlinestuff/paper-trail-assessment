@@ -1494,8 +1494,8 @@ export function GradingMatrix({
                               type="button"
                               className="matrix-cell-open"
                               onClick={() => openInspector(row, cell)}
-                              aria-label={`Inspect Q${cell.label} for ${row.studentName}`}
                             >
+                              <span className="sr-only">{`Inspect Q${cell.label} for ${row.studentName}: `}</span>
                               <span>
                                 {cell.status === 'graded'
                                   ? 'Graded'

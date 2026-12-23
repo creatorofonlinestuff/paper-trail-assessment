@@ -5,7 +5,17 @@
  * a rising core, and a stretch finish, with wrong choices that represent real
  * misconceptions instead of throwaway text. Everything is deterministic and
  * every finding carries a plain-English explanation a teacher can act on.
+ *
+ * A continuous measurement profile (see psychometrics/irtEngine.ts) is attached
+ * alongside the heuristic checks, so the report can say where the paper still
+ * separates students cleanly and where it stops.
  */
+
+import {
+  calibrateItemsFromQuestions,
+  measurementCoaching,
+  type MeasurementCoaching,
+} from '../psychometrics/irtEngine.ts';
 
 export interface AuditableQuestion {
   prompt?: string;
@@ -51,6 +61,7 @@ export interface PsychometricReport {
   balanceScore: number;
   issues: string[];
   summary: string;
+  measurement: MeasurementCoaching;
 }
 
 const BLOOM_WEIGHTS: Record<string, number> = {
@@ -302,7 +313,22 @@ export function auditPsychometrics(questions: AuditableQuestion[]): Psychometric
     ? `Balanced: ${list.length} question${list.length === 1 ? '' : 's'} rise from an accessible start to a stretch finish, and the choices read like real misconceptions.`
     : `${issues.length} thing${issues.length === 1 ? '' : 's'} to review. Balance score ${balanceScore}/10.`;
 
-  return { ok, difficultyCurve: curve, cliffs, repeatedVerbs, memorizationRuns, distractorFindings, balanceScore, issues, summary };
+  const measurement = measurementCoaching(
+    calibrateItemsFromQuestions(
+      list.map((question, index) => ({
+        id: question.label || `q${index + 1}`,
+        label: question.label || `Question ${index + 1}`,
+        prompt: question.prompt,
+        marks: question.marks,
+        questionType: question.questionType,
+        bloomLevel: question.bloomLevel,
+        commandTerm: question.commandTerm,
+        hasStimulus: Boolean(question.source || question.stimulus),
+      })),
+    ),
+  );
+
+  return { ok, difficultyCurve: curve, cliffs, repeatedVerbs, memorizationRuns, distractorFindings, balanceScore, issues, summary, measurement };
 }
 
 /** Prompt fragment for paper generation (internal, never student-facing). */

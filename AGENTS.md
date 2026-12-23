@@ -557,6 +557,33 @@ update the matching section above too.
   `POST /api/ai/bulk-grade-calibrated` per question across the selected scripts, persists the
   returned marks and justifications, shows a plain-English summary banner with flagged scripts,
   and falls back to the previous per-script loop if the endpoint is unavailable.
+- Continuous measurement engine: `src/lib/psychometrics/irtEngine.ts` (3PL and GPCM response models,
+  analytic Fisher information, Gauss-Hermite quadrature via Sturm bisection + Christoffel weights,
+  test information, SEM precision bands, exact score distributions and plain-English coaching).
+  `psychometricAudit.ts` now attaches the coaching summary as `measurement` on its report.
+  Verify: `npx tsx --test src/lib/psychometrics/irtEngine.test.ts src/lib/generation/psychometricAudit.test.ts`.
+- Exact paper assembly: `src/lib/generation/optimalPaperAssembler.ts` maximizes measurement information
+  under an exact question count, exact marks (integer hundredths from `exactMarks.ts`), assessment-objective
+  quotas, topic bounds and a near-duplicate cosine gate using branch and bound with admissible
+  knapsack/cardinality relaxations. Verify: `npx tsx --test src/lib/generation/optimalPaperAssembler.test.ts`.
+- Agreement and marker severity: `src/lib/psychometrics/raterAgreement.ts` (Krippendorff's alpha with
+  nominal/ordinal/interval/ratio metrics and missing data, plus zero-sum marker offsets fitted by
+  alternating conditional fitting and plain-English moderation alerts).
+  Verify: `npx tsx --test src/lib/psychometrics/raterAgreement.test.ts`.
+- Margin-comment persistence (schema v12): table `margin_comments`, `src/db/marginCommentRepositories.ts`,
+  routes in `src/server/marginCommentRoutes.ts` (`GET/PUT/DELETE /api/cloud/assessments/:id/margin-comments`).
+  The assessment scope comes from the URL and the owner from the session; the student projection is always
+  empty. Verify: `npx tsx --test src/server/marginCommentRoutes.test.ts src/db/pgliteHarness.test.ts`.
+- Live look-and-feel studio: `src/lib/theme/livePaletteStudio.ts` combines three accessible paper themes,
+  an optional seed colour and three question voices into a deterministic before/after preview.
+  UI `LivePaletteStudio.tsx` sits at the top of the AI Studio tab.
+  Verify: `npx tsx --test src/lib/theme/livePaletteStudio.test.ts`.
+- Authoring and grading E2E: `e2e/authoring-integrity.spec.ts` (exact generated question count with unique
+  stems, v1 -> v2 -> v3 -> restore v1 -> v4 trail, margin note survives reload and stays out of the student
+  preview, palette studio, overflow at 1440x900 and 390x844) and `e2e/grading-and-locked-export.spec.ts`
+  (calibrated Grade all against a stubbed endpoint, password-locked export never persisted, Axe + overflow
+  at both viewports). The GradingMatrix cell button now carries its visible status inside the accessible
+  name. Verify: `npm run test:e2e`.
 
 ## Current open work
 

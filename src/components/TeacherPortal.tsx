@@ -127,6 +127,7 @@ import { PeerReviewStudio } from './PeerReviewStudio';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
+import { LivePaletteStudio } from './LivePaletteStudio';
 import { LibraryImportCenter } from './LibraryImportCenter';
 import { GradingDiscrepancyModal } from './GradingDiscrepancyModal';
 import {
@@ -641,7 +642,9 @@ export function TeacherPortal({
             />
           )}
           {tab === 'studio' && (
-            <AdaptiveIntelligenceHub
+            <>
+              <LivePaletteStudio className="page-section" />
+              <AdaptiveIntelligenceHub
               userId={profile.id}
               role="teacher"
               workspace={workspace}
@@ -658,6 +661,7 @@ export function TeacherPortal({
                 );
               }}
             />
+            </>
           )}
           {tab === 'subjects' && (
             <SubjectManager

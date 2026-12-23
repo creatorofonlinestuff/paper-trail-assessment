@@ -824,4 +824,73 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         `CREATE INDEX IF NOT EXISTS rater_scores_owner_idx ON rater_scores(owner_uid);`,
         `DROP TRIGGER IF EXISTS rater_scores_touch_updated_at ON rater_scores;`,
         `CREATE TRIGGER rater_scores_touch_updated_at BEFORE UPDATE ON rater_scores FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Schema v14: calibrated 2D MIRT item bank shared by adaptive practice and DIF governance.
+        `CREATE TABLE IF NOT EXISTS item_calibration_params (
+          item_id TEXT PRIMARY KEY,
+          assessment_id TEXT NOT NULL,
+          topic TEXT NOT NULL DEFAULT '',
+          prompt_text TEXT NOT NULL DEFAULT '',
+          options_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          correct_option_index INTEGER NOT NULL DEFAULT 0,
+          a1 DOUBLE PRECISION NOT NULL DEFAULT 1.0 CHECK (a1 >= 0.05 AND a1 <= 5.0),
+          a2 DOUBLE PRECISION NOT NULL DEFAULT 0.4 CHECK (a2 >= 0.0 AND a2 <= 5.0),
+          d DOUBLE PRECISION NOT NULL DEFAULT 0.0 CHECK (d >= -6.0 AND d <= 6.0),
+          c DOUBLE PRECISION NOT NULL DEFAULT 0.0 CHECK (c >= 0.0 AND c < 0.5),
+          exposure_rate DOUBLE PRECISION NOT NULL DEFAULT 1.0 CHECK (exposure_rate > 0.0 AND exposure_rate <= 1.0),
+          exposure_count INTEGER NOT NULL DEFAULT 0,
+          max_exposure_count INTEGER NOT NULL DEFAULT 40,
+          drift_flag TEXT NOT NULL DEFAULT 'stable' CHECK (drift_flag IN ('stable', 'moderate_drift', 'severe_drift')),
+          ets_dif_grade TEXT NOT NULL DEFAULT 'A' CHECK (ets_dif_grade IN ('A', 'B', 'C')),
+          quarantined BOOLEAN NOT NULL DEFAULT FALSE,
+          calibrated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS item_calibration_assessment_active_idx ON item_calibration_params(assessment_id, quarantined);`,
+        // Schema v14: one owner-scoped adaptive practice session with its 2D posterior snapshot.
+        `CREATE TABLE IF NOT EXISTS adaptive_sessions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          assessment_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed')),
+          max_items INTEGER NOT NULL DEFAULT 10 CHECK (max_items >= 1 AND max_items <= 60),
+          theta1 DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          theta2 DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          cov11 DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+          cov12 DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+          cov22 DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+          answered_item_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          current_item_id TEXT,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS adaptive_sessions_owner_created_idx ON adaptive_sessions(owner_uid, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS adaptive_sessions_assessment_created_idx ON adaptive_sessions(assessment_id, created_at DESC);`,
+        `DROP TRIGGER IF EXISTS adaptive_sessions_touch_updated_at ON adaptive_sessions;`,
+        `CREATE TRIGGER adaptive_sessions_touch_updated_at BEFORE UPDATE ON adaptive_sessions FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Schema v14: response history behind a session (one response per item).
+        `CREATE TABLE IF NOT EXISTS adaptive_responses (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          session_id UUID NOT NULL REFERENCES adaptive_sessions(id) ON DELETE CASCADE,
+          item_id TEXT NOT NULL,
+          step_index INTEGER NOT NULL,
+          score DOUBLE PRECISION NOT NULL CHECK (score >= 0.0 AND score <= 1.0),
+          theta1_after DOUBLE PRECISION NOT NULL,
+          theta2_after DOUBLE PRECISION NOT NULL,
+          answered_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (session_id, item_id)
+        );`,
+        `CREATE INDEX IF NOT EXISTS adaptive_responses_session_step_idx ON adaptive_responses(session_id, step_index);`,
+        // Schema v14: exact pre-apply snapshot for reversible peer-review moderation.
+        `CREATE TABLE IF NOT EXISTS peer_review_moderation_runs (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id UUID NOT NULL,
+          owner_uid TEXT NOT NULL,
+          snapshot_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          applied_by TEXT NOT NULL DEFAULT '',
+          applied_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          reverted_by TEXT NOT NULL DEFAULT '',
+          reverted_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE INDEX IF NOT EXISTS peer_review_moderation_runs_assessment_idx ON peer_review_moderation_runs(assessment_id, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS peer_review_moderation_runs_owner_idx ON peer_review_moderation_runs(owner_uid);`,
       ];

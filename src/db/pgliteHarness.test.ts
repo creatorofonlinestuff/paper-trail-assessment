@@ -86,6 +86,7 @@ test('the full production DDL applies twice without error', async () => {
     `SELECT trigger_name FROM information_schema.triggers WHERE trigger_name LIKE '%_touch_updated_at' ORDER BY trigger_name`,
   );
   assert.deepEqual(triggers.rows.map((entry) => entry.trigger_name), [
+    'adaptive_sessions_touch_updated_at',
     'attempts_touch_updated_at',
     'diagram_assets_touch_updated_at',
     'grading_prompts_touch_updated_at',

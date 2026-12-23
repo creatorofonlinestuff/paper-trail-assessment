@@ -6,6 +6,7 @@ import { signPapertrailToken } from '../middleware/auth.ts';
 import type { RbacActor } from '../lib/rbac.ts';
 import type {
   PeerAssignmentRecord,
+  PeerModerationRunRecord,
   PeerReviewStore,
   InsertPeerAssignment,
 } from '../lib/peer/peerReviewStore.ts';
@@ -68,6 +69,7 @@ function authed(tokenValue: string, body: any = {}, params: any = {}, query: any
 
 function fakePeerStore() {
   const records: PeerAssignmentRecord[] = [];
+  const moderationRuns: PeerModerationRunRecord[] = [];
   const owners = new Map<string, string>([['assess-1', 'teacher-owner']]);
   let sequence = 0;
   const store: PeerReviewStore = {
@@ -150,8 +152,66 @@ function fakePeerStore() {
       }
       return matching.length;
     },
+    async applyModeration(input) {
+      const snapshot = records
+        .filter((entry) => entry.assessmentId === input.assessmentId)
+        .map((entry) => ({
+          assignmentId: entry.id,
+          status: entry.status,
+          quorumStatus: entry.quorumStatus,
+          moderatedBy: entry.moderatedBy,
+          moderationNote: entry.moderationNote,
+          finalHundredths: entry.finalHundredths,
+        }));
+      for (const [submissionId, finalHundredths] of Object.entries(input.marksBySubmission)) {
+        for (const record of records.filter(
+          (entry) => entry.assessmentId === input.assessmentId && entry.submissionId === submissionId,
+        )) {
+          Object.assign(record, {
+            status: 'moderated',
+            quorumStatus: 'moderated',
+            moderatedBy: input.moderatedBy,
+            moderationNote: input.note,
+            finalHundredths,
+          });
+        }
+      }
+      const run: PeerModerationRunRecord = {
+        id: `run_${moderationRuns.length + 1}`,
+        assessmentId: input.assessmentId,
+        ownerUid: input.ownerUid,
+        snapshot,
+        appliedBy: input.moderatedBy,
+        appliedAtMs: input.nowMs,
+        revertedAtMs: null,
+      };
+      moderationRuns.push(run);
+      return { ...run, snapshot: snapshot.map((entry) => ({ ...entry })) };
+    },
+    async revertModeration(input) {
+      const run = moderationRuns.find(
+        (entry) =>
+          entry.id === input.runId &&
+          entry.assessmentId === input.assessmentId &&
+          entry.ownerUid === input.ownerUid,
+      );
+      if (!run || run.revertedAtMs != null) return null;
+      for (const snapshot of run.snapshot) {
+        const record = records.find((entry) => entry.id === snapshot.assignmentId);
+        if (!record) continue;
+        Object.assign(record, {
+          status: snapshot.status,
+          quorumStatus: snapshot.quorumStatus,
+          moderatedBy: snapshot.moderatedBy,
+          moderationNote: snapshot.moderationNote,
+          finalHundredths: snapshot.finalHundredths,
+        });
+      }
+      run.revertedAtMs = input.nowMs;
+      return { run: { ...run }, restored: run.snapshot.length };
+    },
   };
-  return { store, records, owners };
+  return { store, records, moderationRuns, owners };
 }
 
 function setup() {
@@ -195,6 +255,8 @@ test('peer routes require auth and manager rights where expected', async () => {
     'POST /api/peer-reviews/:id/submit',
     'POST /api/peer-reviews/:id/moderate',
     'GET /api/assessments/:id/peer-reviews',
+    'POST /api/assessments/:id/peer-reviews/moderation/apply',
+    'POST /api/assessments/:id/peer-reviews/moderation/revert',
   ]) {
     const res = await call(routes, key, { headers: {}, body: {}, params: {}, query: {} });
     assert.equal(res.statusCode, 401, key);
@@ -348,6 +410,63 @@ test('moderation is owner-only, needs a note and applies to the whole submission
   assert.equal(moderated.body.finalMarks, 6.5);
   assert.ok(moderated.body.moderated >= 1);
   assert.ok(fake.records.filter((entry) => entry.submissionId === record.submissionId).every((entry) => entry.status === 'moderated'));
+});
+
+test('batch moderation persists finals and reverts from the exact server snapshot', async () => {
+  const { routes, fake } = setup();
+  await seedPool(routes);
+  const submissionId = fake.records[0].submissionId;
+  const before = fake.records
+    .filter((entry) => entry.submissionId === submissionId)
+    .map((entry) => ({ id: entry.id, status: entry.status, finalHundredths: entry.finalHundredths }));
+  assert.ok(before.length >= 1);
+
+  const notOwner = await call(
+    routes,
+    'POST /api/assessments/:id/peer-reviews/moderation/apply',
+    authed(otherToken, { marks: [{ submissionId, finalMarks: 5 }], note: 'checked' }, { id: 'assess-1' }),
+  );
+  assert.equal(notOwner.statusCode, 403);
+
+  const noNote = await call(
+    routes,
+    'POST /api/assessments/:id/peer-reviews/moderation/apply',
+    authed(ownerToken, { marks: [{ submissionId, finalMarks: 5 }] }, { id: 'assess-1' }),
+  );
+  assert.equal(noNote.statusCode, 400);
+
+  const applied = await call(
+    routes,
+    'POST /api/assessments/:id/peer-reviews/moderation/apply',
+    authed(ownerToken, { marks: [{ submissionId, finalMarks: 6.5 }], note: 'Accepted alternative method.' }, { id: 'assess-1' }),
+  );
+  assert.equal(applied.statusCode, 200, JSON.stringify(applied.body));
+  assert.ok(applied.body.runId);
+  assert.ok(applied.body.snapshotSize >= before.length);
+  for (const record of fake.records.filter((entry) => entry.submissionId === submissionId)) {
+    assert.equal(record.finalHundredths, 650);
+    assert.equal(record.status, 'moderated');
+  }
+
+  const reverted = await call(
+    routes,
+    'POST /api/assessments/:id/peer-reviews/moderation/revert',
+    authed(ownerToken, { runId: applied.body.runId }, { id: 'assess-1' }),
+  );
+  assert.equal(reverted.statusCode, 200, JSON.stringify(reverted.body));
+  assert.equal(reverted.body.restored, applied.body.snapshotSize);
+  for (const prior of before) {
+    const record = fake.records.find((entry) => entry.id === prior.id)!;
+    assert.equal(record.finalHundredths, prior.finalHundredths);
+    assert.equal(record.status, prior.status);
+  }
+
+  const replay = await call(
+    routes,
+    'POST /api/assessments/:id/peer-reviews/moderation/revert',
+    authed(ownerToken, { runId: applied.body.runId }, { id: 'assess-1' }),
+  );
+  assert.equal(replay.statusCode, 409);
 });
 
 test('the teacher consensus summary groups assignments by submission', async () => {

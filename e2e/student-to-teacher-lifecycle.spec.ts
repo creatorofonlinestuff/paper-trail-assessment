@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
+import { extractPdfText } from './helpers/pdfTextExtractor';
 
 /**
  * The real student-to-teacher handoff.
@@ -133,6 +134,20 @@ test('a submitted script reaches the grading matrix, moderation and both PDF cop
   const teacherPath = await downloadPreset(/Teacher copy/);
   expect(pdfHeader(teacherPath)).toBe('%PDF-');
   expect(fs.statSync(teacherPath).size).toBeGreaterThan(fs.statSync(studentPath).size);
+
+  const studentText = await extractPdfText(studentPath);
+  const teacherText = await extractPdfText(teacherPath);
+  expect(studentText.length, 'the student PDF carries readable text').toBeGreaterThan(40);
+  expect(teacherText.length).toBeGreaterThan(studentText.length);
+
+  // Teacher copy: rubric/examiner material and the mark scheme are present.
+  expect(teacherText).toMatch(/TEACHER COPY/i);
+  expect(teacherText).toMatch(/MARK SCHEME/i);
+  expect(teacherText).toMatch(/Rubric \/ Examiner Annotation|Rubric|Examiner/i);
+
+  // Student copy: teacher-only strings and moderation metadata are absent.
+  expect(studentText).toMatch(/STUDENT QUESTION PAPER/i);
+  expect(studentText).not.toMatch(/TEACHER COPY|MARK SCHEME|Adjusted by teacher|Examiner Annotation|moderation delta|rater severity/i);
 });
 
 for (const viewport of [

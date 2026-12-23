@@ -51,6 +51,35 @@ export interface InsertPeerAssignment {
   maxMarksHundredths: number;
 }
 
+export interface PeerModerationSnapshotEntry {
+  assignmentId: string;
+  status: string;
+  quorumStatus: string;
+  moderatedBy: string;
+  moderationNote: string;
+  finalHundredths: number | null;
+}
+
+export interface PeerModerationRunRecord {
+  id: string;
+  assessmentId: string;
+  ownerUid: string;
+  snapshot: PeerModerationSnapshotEntry[];
+  appliedBy: string;
+  appliedAtMs: number;
+  revertedAtMs: number | null;
+}
+
+export interface PeerModerationApplyInput {
+  assessmentId: string;
+  ownerUid: string;
+  /** Exact hundredths per submission id. */
+  marksBySubmission: Record<string, number>;
+  note: string;
+  moderatedBy: string;
+  nowMs: number;
+}
+
 export interface PeerReviewStore {
   /** Owner uid of the assessment, or null when it does not exist. */
   assessmentOwner(assessmentId: string): Promise<string | null>;
@@ -80,4 +109,14 @@ export interface PeerReviewStore {
     finalHundredths: number;
     nowMs: number;
   }): Promise<number>;
+  /** Applies a batch of moderated finals and records the exact pre-apply snapshot. */
+  applyModeration(input: PeerModerationApplyInput): Promise<PeerModerationRunRecord>;
+  /** Restores one run's snapshot; null when missing, foreign or already reverted. */
+  revertModeration(input: {
+    assessmentId: string;
+    ownerUid: string;
+    runId: string;
+    revertedBy: string;
+    nowMs: number;
+  }): Promise<{ run: PeerModerationRunRecord; restored: number } | null>;
 }

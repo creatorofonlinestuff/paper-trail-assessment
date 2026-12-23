@@ -12,6 +12,7 @@ import { ModerationPanel, ratingsFromGradingData } from './ModerationPanel';
 import { Button, Empty, Field } from './UI';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { answerText } from '../lib/paperUtils';
+import { planPeerModeration } from '../lib/peer/peerReviewModerationPatch';
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = {
@@ -57,6 +58,7 @@ export function PeerReviewStudio({
   const [finalMarks, setFinalMarks] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [moderationRunId, setModerationRunId] = useState<string | null>(null);
 
   const submissions = useMemo(() => {
     const attempts = Array.isArray(matrixData?.attempts) ? matrixData.attempts : [];
@@ -165,6 +167,52 @@ export function PeerReviewStudio({
     }
   };
 
+  const applyModerationMarks = async (
+    adjustments: Array<{ scriptId: string; mark: number }>,
+  ) => {
+    if (!assessment?.id) return;
+    setError('');
+    try {
+      if (moderationRunId) {
+        await api(`/api/assessments/${encodeURIComponent(assessment.id)}/peer-reviews/moderation/revert`, {
+          method: 'POST',
+          body: JSON.stringify({ runId: moderationRunId }),
+        });
+        setModerationRunId(null);
+        onNotice('Reverted the moderated peer-review marks.', 'success');
+        return;
+      }
+
+      const targets = summary?.length
+        ? summary.map((row) => ({ submissionId: row.submissionId, maxMarks: row.maxMarks }))
+        : submissions.map((entry: { submissionId: string }) => ({ submissionId: entry.submissionId, maxMarks }));
+      const plan = planPeerModeration(adjustments, targets);
+      if (!plan.matched) {
+        onNotice('No peer-review submission matched the moderation report.', 'info');
+        return;
+      }
+      const payload = await api<{ runId: string; appliedSubmissions: number }>(
+        `/api/assessments/${encodeURIComponent(assessment.id)}/peer-reviews/moderation/apply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            marks: Object.entries(plan.marksBySubmission).map(([submissionId, finalMarksValue]) => ({
+              submissionId,
+              finalMarks: finalMarksValue,
+            })),
+            note: `Marker-agreement moderation (${plan.matched} submission(s)).`,
+          }),
+        },
+      );
+      setModerationRunId(payload.runId);
+      onNotice(`Applied moderated marks to ${payload.appliedSubmissions} peer-review submission(s).`, 'success');
+      await loadSummary();
+    } catch (cause) {
+      onNotice((cause as Error).message, 'error');
+      throw cause;
+    }
+  };
+
   return (
     <section className="section-card" aria-label="Peer review studio">
       <div className="section-heading">
@@ -221,7 +269,7 @@ export function PeerReviewStudio({
           peerReviews: matrixData?.peerReviews,
           questions: matrixData?.questions,
         })}
-        onApplyMarks={() => onNotice('Moderated marks are ready to review in the grading matrix.', 'info')}
+        onApplyMarks={applyModerationMarks}
       />
 
       {summary && summary.length === 0 && (

@@ -323,8 +323,7 @@ export function registerPeerReviewRoutes(app: Express, options: PeerReviewRouteO
     res.json({ moderated, finalMarks: fromHundredths(finalHundredths) });
   });
 
-  app.get('/api/assessments/:id/peer-reviews', requireAuth, async (req: AuthedRequest, res: Response) => {
-    const actor = await requireManager(req, res);
+  app.get('/api/assessments/:id/peer-reviews', requireAuth, async (req: AuthedRequest, res: Response) => {    const actor = await requireManager(req, res);
     if (!actor) return;
     const assessmentId = cleanText(req.params.id, 64);
     if (!(await assertAssessmentOwner(actor, assessmentId, res))) return;
@@ -362,5 +361,77 @@ export function registerPeerReviewRoutes(app: Express, options: PeerReviewRouteO
         };
       });
     res.json({ assessmentId, submissions });
+  });
+
+  /**
+   * Batch-apply the marker-agreement panel to the peer pool and snapshot the
+   * exact prior rows. Reverting by run id restores them, so Undo in
+   * PeerReviewStudio is durable rather than a notice.
+   */
+  app.post('/api/assessments/:id/peer-reviews/moderation/apply', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const actor = await requireManager(req, res);
+    if (!actor) return;
+    const assessmentId = cleanText(req.params.id, 64);
+    if (!(await assertAssessmentOwner(actor, assessmentId, res))) return;
+
+    const marksBySubmission: Record<string, number> = {};
+    for (const entry of cleanList<any>(req.body?.marks, 500)) {
+      const submissionId = cleanText(entry?.submissionId ?? entry?.submission_id, 128);
+      if (!submissionId) continue;
+      marksBySubmission[submissionId] = Math.max(
+        0,
+        toHundredths(entry?.finalMarks ?? entry?.final_marks ?? entry?.marks),
+      );
+    }
+    if (!Object.keys(marksBySubmission).length) {
+      res.status(400).json({ error: 'At least one submission mark is required.' });
+      return;
+    }
+    const note = cleanText(req.body?.note, 2000);
+    if (!note) {
+      res.status(400).json({ error: 'A moderation note is required for the audit trail.' });
+      return;
+    }
+
+    const run = await store.applyModeration({
+      assessmentId,
+      ownerUid: actor.uid,
+      marksBySubmission,
+      note,
+      moderatedBy: actor.uid,
+      nowMs: now(),
+    });
+    res.json({
+      ok: true,
+      runId: run.id,
+      snapshotSize: run.snapshot.length,
+      appliedSubmissions: Object.keys(marksBySubmission).length,
+      appliedAtMs: run.appliedAtMs,
+    });
+  });
+
+  app.post('/api/assessments/:id/peer-reviews/moderation/revert', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const actor = await requireManager(req, res);
+    if (!actor) return;
+    const assessmentId = cleanText(req.params.id, 64);
+    if (!(await assertAssessmentOwner(actor, assessmentId, res))) return;
+
+    const runId = cleanText(req.body?.runId, 64);
+    if (!runId) {
+      res.status(400).json({ error: 'runId is required.' });
+      return;
+    }
+    const result = await store.revertModeration({
+      assessmentId,
+      ownerUid: actor.uid,
+      runId,
+      revertedBy: actor.uid,
+      nowMs: now(),
+    });
+    if (!result) {
+      res.status(409).json({ error: 'That moderation run is missing, already reverted, or not yours.' });
+      return;
+    }
+    res.json({ ok: true, runId: result.run.id, restored: result.restored, revertedAtMs: result.run.revertedAtMs });
   });
 }

@@ -65,6 +65,8 @@ import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
 import { registerModerationRoutes as registerMarkerModerationRoutes } from './src/server/markerModerationRoutes.ts';
 import { registerBoardSandboxRoutes } from './src/server/boardSandboxRoutes.ts';
 import { registerPeerReviewRoutes } from './src/server/peerReviewRoutes.ts';
+import { registerAdaptivePracticeRoutes } from './src/server/adaptivePracticeRoutes.ts';
+import { drizzleAdaptiveStore } from './src/db/adaptiveRepositories.ts';
 import { registerExportAccessRoutes } from './src/server/exportAccessRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
 import { strictAuditQuestionGrade } from './src/lib/grading/strictGradingLoop.ts';
@@ -2089,6 +2091,7 @@ async function startServer() {
     },
   });
   registerPeerReviewRoutes(app);
+  registerAdaptivePracticeRoutes(app, { store: drizzleAdaptiveStore });
   registerExportAccessRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */

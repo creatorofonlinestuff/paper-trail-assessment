@@ -23,7 +23,7 @@ export interface ModerationPanelProps {
   onApplyMarks?: (
     adjustments: Array<{ scriptId: string; mark: number }>,
     previous: Array<{ scriptId: string; mark: number | null }>,
-  ) => void;
+  ) => void | Promise<void>;
   className?: string;
 }
 
@@ -81,13 +81,14 @@ export function ModerationPanel({ assessmentId, ratings, onApplyMarks, className
   const report = useMemo(() => moderateScores(ratings), [ratings]);
   const [resolved, setResolved] = useState<string[]>([]);
   const [applied, setApplied] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [undoMarks, setUndoMarks] = useState<Array<{ scriptId: string; mark: number | null }>>([]);
   const tier = agreementTier(report);
   const precision = useMemo(() => mirtFisherInformation([0, 0], precisionItems(report)), [report]);
   const queue = report.arbitrationQueue.filter((scriptId) => !resolved.includes(scriptId));
 
-  const apply = () => {
-    if (!report.scripts.length) return;
+  const apply = async () => {
+    if (!report.scripts.length || busy) return;
     const adjustments = report.scripts.map((script) => ({ scriptId: script.scriptId, mark: script.roundedMark }));
     const previous = report.scripts.map((script) => ({
       scriptId: script.scriptId,
@@ -95,19 +96,33 @@ export function ModerationPanel({ assessmentId, ratings, onApplyMarks, className
         ? Math.round((script.rawMarks.reduce((sum, entry) => sum + entry.marks, 0) / script.rawMarks.length) * 100) / 100
         : null,
     }));
-    setUndoMarks(previous);
-    setApplied(true);
-    onApplyMarks?.(adjustments, previous);
+    setBusy(true);
+    try {
+      await onApplyMarks?.(adjustments, previous);
+      setUndoMarks(previous);
+      setApplied(true);
+    } catch {
+      // The caller reports the failure; keep the panel unapplied so it can retry.
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const undo = () => {
-    if (!applied) return;
-    onApplyMarks?.(
-      undoMarks.map((entry) => ({ scriptId: entry.scriptId, mark: entry.mark ?? 0 })),
-      report.scripts.map((script) => ({ scriptId: script.scriptId, mark: script.roundedMark })),
-    );
-    setApplied(false);
-    setUndoMarks([]);
+  const undo = async () => {
+    if (!applied || busy) return;
+    setBusy(true);
+    try {
+      await onApplyMarks?.(
+        undoMarks.map((entry) => ({ scriptId: entry.scriptId, mark: entry.mark ?? 0 })),
+        report.scripts.map((script) => ({ scriptId: script.scriptId, mark: script.roundedMark })),
+      );
+      setApplied(false);
+      setUndoMarks([]);
+    } catch {
+      // Keep the applied state so the teacher can retry the revert.
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -202,14 +217,14 @@ export function ModerationPanel({ assessmentId, ratings, onApplyMarks, className
           </div>
 
           <div className="moderation-actions">
-            <button type="button" className="button" data-testid="moderation-apply" onClick={apply} disabled={applied}>
+            <button type="button" className="button" data-testid="moderation-apply" onClick={apply} disabled={applied || busy}>
               Apply moderated marks
             </button>
-            <button type="button" className="button quiet" data-testid="moderation-undo" onClick={undo} disabled={!applied}>
+            <button type="button" className="button quiet" data-testid="moderation-undo" onClick={undo} disabled={!applied || busy}>
               <Undo2 size={12} /> Undo
             </button>
             <span className="muted" role="status">
-              {applied ? 'Moderated marks applied. You can undo this.' : 'Nothing applied yet.'}
+              {busy ? 'Saving…' : applied ? 'Moderated marks applied. You can undo this.' : 'Nothing applied yet.'}
             </span>
           </div>
 

@@ -1013,6 +1013,21 @@ export const peerReviewAssignments = pgTable('peer_review_assignments', {
   index('peer_review_assignments_reviewer_idx').on(table.reviewerUid, table.status),
 ]);
 
+export const peerReviewModerationRuns = pgTable('peer_review_moderation_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: uuid('assessment_id').notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  snapshotJson: jsonb('snapshot_json').$type<unknown[]>().notNull().default([]),
+  appliedBy: text('applied_by').notNull().default(''),
+  appliedAt: timestamp('applied_at').defaultNow().notNull(),
+  revertedBy: text('reverted_by').notNull().default(''),
+  revertedAt: timestamp('reverted_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('peer_review_moderation_runs_assessment_idx').on(table.assessmentId, table.createdAt),
+  index('peer_review_moderation_runs_owner_idx').on(table.ownerUid),
+]);
+
 export const marginComments = pgTable('margin_comments', {
   id: uuid('id').primaryKey().defaultRandom(),
   assessmentId: text('assessment_id').notNull(),
@@ -1071,4 +1086,59 @@ export const raterScores = pgTable('rater_scores', {
   uniqueIndex('rater_scores_assessment_script_rater_idx').on(table.assessmentId, table.scriptId, table.raterId),
   index('rater_scores_assessment_idx').on(table.assessmentId, table.scriptId),
   index('rater_scores_owner_idx').on(table.ownerUid),
+]);
+
+export const itemCalibrationParams = pgTable('item_calibration_params', {
+  itemId: text('item_id').primaryKey(),
+  assessmentId: text('assessment_id').notNull(),
+  topic: text('topic').notNull().default(''),
+  promptText: text('prompt_text').notNull().default(''),
+  optionsJson: jsonb('options_json').$type<string[]>().notNull().default([]),
+  correctOptionIndex: integer('correct_option_index').notNull().default(0),
+  a1: doublePrecision('a1').notNull().default(1),
+  a2: doublePrecision('a2').notNull().default(0.4),
+  d: doublePrecision('d').notNull().default(0),
+  c: doublePrecision('c').notNull().default(0),
+  exposureRate: doublePrecision('exposure_rate').notNull().default(1),
+  exposureCount: integer('exposure_count').notNull().default(0),
+  maxExposureCount: integer('max_exposure_count').notNull().default(40),
+  driftFlag: text('drift_flag').notNull().default('stable'),
+  etsDifGrade: text('ets_dif_grade').notNull().default('A'),
+  quarantined: boolean('quarantined').notNull().default(false),
+  calibratedAt: timestamp('calibrated_at').defaultNow().notNull(),
+});
+
+export const adaptiveSessions = pgTable('adaptive_sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  assessmentId: text('assessment_id').notNull(),
+  status: text('status').notNull().default('in_progress'),
+  maxItems: integer('max_items').notNull().default(10),
+  theta1: doublePrecision('theta1').notNull().default(0),
+  theta2: doublePrecision('theta2').notNull().default(0),
+  cov11: doublePrecision('cov11').notNull().default(1),
+  cov12: doublePrecision('cov12').notNull().default(0),
+  cov22: doublePrecision('cov22').notNull().default(1),
+  answeredItemIdsJson: jsonb('answered_item_ids_json').$type<string[]>().notNull().default([]),
+  currentItemId: text('current_item_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('adaptive_sessions_owner_created_idx').on(table.ownerUid, table.createdAt),
+  index('adaptive_sessions_assessment_created_idx').on(table.assessmentId, table.createdAt),
+]);
+
+export const adaptiveResponses = pgTable('adaptive_responses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  sessionId: uuid('session_id')
+    .references(() => adaptiveSessions.id, { onDelete: 'cascade' })
+    .notNull(),
+  itemId: text('item_id').notNull(),
+  stepIndex: integer('step_index').notNull(),
+  score: doublePrecision('score').notNull(),
+  theta1After: doublePrecision('theta1_after').notNull(),
+  theta2After: doublePrecision('theta2_after').notNull(),
+  answeredAt: timestamp('answered_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('adaptive_responses_session_item_idx').on(table.sessionId, table.itemId),
 ]);

@@ -606,6 +606,30 @@ update the matching section above too.
   downloads both student and teacher PDFs; layout and serious accessibility faults are audited at
   1440x900 and 390x844. Verify: `npm run test:e2e`.
 
+- Schema v14 adaptive practice: `item_calibration_params`, `adaptive_sessions` and `adaptive_responses`
+  (owner-scoped, 2D posterior snapshot, exposure counters, quarantine flags) in `src/db/ddl.ts` +
+  `src/db/schema.ts`; `src/db/adaptiveRepositories.ts`; pure domain `src/lib/adaptive/adaptivePractice.ts`
+  (deterministic 2D EAP update, Fisher/KL selection, redacted student projection); routes
+  `src/server/adaptivePracticeRoutes.ts` (`POST /api/adaptive/start`, `POST /api/adaptive/answer`,
+  `GET /api/adaptive/:sessionId`, `GET /api/adaptive/teacher/:assessmentId`,
+  `POST /api/calibration/recalibrate`). The server holds the answer key: the client only sends
+  `selectedOptionIndex`. Runner `AdaptivePracticeRunner.tsx` + launcher `AdaptivePracticeLauncher.tsx`
+  (Student Study lab). Verify:
+  `npx tsx --test src/lib/adaptive/adaptivePractice.test.ts src/server/adaptivePracticeRoutes.test.ts src/components/AdaptivePracticeRunner.test.ts`.
+- Item calibration, drift and DIF kernel: `src/lib/psychometrics/calibrationDriftEngine.ts` (analytic 3x3
+  log-posterior gradient/Hessian for 2D MIRT, LM-damped Newton with line search, Z-score drift bands,
+  logistic uniform/non-uniform DIF with ETS A/B/C and Mantel-Haenszel DIF). Verify:
+  `npx tsx --test src/lib/psychometrics/calibrationDriftEngine.test.ts`.
+- Reversible peer-review moderation: `peer_review_moderation_runs` snapshot table (Schema v14),
+  `planPeerModeration` in `src/lib/peer/peerReviewModerationPatch.ts`, store methods `applyModeration` /
+  `revertModeration`, routes `POST /api/assessments/:id/peer-reviews/moderation/{apply,revert}`, and
+  `PeerReviewStudio` wires `ModerationPanel` apply/undo to them (no more notice-only). Verify:
+  `npx tsx --test src/lib/peer/peerReviewModerationPatch.test.ts src/server/peerReviewRoutes.test.ts`.
+- PDF text assertions: `e2e/helpers/pdfTextExtractor.ts` extracts real text with `pdfjs-dist` and a
+  zero-dependency FlateDecode fallback; `e2e/student-to-teacher-lifecycle.spec.ts` asserts the teacher copy
+  contains the mark scheme while the student copy excludes teacher-only and moderation strings.
+  Verify: `npx playwright test e2e/student-to-teacher-lifecycle.spec.ts`.
+
 ## Current open work
 
 - Unique per-student variants, custom stakes and the teacher approval queue.

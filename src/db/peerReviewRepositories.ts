@@ -2,9 +2,11 @@
 
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from './index.ts';
-import { assessments, peerReviewAssignments } from './schema.ts';
+import { assessments, peerReviewAssignments, peerReviewModerationRuns } from './schema.ts';
 import type {
   PeerAssignmentRecord,
+  PeerModerationRunRecord,
+  PeerModerationSnapshotEntry,
   PeerReviewStore,
 } from '../lib/peer/peerReviewStore.ts';
 import type { PeerRubricPoint } from '../lib/peer/peerReviewEngine.ts';
@@ -38,6 +40,18 @@ function toRecord(row: typeof peerReviewAssignments.$inferSelect): PeerAssignmen
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toModerationRun(row: typeof peerReviewModerationRuns.$inferSelect): PeerModerationRunRecord {
+  return {
+    id: row.id,
+    assessmentId: row.assessmentId,
+    ownerUid: row.ownerUid,
+    snapshot: Array.isArray(row.snapshotJson) ? (row.snapshotJson as PeerModerationSnapshotEntry[]) : [],
+    appliedBy: row.appliedBy,
+    appliedAtMs: row.appliedAt.getTime(),
+    revertedAtMs: row.revertedAt ? row.revertedAt.getTime() : null,
+  };
+}
 
 export const drizzlePeerReviewStore: PeerReviewStore = {
   async assessmentOwner(assessmentId) {
@@ -153,5 +167,95 @@ export const drizzlePeerReviewStore: PeerReviewStore = {
       )
       .returning({ id: peerReviewAssignments.id });
     return rows.length;
+  },
+
+  async applyModeration(input) {
+    return db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(peerReviewAssignments)
+        .where(eq(peerReviewAssignments.assessmentId, input.assessmentId));
+      const snapshot: PeerModerationSnapshotEntry[] = rows.map((row) => ({
+        assignmentId: row.id,
+        status: row.status,
+        quorumStatus: row.quorumStatus,
+        moderatedBy: row.moderatedBy,
+        moderationNote: row.moderationNote,
+        finalHundredths: row.finalHundredths ?? null,
+      }));
+
+      for (const [submissionId, finalHundredths] of Object.entries(input.marksBySubmission)) {
+        await tx
+          .update(peerReviewAssignments)
+          .set({
+            status: 'moderated',
+            quorumStatus: 'moderated',
+            moderatedBy: input.moderatedBy,
+            moderationNote: input.note,
+            finalHundredths: Math.max(0, Math.round(finalHundredths)),
+            updatedAt: new Date(input.nowMs),
+          })
+          .where(
+            and(
+              eq(peerReviewAssignments.assessmentId, input.assessmentId),
+              eq(peerReviewAssignments.submissionId, submissionId),
+            ),
+          );
+      }
+
+      const [run] = await tx
+        .insert(peerReviewModerationRuns)
+        .values({
+          assessmentId: input.assessmentId,
+          ownerUid: input.ownerUid,
+          snapshotJson: snapshot,
+          appliedBy: input.moderatedBy,
+          appliedAt: new Date(input.nowMs),
+        })
+        .returning();
+      return toModerationRun(run);
+    });
+  },
+
+  async revertModeration(input) {
+    if (!UUID_PATTERN.test(String(input.runId ?? ''))) return null;
+    return db.transaction(async (tx) => {
+      const [runRow] = await tx
+        .select()
+        .from(peerReviewModerationRuns)
+        .where(
+          and(
+            eq(peerReviewModerationRuns.id, input.runId),
+            eq(peerReviewModerationRuns.assessmentId, input.assessmentId),
+            eq(peerReviewModerationRuns.ownerUid, input.ownerUid),
+          ),
+        )
+        .limit(1);
+      if (!runRow || runRow.revertedAt) return null;
+
+      const snapshot = Array.isArray(runRow.snapshotJson)
+        ? (runRow.snapshotJson as PeerModerationSnapshotEntry[])
+        : [];
+      for (const entry of snapshot) {
+        await tx
+          .update(peerReviewAssignments)
+          .set({
+            status: entry.status,
+            quorumStatus: entry.quorumStatus,
+            moderatedBy: entry.moderatedBy,
+            moderationNote: entry.moderationNote,
+            finalHundredths: entry.finalHundredths,
+            updatedAt: new Date(input.nowMs),
+          })
+          .where(eq(peerReviewAssignments.id, entry.assignmentId));
+      }
+
+      const [reverted] = await tx
+        .update(peerReviewModerationRuns)
+        .set({ revertedAt: new Date(input.nowMs), revertedBy: input.revertedBy })
+        .where(eq(peerReviewModerationRuns.id, runRow.id))
+        .returning();
+      return { run: toModerationRun(reverted), restored: snapshot.length };
+    });
   },
 };

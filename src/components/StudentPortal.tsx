@@ -234,6 +234,7 @@ import { SectionQuestionNavigator } from './SectionQuestionNavigator';
 import { ExamHighlighter } from './ExamHighlighter';
 import { StudyLibrary } from './StudyLab';
 import { AccountSettings } from './AccountSettings';
+import { AdaptivePracticeLauncher } from './AdaptivePracticeLauncher';
 
 export function StudentPortal({
   profile,
@@ -1191,6 +1192,7 @@ function StudentPracticePage({
           </Button>
         </div>
       </div>
+      <AdaptivePracticeLauncher papers={papers} />
       {notice && (
         <Notice
           tone={

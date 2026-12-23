@@ -201,6 +201,7 @@ export const responses = pgTable(
     telemetryJson: jsonb('telemetry_json').$type<Record<string, any>>().notNull().default({}),
     marksAwarded: doublePrecision('marks_awarded'),
     criterionMarks: jsonb('criterion_marks').$type<Record<string, number>>().notNull().default({}),
+    auditOverrides: jsonb('audit_overrides').$type<Record<string, any>>().notNull().default({}),
     feedback: text('feedback').notNull().default(''),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -945,3 +946,21 @@ export const adminEvents = pgTable(
   },
   (table) => [index('admin_events_channel_id_idx').on(table.channel, table.id)],
 );
+
+export const customBoards = pgTable('custom_boards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  slug: text('slug').notNull(),
+  name: text('name').notNull(),
+  visibility: text('visibility').notNull().default('private'),
+  baseTemplateId: text('base_template_id').notNull().default(''),
+  aggregationMode: text('aggregation_mode').notNull().default('point_sum'),
+  profileJson: jsonb('profile_json').$type<Record<string, any>>().notNull().default({}),
+  version: integer('version').notNull().default(1),
+  isPublished: boolean('is_published').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('custom_boards_owner_slug_idx').on(table.ownerUid, table.slug),
+  index('custom_boards_owner_updated_idx').on(table.ownerUid, table.updatedAt),
+]);

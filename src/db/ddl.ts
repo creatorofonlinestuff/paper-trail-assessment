@@ -147,6 +147,7 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         );`,
         `ALTER TABLE responses ADD COLUMN IF NOT EXISTS confidence_wager INTEGER;`,
         `ALTER TABLE responses ADD COLUMN IF NOT EXISTS telemetry_json JSONB NOT NULL DEFAULT '{}'::jsonb;`,
+        `ALTER TABLE responses ADD COLUMN IF NOT EXISTS audit_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;`,
         `CREATE UNIQUE INDEX IF NOT EXISTS responses_attempt_question_idx ON responses(attempt_id, question_id);`,
         `CREATE TABLE IF NOT EXISTS peer_reviews (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -584,6 +585,22 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         );`,
         `CREATE INDEX IF NOT EXISTS submission_moderation_class_state_idx ON submission_moderation_records(class_id, assessment_id, state);`,
         `CREATE INDEX IF NOT EXISTS submission_moderation_second_marker_idx ON submission_moderation_records(second_marker_id);`,
+        `CREATE TABLE IF NOT EXISTS custom_boards (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_uid TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          name TEXT NOT NULL,
+          visibility TEXT NOT NULL DEFAULT 'private',
+          base_template_id TEXT NOT NULL DEFAULT '',
+          aggregation_mode TEXT NOT NULL DEFAULT 'point_sum',
+          profile_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          version INTEGER NOT NULL DEFAULT 1,
+          is_published BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+        );`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS custom_boards_owner_slug_idx ON custom_boards(owner_uid, slug);`,
+        `CREATE INDEX IF NOT EXISTS custom_boards_owner_updated_idx ON custom_boards(owner_uid, updated_at DESC);`,
         // Keyset/covering indexes for the hot list and matrix reads.
         `CREATE INDEX IF NOT EXISTS assessments_owner_keyset_idx ON assessments(owner_uid, updated_at DESC, id DESC);`,
         `CREATE INDEX IF NOT EXISTS assessments_owner_created_idx ON assessments(owner_uid, created_at DESC);`,

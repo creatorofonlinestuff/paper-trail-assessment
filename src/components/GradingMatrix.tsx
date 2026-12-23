@@ -91,6 +91,7 @@ export function GradingMatrix({
       question_id: string;
       marks_awarded: number;
       criterion_marks: Record<string, number>;
+      audit_overrides?: Record<string, any>;
       feedback: string;
     }>,
   ) => Promise<any>;
@@ -288,6 +289,20 @@ export function GradingMatrix({
             question_id: questionId,
             marks_awarded: clampedMarks,
             criterion_marks: draft.criterion_marks || {},
+            audit_overrides:
+              draft.criterion_marks && Object.keys(draft.criterion_marks).length
+                ? Object.fromEntries(
+                    Object.entries(draft.criterion_marks).map(([criterionId, awarded]) => [
+                      criterionId,
+                      {
+                        awarded: Number(awarded) || 0,
+                        justification: `Teacher override: ${criterionId} set to ${Number(awarded) || 0}.`,
+                        overriddenBy: 'teacher',
+                        atMs: Date.now(),
+                      },
+                    ]),
+                  )
+                : undefined,
             feedback: String(draft.feedback || '').trim(),
           },
         ]);

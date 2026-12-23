@@ -241,6 +241,7 @@ export function resolvePacingBoard(board: string, programme = ''): PacingBoardId
   if (/\bap\b|advanced placement/.test(text)) return 'ap';
   if (/igcse|o-level|olevel/.test(text)) return 'igcse';
   if (/a-level|a level|as & a|as and a/.test(text)) return 'a_level';
+  if (/cambridge|caie/.test(text)) return 'igcse';
   if (/\bdp\b|diploma/.test(text)) return 'ib_dp';
   if (/myp|pyp|\bib\b/.test(text)) return 'ib_myp';
   return 'universal';

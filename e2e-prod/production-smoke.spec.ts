@@ -147,6 +147,36 @@ test('Classes & Invites and blind moderation render in the teacher workspace', a
   await expectDiagnosticsClean(page, diagnostics);
 });
 
+test('the board sandbox and translator render in the teacher workspace', async ({ page }) => {
+  const diagnostics = await attachDiagnostics(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.setItem('papertrail:quickstart-tour-done:v1', '1');
+    } catch {}
+  });
+  await page.goto('/?sandbox=1&as=teacher', { waitUntil: 'domcontentloaded' });
+  await expectProductionSignature(page);
+  const boardsLink = page.getByRole('button', { name: 'Board Sandbox' }).filter({ visible: true }).first();
+  await expect(boardsLink).toBeVisible();
+  await boardsLink.dispatchEvent('click');
+  await expect(page.getByRole('heading', { name: 'Boards, boundaries and translation' })).toBeVisible();
+  await expect(page.getByText('weights 100%')).toBeVisible();
+  await page.getByRole('tab', { name: 'Cross-board translator' }).click();
+  await page.getByRole('button', { name: 'Translate locally' }).click();
+  await expect(page.getByText(/conceptual preservation/)).toBeVisible();
+  const apiProbes = await page.evaluate(() =>
+    performance
+      .getEntriesByType('resource')
+      .map((entry) => entry.name)
+      .filter((name) => name.includes('/api/boards')),
+  );
+  expect(apiProbes).toEqual([]);
+  await expectAppMounted(page);
+  await settle(page);
+  await expectDiagnosticsClean(page, diagnostics);
+});
+
 test('the student Join Class dialog renders and rejects ambiguous symbols', async ({ page }) => {
   const diagnostics = await attachDiagnostics(page);
   await page.setViewportSize({ width: 390, height: 844 });

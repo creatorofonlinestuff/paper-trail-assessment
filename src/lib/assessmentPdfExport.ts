@@ -1,4 +1,5 @@
 import { sanitizePdfText } from './rubricExport.ts';
+import { normalizeFigureAsset, prepareFigureForPdf, rasterizeSvgDataUrl } from './pdf/pdfFigureUnifier.ts';
 import {
   PDF_THEME_TOKENS,
   hexToPdfRgb,
@@ -385,7 +386,7 @@ export async function generateFormattedAssessmentPdf(
       y += 24;
     }
 
-    questions.forEach((q, idx) => {
+    for (const [idx, q] of questions.entries()) {
       const qMarks = Number(q?.marks ?? q?.max_marks ?? 0) || 0;
       const promptRaw = String(q?.prompt ?? q?.question_text ?? q?.text ?? 'Question prompt');
       const promptLines = doc.splitTextToSize(sanitizePdfText(promptRaw), contentW - 65);
@@ -405,6 +406,38 @@ export async function generateFormattedAssessmentPdf(
       doc.text(`[${qMarks} pt${qMarks === 1 ? '' : 's'}]`, pageW - margin, y + 10, { align: 'right' });
 
       y += promptLines.length * 12 + 10;
+
+      const figureSource = String((q as any)?.image_data_url ?? '');
+      if (figureSource) {
+        const asset = normalizeFigureAsset({
+          id: `q${idx + 1}-figure`,
+          source: figureSource,
+          caption: String((q as any)?.media_caption ?? ''),
+          role: 'stimulus',
+          teacherOnly: Boolean((q as any)?.figure_teacher_only),
+        });
+        const prepared = await prepareFigureForPdf(asset, {
+          targetWidthPt: contentW - 65,
+          policy: contentPolicy,
+          rasterizer: typeof document !== 'undefined' ? rasterizeSvgDataUrl : undefined,
+        });
+        if (prepared.ok && prepared.dataUrl && prepared.format) {
+          ensureSpace(prepared.heightPt + 18);
+          try {
+            doc.addImage(prepared.dataUrl, prepared.format, margin + 26, y + 4, prepared.widthPt, prepared.heightPt);
+            y += prepared.heightPt + 8;
+            if (prepared.caption) {
+              doc.setFont(FONT, WEIGHT.italic);
+              doc.setFontSize(TYPE.caption);
+              applyInk(INK.muted);
+              doc.text(doc.splitTextToSize(sanitizePdfText(prepared.caption), contentW - 65), margin + 26, y);
+              y += 10;
+            }
+          } catch {
+            /* a broken figure must never abort the paper */
+          }
+        }
+      }
 
       if (contentPolicy.studentAnswerSpaces) {
         const lineCount = Math.min(10, Math.max(3, Math.ceil(qMarks * 1.1)));
@@ -441,7 +474,7 @@ export async function generateFormattedAssessmentPdf(
           y += 8;
         }
       }
-    });
+    }
   }
 
   // Grading Matrix & Transparent Points-to-Achievement Mapping Table

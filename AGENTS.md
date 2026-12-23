@@ -462,6 +462,26 @@ update the matching section above too.
   and recomputes question/paper totals exactly; `GradingMatrix.tsx` sums criterion marks with `sumMarks` and
   `MarkschemeAuditTable.tsx` renders Mark code / Max / Earned / How to earn / Justification / Evidence.
   Verify: `npx tsx --test src/lib/grading/gradebookOverride.test.ts`.
+- Multi-board sandbox: `src/lib/boards/boardMetaSchema.ts` (one validated `BoardProfile` for seven presets plus
+  custom boards; mark families, command-term matrix, exact boundaries, compensatory floors),
+  `src/lib/boards/gradeAggregator.ts` (exact-hundredths aggregation and cohort distribution) and
+  `src/db/boardRepositories.ts` + `src/server/boardSandboxRoutes.ts` (`/api/boards`, `/api/boards/:id/simulate`),
+  table `custom_boards` (schema v9). UI `BoardStudioPanel.tsx` under the Teacher Board Sandbox tab.
+  Verify: `npx tsx --test src/lib/boards/boardMetaSchema.test.ts src/server/boardSandboxRoutes.test.ts`.
+- Cross-board translator: `src/lib/boards/crossBoardTranslator.ts` (exact proportional mark rescaling with
+  largest remainders, target mark-code taxonomy, command-term mapping, tariff splits, equivalence score,
+  boundary remapping) exposed at `POST /api/ai/translate-board`.
+  Verify: `npx tsx --test src/lib/boards/crossBoardTranslator.test.ts`.
+- Unified PDF figures: `src/lib/pdf/pdfFigureUnifier.ts` normalises inline SVG/SVG data URLs/raster data
+  URLs, strips active SVG content and teacher-only layers for student copies, aspect-fits print boxes, plans
+  keep-together blocks and rasterizes SVG at 2x in the browser. The assessment PDF exporter embeds question
+  figures through it. Verify: `npx tsx --test src/lib/pdf/pdfFigureUnifier.test.ts`.
+- Blind peer review: `src/lib/peer/peerReviewEngine.ts` (balanced non-reciprocal blind assignment, student-safe
+  rubric allowlist, calibration-weighted consensus with spread flags, EMA calibration, quorum decision).
+  Verify: `npx tsx --test src/lib/peer/peerReviewEngine.test.ts`.
+- `responses.audit_overrides` JSONB persists per-row override justifications (schema v9), written by
+  `saveGradesForAttempt` and returned in the grading-matrix DTO.
+  Verify: `npx tsx --test src/lib/grading/gradebookOverride.test.ts src/db/pgliteHarness.test.ts`.
 
 ## Current open work
 

@@ -184,3 +184,25 @@ test('delta-outbox writes roll back atomically and replay idempotently', async (
   assert.equal(replayed.rows[0].count, 1);
   assert.deepEqual(replayed.rows[0].payload, { ops: 1 });
 });
+
+test('the sandbox, moderation and audit-override schema is provisioned', async () => {
+  const columns = await db.query<{ table_name: string; column_name: string }>(`
+    SELECT table_name, column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND (
+      (table_name = 'responses' AND column_name = 'audit_overrides') OR
+      (table_name = 'submission_moderation_records' AND column_name IN ('state', 'second_locked_at')) OR
+      (table_name = 'custom_boards' AND column_name IN ('profile_json', 'version'))
+    )`);
+  assert.deepEqual(
+    columns.rows.map((row) => `${row.table_name}.${row.column_name}`).sort(),
+    [
+      'custom_boards.profile_json',
+      'custom_boards.version',
+      'responses.audit_overrides',
+      'submission_moderation_records.second_locked_at',
+      'submission_moderation_records.state',
+    ],
+  );
+  const defaults = await db.query<{ audit_overrides: unknown }>('SELECT audit_overrides FROM responses LIMIT 1');
+  assert.deepEqual(defaults.rows[0]?.audit_overrides, {});
+});

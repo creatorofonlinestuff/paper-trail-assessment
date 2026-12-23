@@ -1274,6 +1274,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
         question_id: string;
         marks_awarded: number;
         criterion_marks: Record<string, number>;
+        audit_overrides?: Record<string, any>;
         feedback: string;
       }>,
     ) {
@@ -1430,6 +1431,7 @@ export function createWorkspaceClient(mode: SessionMode, userId: string) {
               marks_awarded: r.marks_awarded ?? 0,
               criterion_marks: r.criterion_marks ?? {},
               feedback: r.feedback ?? '',
+              ...(r.audit_overrides ? { audit_overrides: r.audit_overrides } : {}),
             })),
         };
       }

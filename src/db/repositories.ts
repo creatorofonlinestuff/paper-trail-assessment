@@ -2877,6 +2877,7 @@ export async function saveGradesForAttempt(
     question_id: string;
     marks_awarded: number;
     criterion_marks: Record<string, number>;
+    audit_overrides?: Record<string, any>;
     feedback: string;
   }>,
 ) {
@@ -2901,6 +2902,7 @@ export async function saveGradesForAttempt(
           flagged: false,
           marksAwarded: Number(item.marks_awarded || 0),
           criterionMarks: item.criterion_marks || {},
+          auditOverrides: item.audit_overrides || {},
           feedback: String(item.feedback || ''),
           updatedAt: new Date(),
         })
@@ -2909,6 +2911,7 @@ export async function saveGradesForAttempt(
           set: {
             marksAwarded: Number(item.marks_awarded || 0),
             criterionMarks: item.criterion_marks || {},
+            auditOverrides: item.audit_overrides || {},
             feedback: String(item.feedback || ''),
             updatedAt: new Date(),
           },

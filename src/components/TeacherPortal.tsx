@@ -122,6 +122,7 @@ import { LangLitStudio } from './LangLitStudio';
 import { AdminWorkspace } from './AdminWorkspace';
 import { ClassInvitePrivacyPanel } from './ClassInvitePrivacyPanel';
 import { BlindModerationQueue } from './BlindModerationQueue';
+import { BoardStudioPanel } from './BoardStudioPanel';
 import { AppealsModerationQueue } from './AppealsModerationQueue';
 import { LiveExamCommandCenter } from './LiveExamCommandCenter';
 import { AdaptiveIntelligenceHub } from './AdaptiveIntelligenceHub';
@@ -330,6 +331,7 @@ export function TeacherPortal({
     ['studio', 'AI Studio', Sparkles],
     ['subjects', 'Subject Manager', BookOpen],
     ['curriculum', 'Curriculum Boards', GraduationCap],
+    ['boards', 'Board Sandbox', Layers],
     ['debate', 'Debate Lab', Mic],
     ['langlit', 'Lang & Lit', BookOpen],
     ['admin_roles', 'Admin', ShieldCheck],
@@ -666,6 +668,7 @@ export function TeacherPortal({
             />
           )}
           {tab === 'curriculum' && <CurriculumBoardStudio />}
+          {tab === 'boards' && <BoardStudioPanel />}
           {tab === 'debate' && <DebateStudio />}
           {tab === 'langlit' && <LangLitStudio />}
           {tab === 'admin_roles' && <AdminWorkspace workspace={workspace} />}

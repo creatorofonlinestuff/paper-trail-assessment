@@ -61,6 +61,7 @@ import { registerAdminRealtimeRoutes } from './src/server/adminRealtimeRoutes.ts
 import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
 import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
 import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
+import { registerBoardSandboxRoutes } from './src/server/boardSandboxRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
 import { strictAuditQuestionGrade } from './src/lib/grading/strictGradingLoop.ts';
 import { gradingTelemetry } from './src/lib/grading/gradingTelemetry.ts';
@@ -2047,6 +2048,7 @@ async function startServer() {
   registerRealWorldRoutes(app);
   registerClassInviteRoutes(app, { moderationStore: drizzleModerationStore });
   registerModerationRoutes(app);
+  registerBoardSandboxRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */
 
@@ -5943,6 +5945,7 @@ async function startServer() {
           telemetry: r.telemetryJson || { hoverMs: 0, focusMs: 0, backspaces: 0, edits: 0 },
           marks_awarded: r.marksAwarded,
           criterion_marks: r.criterionMarks || {},
+          audit_overrides: r.auditOverrides || {},
           feedback: r.feedback || '',
           updated_at: r.updatedAt,
         })),

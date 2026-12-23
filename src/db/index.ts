@@ -232,7 +232,7 @@ export const db = drizzle(pool, { schema });
 let schemaEnsurePromise: Promise<void> | null = null;
 
 /** Bump whenever SCHEMA_DDL_STATEMENTS gains a statement. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 9;
 const SCHEMA_META_TABLE = 'papertrail_schema_meta';
 const SCHEMA_ADVISORY_LOCK = 781242101;
 

@@ -3,6 +3,7 @@ import {
   boolean,
   bigserial,
   bigint,
+  date,
   doublePrecision,
   index,
   integer,
@@ -26,6 +27,8 @@ export const users = pgTable('users', {
   authType: text('auth_type').notNull().default('firebase'),
   role: text('role').notNull().default('student'),
   activeView: text('active_view').notNull().default('teacher'),
+  isAdmin: boolean('is_admin').notNull().default(false),
+  isItStaff: boolean('is_it_staff').notNull().default(false),
   palette: text('palette').notNull().default('roseberry-mint'),
   studentCode: text('student_code'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -60,6 +63,8 @@ export const assessments = pgTable('assessments', {
   subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
   subSubjectId: text('sub_subject_id'),
   topicId: text('topic_id'),
+  termId: uuid('term_id'),
+  curriculumTopicId: uuid('curriculum_topic_id'),
   subjectLabel: text('subject_label').notNull().default(''),
   title: text('title').notNull(),
   topic: text('topic').notNull().default(''),
@@ -1105,6 +1110,10 @@ export const itemCalibrationParams = pgTable('item_calibration_params', {
   driftFlag: text('drift_flag').notNull().default('stable'),
   etsDifGrade: text('ets_dif_grade').notNull().default('A'),
   quarantined: boolean('quarantined').notNull().default(false),
+  subjectId: uuid('subject_id'),
+  termId: uuid('term_id'),
+  curriculumTopicId: uuid('curriculum_topic_id'),
+  calibrationSource: text('calibration_source').notNull().default('bootstrap'),
   calibratedAt: timestamp('calibrated_at').defaultNow().notNull(),
 });
 
@@ -1141,4 +1150,125 @@ export const adaptiveResponses = pgTable('adaptive_responses', {
   answeredAt: timestamp('answered_at').defaultNow().notNull(),
 }, (table) => [
   uniqueIndex('adaptive_responses_session_item_idx').on(table.sessionId, table.itemId),
+]);
+
+export const academicTerms = pgTable('academic_terms', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'cascade' }).notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  termNumber: integer('term_number').notNull(),
+  title: text('title').notNull(),
+  startDate: date('start_date'),
+  endDate: date('end_date'),
+  isActive: boolean('is_active').notNull().default(true),
+  isLocked: boolean('is_locked').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('academic_terms_subject_id_term_number_key').on(table.subjectId, table.termNumber),
+  index('academic_terms_subject_number_idx').on(table.subjectId, table.termNumber),
+  index('academic_terms_owner_active_idx').on(table.ownerUid, table.isActive),
+]);
+
+export const curriculumTopics = pgTable('curriculum_topics', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'cascade' }).notNull(),
+  termId: uuid('term_id').references(() => academicTerms.id, { onDelete: 'cascade' }).notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  sequenceOrder: integer('sequence_order').notNull().default(1),
+  title: text('title').notNull(),
+  keyConcept: text('key_concept').notNull().default(''),
+  relatedConceptsJson: jsonb('related_concepts_json').$type<string[]>().notNull().default([]),
+  globalContext: text('global_context').notNull().default(''),
+  statementOfInquiry: text('statement_of_inquiry').notNull().default(''),
+  atlSkillsJson: jsonb('atl_skills_json').$type<string[]>().notNull().default([]),
+  learningObjectivesJson: jsonb('learning_objectives_json').$type<string[]>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('curriculum_topics_term_sequence_idx').on(table.subjectId, table.termId, table.sequenceOrder),
+  index('curriculum_topics_owner_idx').on(table.ownerUid),
+]);
+
+export const unitPlanResources = pgTable('unit_plan_resources', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'cascade' }).notNull(),
+  termId: uuid('term_id').references(() => academicTerms.id, { onDelete: 'cascade' }).notNull(),
+  topicId: uuid('topic_id').references(() => curriculumTopics.id, { onDelete: 'cascade' }).notNull(),
+  title: text('title').notNull(),
+  excerpt: text('excerpt').notNull().default(''),
+  sourceUrl: text('source_url').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('unit_plan_resources_topic_idx').on(table.topicId, table.createdAt),
+  index('unit_plan_resources_owner_idx').on(table.ownerUid, table.createdAt),
+]);
+
+export const criterionGradebookEntries = pgTable('criterion_gradebook_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerUid: text('owner_uid').notNull(),
+  subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'cascade' }).notNull(),
+  termId: uuid('term_id').references(() => academicTerms.id, { onDelete: 'cascade' }).notNull(),
+  topicId: uuid('topic_id').references(() => curriculumTopics.id, { onDelete: 'set null' }),
+  assessmentId: uuid('assessment_id').references(() => assessments.id, { onDelete: 'set null' }),
+  studentUid: text('student_uid').notNull(),
+  criterionCode: text('criterion_code').notNull(),
+  levelAchieved: integer('level_achieved').notNull(),
+  maxLevel: integer('max_level').notNull().default(8),
+  teacherComment: text('teacher_comment').notNull().default(''),
+  gradedByUid: text('graded_by_uid').notNull(),
+  gradedAt: timestamp('graded_at').defaultNow().notNull(),
+}, (table) => [
+  index('criterion_gradebook_student_term_idx').on(table.studentUid, table.subjectId, table.termId, table.criterionCode),
+  index('criterion_gradebook_owner_idx').on(table.ownerUid, table.gradedAt),
+]);
+
+export const portfolioArtifacts = pgTable('portfolio_artifacts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  studentUid: text('student_uid').notNull(),
+  subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'cascade' }).notNull(),
+  termId: uuid('term_id').references(() => academicTerms.id, { onDelete: 'cascade' }).notNull(),
+  topicId: uuid('topic_id').references(() => curriculumTopics.id, { onDelete: 'set null' }),
+  title: text('title').notNull(),
+  artifactKind: text('artifact_kind').notNull().default('reflection'),
+  contentMarkdown: text('content_markdown').notNull().default(''),
+  sourceUrl: text('source_url'),
+  teacherFeedback: text('teacher_feedback'),
+  feedbackReadAt: timestamp('feedback_read_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('portfolio_artifacts_student_term_idx').on(table.studentUid, table.subjectId, table.termId, table.createdAt),
+  index('portfolio_artifacts_term_idx').on(table.termId, table.createdAt),
+]);
+
+export const userNotifications = pgTable('user_notifications', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  recipientUid: text('recipient_uid').notNull(),
+  portalTarget: text('portal_target').notNull().default('student'),
+  category: text('category').notNull(),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
+  actionHref: text('action_href').notNull(),
+  dedupeKey: text('dedupe_key').notNull(),
+  isRead: boolean('is_read').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('user_notifications_recipient_dedupe_key').on(table.recipientUid, table.dedupeKey),
+  index('user_notifications_recipient_unread_idx').on(table.recipientUid, table.isRead, table.createdAt),
+]);
+
+export const extensionApiTokens = pgTable('extension_api_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userUid: text('user_uid').notNull(),
+  label: text('label').notNull(),
+  tokenPrefix: text('token_prefix').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  scopesJson: jsonb('scopes_json').$type<string[]>().notNull().default(['clip:write', 'notifications:read', 'drill:read']),
+  lastUsedAt: timestamp('last_used_at'),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('extension_api_tokens_user_idx').on(table.userUid, table.revokedAt),
 ]);

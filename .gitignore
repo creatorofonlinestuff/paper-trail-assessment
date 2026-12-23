@@ -30,3 +30,4 @@ rust-integrity/pkg/
 test-results/
 playwright-report/
 blob-report/
+dist-extension/

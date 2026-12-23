@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Papertrail Companion",
+  "version": "1.0.0",
+  "description": "Clip web research into a Term portfolio or unit plan, see smart nudges, and run a 3-question adaptive drill.",
+  "permissions": ["storage", "activeTab", "scripting", "contextMenus"],
+  "host_permissions": [
+    "https://paper-trail-assessment.vercel.app/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Papertrail Companion"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

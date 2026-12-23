@@ -39,6 +39,9 @@ export interface AdaptiveItemRecord {
   driftFlag: DriftFlag;
   etsDifGrade: EtsDifGrade;
   quarantined: boolean;
+  /** Optional curriculum scope used by "practice weakest term topics". */
+  termId?: string | null;
+  curriculumTopicId?: string | null;
 }
 
 export interface AdaptiveSessionRecord {

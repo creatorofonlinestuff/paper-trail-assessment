@@ -66,6 +66,9 @@ import { registerModerationRoutes as registerMarkerModerationRoutes } from './sr
 import { registerBoardSandboxRoutes } from './src/server/boardSandboxRoutes.ts';
 import { registerPeerReviewRoutes } from './src/server/peerReviewRoutes.ts';
 import { registerAdaptivePracticeRoutes } from './src/server/adaptivePracticeRoutes.ts';
+import { registerCurriculumRoutes } from './src/server/curriculumRoutes.ts';
+import { registerExtensionRoutes } from './src/server/extensionRoutes.ts';
+import { ensureAdaptiveCalibration } from './src/db/adaptiveBootstrapRepository.ts';
 import { drizzleAdaptiveStore } from './src/db/adaptiveRepositories.ts';
 import { registerExportAccessRoutes } from './src/server/exportAccessRoutes.ts';
 import { drizzleModerationStore } from './src/db/moderationRepository.ts';
@@ -2091,7 +2094,14 @@ async function startServer() {
     },
   });
   registerPeerReviewRoutes(app);
-  registerAdaptivePracticeRoutes(app, { store: drizzleAdaptiveStore });
+  registerAdaptivePracticeRoutes(app, {
+    store: drizzleAdaptiveStore,
+    ensureCalibration: async (assessmentId) => {
+      await ensureAdaptiveCalibration(assessmentId);
+    },
+  });
+  registerCurriculumRoutes(app);
+  registerExtensionRoutes(app);
   registerExportAccessRoutes(app);
 
   /* ---------- Cross-Computer Auth & Guest Code Endpoints ---------- */

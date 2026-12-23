@@ -21,6 +21,7 @@ AI is a co-pilot: teachers approve every generated paper, grade and return.
 | `npm run test:lockdown:web` | Lockdown web-vault tests |
 | `npm run lockdown:test` | Java JUnit + web vault tests |
 | `npm run lockdown:run` | Build and launch the lockdown kiosk |
+| `npm run build:ext` | Package the Manifest V3 extension into `dist-extension/` |
 | `go test ./...` | Go rubric aggregator tests (Go toolchain required) |
 | `cargo test --manifest-path rust-integrity/Cargo.toml` | Rust/Wasm integrity tests |
 | `vercel --prod --yes` | Deploy to https://paper-trail-assessment.vercel.app |
@@ -629,6 +630,39 @@ update the matching section above too.
   zero-dependency FlateDecode fallback; `e2e/student-to-teacher-lifecycle.spec.ts` asserts the teacher copy
   contains the mark scheme while the student copy excludes teacher-only and moderation strings.
   Verify: `npx playwright test e2e/student-to-teacher-lifecycle.spec.ts`.
+
+- Schema v15 curriculum hierarchy: tables `academic_terms`, `curriculum_topics`, `unit_plan_resources`,
+  `criterion_gradebook_entries`, `portfolio_artifacts`, `user_notifications` and `extension_api_tokens`, plus
+  `users.is_admin` / `users.is_it_staff`, `assessments.term_id` / `curriculum_topic_id` and the scoped
+  `item_calibration_params` columns, live in `src/db/ddl.ts` + `src/db/schema.ts` (SCHEMA_VERSION 15).
+  Verify: `npx tsx --test src/db/pgliteHarness.test.ts`.
+- Adaptive cold start: `src/lib/psychometrics/adaptiveBootstrap.ts` builds deterministic 2D MIRT priors and
+  `src/db/adaptiveBootstrapRepository.ts` seeds `item_calibration_params` on the first adaptive start, so
+  `AdaptivePracticeLauncher.tsx` no longer opens on "No calibrated items"; `/api/adaptive/start` also accepts
+  `termId` / `topicId` to target the weakest term topics.
+  Verify: `npx tsx --test src/lib/psychometrics/adaptiveBootstrap.test.ts src/server/adaptivePracticeRoutes.test.ts`.
+- Term planning and progress reports: `src/lib/curriculum/termPlanner.ts` normalizes unit-plan topics, validates
+  term headers/dates and projects longitudinal MYP criterion best fit.
+  Verify: `npx tsx --test src/lib/curriculum/termPlanner.test.ts`.
+- Curriculum, gradebook, portfolio and notification routes: `src/server/curriculumRoutes.ts`
+  (`/api/curriculum/*`, `/api/notifications/*`) derive ownership from the session and force students onto their
+  own gradebook/portfolio rows. Verify: `npx tsx --test src/server/curriculumRoutes.test.ts`.
+- Chrome extension bridge: `src/server/extensionRoutes.ts` serves `/api/ext/v1/{context,clip,quick-drill}` with
+  SHA-256 hashed `pt_ext_` bearer tokens and `/api/it/extension-tokens` for mint/list/revoke behind the reserved
+  IT capability; drill payloads are projected to student-safe fields.
+  Verify: `npx tsx --test src/server/extensionRoutes.test.ts`.
+- Dual-portal access model: `src/lib/workspaceAccess.ts` gives every user Student + Teacher, reserves Admin for
+  admins and IT for IT staff/admins, and honours sandbox overrides. UI: `src/components/shell/WorkspaceShell.tsx`,
+  `SmartSuggestionsBar.tsx`, `src/components/it/ItDiagnosticsPanel.tsx` and `CurriculumTermPlanner.tsx`, reachable
+  from `/?preview=next-tier` under the Dual portal, Curriculum terms and IT technicalities tabs.
+  Verify: `npx tsx --test src/lib/workspaceAccess.test.ts`.
+- Chrome extension package: `extension/` is a Manifest V3 popup (dual-role clipper, notification count, quick
+  drill) built by `npm run build:ext` (`scripts/build-extension.mjs`) into `dist-extension/`; host access is
+  limited to the Vercel deployment and localhost.
+  Verify: `npx tsx --test src/lib/extension/extensionManifest.test.ts` and `npm run build:ext`.
+- Dual-portal/term-planner/IT E2E: `e2e/curriculum-dual-portal.spec.ts` exercises portal switching, term/topic
+  creation, criterion entry, artifact capture, token mint/revoke and zero serious/critical Axe findings at
+  1440x900 and 390x844. Verify: `npx playwright test e2e/curriculum-dual-portal.spec.ts`.
 
 ## Current open work
 

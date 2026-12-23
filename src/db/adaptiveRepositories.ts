@@ -34,6 +34,8 @@ function toItem(row: typeof itemCalibrationParams.$inferSelect): AdaptiveItemRec
     driftFlag: row.driftFlag as AdaptiveItemRecord['driftFlag'],
     etsDifGrade: row.etsDifGrade as AdaptiveItemRecord['etsDifGrade'],
     quarantined: row.quarantined,
+    termId: row.termId ?? null,
+    curriculumTopicId: row.curriculumTopicId ?? null,
   };
 }
 

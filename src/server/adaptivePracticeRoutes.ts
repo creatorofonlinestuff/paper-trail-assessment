@@ -47,6 +47,8 @@ export interface AdaptiveRouteDeps {
   createId?: () => string;
   now?: () => number;
   random?: () => number;
+  /** Schema v15 cold start: seed item calibration before the first adaptive session. */
+  ensureCalibration?: (assessmentId: string) => Promise<void>;
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -110,14 +112,32 @@ export function createAdaptivePracticeRoutes(deps: AdaptiveRouteDeps) {
       const assessmentId = typeof body.assessmentId === 'string' ? body.assessmentId.trim().slice(0, 64) : '';
       if (!assessmentId) return { status: 400, body: { ok: false, error: 'assessmentId is required.' } };
 
+      if (deps.ensureCalibration) await deps.ensureCalibration(assessmentId);
+
+      const termId = typeof body.termId === 'string' ? body.termId.trim().slice(0, 64) : '';
+      const curriculumTopicId =
+        typeof body.topicId === 'string' ? body.topicId.trim().slice(0, 64) : '';
       const eligible = await deps.store.listEligibleItems(assessmentId);
-      if (!eligible.length) {
-        return { status: 404, body: { ok: false, error: 'No calibrated items are available for this paper.' } };
+      const pool = eligible.filter(
+        (item) =>
+          (!termId || item.termId === termId) &&
+          (!curriculumTopicId || item.curriculumTopicId === curriculumTopicId),
+      );
+      if (!pool.length) {
+        return {
+          status: 404,
+          body: {
+            ok: false,
+            error: eligible.length
+              ? 'No calibrated items match this Term or Topic.'
+              : 'No calibrated items are available for this paper.',
+          },
+        };
       }
 
       const requested = Number(body.maxItems);
       const maxItems = Math.min(
-        eligible.length,
+        pool.length,
         Number.isFinite(requested) ? clamp(Math.round(requested), 3, 40) : 10,
       );
       const covariance: [[number, number], [number, number]] = [
@@ -125,11 +145,11 @@ export function createAdaptivePracticeRoutes(deps: AdaptiveRouteDeps) {
         [0, 1],
       ];
       const selection = selectAdaptiveItem({
-        pool: eligible,
+        pool,
         theta: [0, 0],
         covariance,
         answeredItemIds: [],
-        exposure: exposureMap(eligible),
+        exposure: exposureMap(pool),
         topicQuotas: sanitizeQuotas(body.topicQuotas),
         random: deps.random,
       });
@@ -152,7 +172,7 @@ export function createAdaptivePracticeRoutes(deps: AdaptiveRouteDeps) {
       if (selection.item) await deps.store.incrementExposure(selection.item.id);
 
       const current = selection.item
-        ? eligible.find((item) => item.itemId === selection.item!.id) ?? null
+        ? pool.find((item) => item.itemId === selection.item!.id) ?? null
         : null;
       return { status: 201, body: { ok: true, session: toStudentSession(session, current) } };
     },
@@ -349,8 +369,8 @@ function send(res: Response, result: RouteResponse): void {
   res.status(result.status).json(result.body);
 }
 
-export function registerAdaptivePracticeRoutes(app: Express, options: { store: AdaptiveStore }): void {
-  const routes = createAdaptivePracticeRoutes({ store: options.store });
+export function registerAdaptivePracticeRoutes(app: Express, options: AdaptiveRouteDeps): void {
+  const routes = createAdaptivePracticeRoutes(options);
 
   async function actorFor(req: AuthedRequest): Promise<AdaptiveActor | null> {
     if (!req.uid) return null;

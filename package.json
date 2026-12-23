@@ -17,6 +17,7 @@
     "test:go": "go test ./...",
     "test:rust": "cargo test --manifest-path rust-integrity/Cargo.toml",
     "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File rust-integrity/build-wasm.ps1",
+    "build:ext": "node scripts/build-extension.mjs",
     "lockdown:test": "powershell -NoProfile -ExecutionPolicy Bypass -File lockdown-app/scripts/run-tests.ps1",
     "lockdown:run": "powershell -NoProfile -ExecutionPolicy Bypass -File lockdown-app/scripts/run-lockdown.ps1",
     "clean": "rm -rf dist server.js",

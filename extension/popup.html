@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Papertrail Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Papertrail</h1>
+        <p class="muted">Curriculum clipper &amp; adaptive companion</p>
+      </div>
+      <button id="toggle-token-btn" class="ghost" type="button" aria-expanded="false" aria-controls="token-panel">
+        Token
+      </button>
+    </header>
+
+    <section id="token-panel" class="panel" hidden>
+      <label for="api-base">Server URL</label>
+      <input id="api-base" type="url" value="https://paper-trail-assessment.vercel.app" />
+      <label for="api-token">Personal access token (IT tab)</label>
+      <input id="api-token" type="password" placeholder="pt_ext_..." autocomplete="off" />
+      <button id="save-token-btn" class="primary" type="button">Connect</button>
+    </section>
+
+    <div class="role-switch" role="tablist" aria-label="Clip destination">
+      <button id="role-student" class="role active" type="button" role="tab" aria-selected="true">
+        Student portfolio
+      </button>
+      <button id="role-teacher" class="role" type="button" role="tab" aria-selected="false">
+        Teacher unit plan
+      </button>
+    </div>
+
+    <div class="field">
+      <label for="subject-select">Subject</label>
+      <select id="subject-select"></select>
+    </div>
+    <div class="field">
+      <label for="term-select">Academic term</label>
+      <select id="term-select"></select>
+    </div>
+    <div class="field">
+      <label for="topic-select">Curriculum topic</label>
+      <select id="topic-select"></select>
+    </div>
+    <div class="field">
+      <label for="clip-text">Selected passage</label>
+      <textarea id="clip-text" rows="4" placeholder="Select text on a page or paste it here"></textarea>
+    </div>
+
+    <button id="clip-submit-btn" class="primary wide" type="button">Save to term portfolio</button>
+
+    <section class="drill">
+      <div class="drill-head">
+        <h2>Quick drill</h2>
+        <button id="drill-btn" class="ghost" type="button">Start 3 questions</button>
+      </div>
+      <div id="drill-items" class="drill-items"></div>
+    </section>
+
+    <p id="status-msg" class="status" role="status" aria-live="polite"></p>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

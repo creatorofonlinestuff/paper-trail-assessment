@@ -49,6 +49,11 @@ import {
 import { LiveProctoringConsole } from './LiveProctoringConsole';
 import { LearningRecoveryConsole } from './LearningRecoveryConsole';
 import { Badge, Progress, StatTile, Tabs } from './ui/pt-ui';
+import { WorkspaceShell, type WorkspaceUser } from './shell/WorkspaceShell';
+import type { StoredNotificationItem } from './shell/SmartSuggestionsBar';
+import { ItDiagnosticsPanel, type ExtensionTokenSummary, type SystemHealthSnapshot } from './it/ItDiagnosticsPanel';
+import { CurriculumTermPlanner } from './CurriculumTermPlanner';
+import { resolveInitialPortalTab, resolveWorkspaceCapabilities, type PortalTabId } from '../lib/workspaceAccess';
 import { IdbTransport } from '../lib/sync/idbTransport';
 import { FirebaseBridge, type FirestoreLike } from '../lib/sync/firebaseBridge';
 import type { SafeStorage } from '../lib/storage/safeLocalStore';
@@ -547,6 +552,74 @@ const GRADER_AUDIT_SAMPLES = [
   },
 ];
 
+const PREVIEW_WORKSPACE_USER: WorkspaceUser = {
+  userId: 'preview-user',
+  displayName: 'Ms. Rao',
+  role: 'teacher',
+  isAdmin: true,
+  isItStaff: true,
+};
+
+const PREVIEW_NOTIFICATIONS: StoredNotificationItem[] = [
+  {
+    id: 'pn-1',
+    recipientUserId: 'preview-user',
+    portalTarget: 'teacher',
+    category: 'grading_queue',
+    title: '4 scripts ready for moderation',
+    body: 'Term 2 Mechanics is waiting for rater-bias moderation before criterion levels publish.',
+    actionHref: '/teacher/submissions',
+    dedupeKey: 'preview_mod_queue',
+    isRead: false,
+    createdAtIso: iso(-25 * 60_000),
+  },
+  {
+    id: 'pn-2',
+    recipientUserId: 'preview-user',
+    portalTarget: 'student',
+    category: 'adaptive_nudge',
+    title: 'Boost Waves (Term 2 · Mechanics)',
+    body: 'Current mastery is 31%. Complete a 5-question adaptive drill tailored to your level.',
+    actionHref: '/student/study',
+    dedupeKey: 'preview_adaptive_weak',
+    isRead: false,
+    createdAtIso: iso(-80 * 60_000),
+  },
+  {
+    id: 'pn-3',
+    recipientUserId: 'preview-user',
+    portalTarget: 'student',
+    category: 'portfolio_feedback',
+    title: 'New teacher feedback on your Term portfolio',
+    body: 'Osmosis lab evidence has a comment about uncertainty in the balance readings.',
+    actionHref: '/student/portfolio',
+    dedupeKey: 'preview_portfolio_feedback',
+    isRead: true,
+    createdAtIso: iso(-3 * 3_600_000),
+  },
+];
+
+const PREVIEW_HEALTH: SystemHealthSnapshot = {
+  ok: true,
+  database: 'ready',
+  engine: 'embedded-postgres',
+  schemaVersion: 15,
+  activeProviders: ['gemini', 'openrouter'],
+  calibrationQueueDepth: 7,
+  lastCheckedIso: new Date(NOW).toISOString(),
+};
+
+const PREVIEW_TOKENS: ExtensionTokenSummary[] = [
+  {
+    id: 'tok-preview-1',
+    label: 'Chrome MV3 Companion',
+    tokenPrefix: 'pt_ext_preview',
+    scopes: ['clip:write', 'notifications:read', 'drill:read'],
+    lastUsedAtIso: iso(-42 * 60_000),
+    createdAtIso: iso(-2 * 86_400_000),
+  },
+];
+
 export function NextTierPreview() {
   const workspace = useMemo(buildStubWorkspace, []);
   const [view, setView] = useState<
@@ -574,12 +647,43 @@ export function NextTierPreview() {
     | 'real-world'
     | 'class-privacy'
     | 'grading-export'
+    | 'workspace'
+    | 'curriculum'
+    | 'it-console'
   >('studio');
   const [studioState, setStudioState] = useState<QuestionStudioState>(() => createQuestionStudioState(studioQuestion, 0));
   const [liveOpen, setLiveOpen] = useState(true);
   const [liveSync, setLiveSync] = useState<LiveSyncSnapshot>(fallbackSync);
   const [grade, setGrade] = useState<FreeResponseGrade>(baseGrade);
   const [trainingSettings, setTrainingSettings] = useState<QuestionBankTrainingSettings>({ enabled: false });
+  const [activePortal, setActivePortal] = useState<PortalTabId>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return resolveInitialPortalTab({
+      capabilities: resolveWorkspaceCapabilities(PREVIEW_WORKSPACE_USER),
+      requested: params.get('as'),
+      sandbox: params.get('sandbox') === '1',
+    });
+  });
+  const [previewNotifications, setPreviewNotifications] = useState<StoredNotificationItem[]>(PREVIEW_NOTIFICATIONS);
+  const [itTokens, setItTokens] = useState<ExtensionTokenSummary[]>(PREVIEW_TOKENS);
+
+  const mintPreviewToken = async (label: string) => {
+    const rawToken = `pt_ext_preview_${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+    const record: ExtensionTokenSummary = {
+      id: `tok-${Date.now()}`,
+      label,
+      tokenPrefix: rawToken.slice(0, 13),
+      scopes: ['clip:write', 'notifications:read', 'drill:read'],
+      lastUsedAtIso: null,
+      createdAtIso: new Date(NOW).toISOString(),
+    };
+    setItTokens((current) => [record, ...current]);
+    return { rawToken, record };
+  };
+
+  const revokePreviewToken = async (tokenId: string) => {
+    setItTokens((current) => current.filter((token) => token.id !== tokenId));
+  };
 
   useEffect(() => {
     let alive = true;
@@ -658,6 +762,9 @@ export function NextTierPreview() {
           { id: 'boards', label: 'Boards & interop' },
           { id: 'class-privacy', label: 'Class privacy' },
           { id: 'grading-export', label: 'Grading & export' },
+          { id: 'workspace', label: 'Dual portal' },
+          { id: 'curriculum', label: 'Curriculum terms' },
+          { id: 'it-console', label: 'IT technicalities' },
         ]}
       />
       {view === 'studio' && (
@@ -1005,6 +1112,61 @@ export function NextTierPreview() {
             />
           </div>
         </div>
+      )}
+      {view === 'workspace' && (
+        <WorkspaceShell
+          user={PREVIEW_WORKSPACE_USER}
+          activePortal={activePortal}
+          onChangePortal={setActivePortal}
+          notifications={previewNotifications}
+          onMarkAllNotificationsRead={() =>
+            setPreviewNotifications((current) => current.map((item) => ({ ...item, isRead: true })))
+          }
+          onNavigateNotification={(item) => setActivePortal(item.portalTarget)}
+          sandbox
+        >
+          <div className="section-card">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">{activePortal.toUpperCase()} PORTAL</div>
+                <h2>Universal dual-portal access</h2>
+                <p>
+                  Every signed-in user can switch between Student and Teacher. Admin and IT remain reserved by
+                  capability, with sandbox overrides for repeatable demos.
+                </p>
+              </div>
+              <Badge tone="accent">{activePortal}</Badge>
+            </div>
+            {activePortal === 'student' && (
+              <p>Join classes, sit exams, build a term portfolio and launch adaptive practice.</p>
+            )}
+            {activePortal === 'teacher' && (
+              <p>Create subjects and terms, author unit plans, grade criterion entries and moderate scripts.</p>
+            )}
+            {activePortal === 'admin' && (
+              <p>Institution governance: user role grants and school-wide term calendar locks.</p>
+            )}
+            {activePortal === 'it' && (
+              <p>Database health, calibration jobs, SIS/webhook logs and Chrome extension token management.</p>
+            )}
+          </div>
+        </WorkspaceShell>
+      )}
+      {view === 'curriculum' && <CurriculumTermPlanner />}
+      {view === 'it-console' && (
+        <ItDiagnosticsPanel
+          health={PREVIEW_HEALTH}
+          tokens={itTokens}
+          onRefreshHealth={() => {}}
+          onMintExtensionToken={mintPreviewToken}
+          onRevokeExtensionToken={revokePreviewToken}
+          onExportDiagnosticsJson={() => {
+            const bundle = JSON.stringify({ health: PREVIEW_HEALTH, tokens: itTokens }, null, 2);
+            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+              void navigator.clipboard.writeText(bundle);
+            }
+          }}
+        />
       )}
     </div>
   );

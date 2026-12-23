@@ -28,6 +28,8 @@ export interface MarkPointInput {
   evidence?: string;
   reason?: string;
   howToEarn?: string;
+  /** Why this mark exists and what evidence earns it - one line per mark point. */
+  justification?: string;
   dependsOn?: string[];
 }
 
@@ -42,6 +44,7 @@ export interface MarkPointAuditRow {
   evidence: string;
   reason: string;
   howToEarn: string;
+  justification: string;
 }
 
 export interface MarkPointIssue {
@@ -65,6 +68,8 @@ export interface MarkPointAuditOptions {
   questionMax?: number;
   declaredTotal?: number;
   requireEvidence?: boolean;
+  requireJustification?: boolean;
+  minimumJustificationChars?: number;
   allowEcf?: boolean;
   minimumEvidenceChars?: number;
 }
@@ -76,8 +81,10 @@ export function auditMarkPoints(
   options: MarkPointAuditOptions = {},
 ): MarkPointAuditResult {
   const requireEvidence = options.requireEvidence !== false;
+  const requireJustification = options.requireJustification === true;
   const allowEcf = options.allowEcf !== false;
   const minimumEvidence = Math.max(1, options.minimumEvidenceChars ?? 1);
+  const minimumJustification = Math.max(1, options.minimumJustificationChars ?? 20);
   const issues: MarkPointIssue[] = [];
   const rows: MarkPointAuditRow[] = [];
   const seen = new Set<string>();
@@ -103,6 +110,7 @@ export function auditMarkPoints(
     let status: MarkPointStatus = awarded > 0 ? 'earned' : 'lost';
     let reason = String(point.reason ?? '').trim();
     const evidence = String(point.evidence ?? '').trim();
+    const justification = String(point.justification ?? '').trim();
 
     const clamped = clamp(awarded, 0, maxMarks);
     if (clamped !== awarded) {
@@ -126,6 +134,18 @@ export function auditMarkPoints(
       awarded = 0;
       status = 'unsubstantiated';
       reason = [reason, 'No evidence quoted from the student response.'].filter(Boolean).join(' ');
+    }
+
+    if (awarded > 0 && requireJustification && justification.length < minimumJustification) {
+      issues.push({
+        severity: 'warning',
+        code: 'missing_justification',
+        pointId: id,
+        message: `"${id}" was proposed ${awarded} without a mark-by-mark justification; the mark was withheld.`,
+      });
+      awarded = 0;
+      status = 'unsubstantiated';
+      reason = [reason, 'No justification anchored the mark to the evidence.'].filter(Boolean).join(' ');
     }
 
     if (point.code === 'ECF' && awarded > 0) {
@@ -169,6 +189,7 @@ export function auditMarkPoints(
       evidence,
       reason,
       howToEarn: String(point.howToEarn ?? '').trim(),
+      justification,
     });
   }
 
@@ -213,5 +234,99 @@ export function auditMarkPoints(
     byCode,
     issues,
     reconciledTotal: totalAwarded,
+  };
+}
+
+export interface RubricJustificationRow {
+  id: string;
+  criterion: string;
+  code: MarkPointCode;
+  maxMarks: number;
+  howToEarn: string;
+  justification: string;
+  justified: boolean;
+  missing: string[];
+}
+
+export interface RubricJustificationAudit {
+  ok: boolean;
+  rows: RubricJustificationRow[];
+  totalMarks: number;
+  declaredMaxMarks: number | null;
+  issues: MarkPointIssue[];
+}
+
+/**
+ * Audits a rubric (not a student response) mark by mark: every point must
+ * carry a tariff, a concrete how-to-earn, and a justification, and the point
+ * maxima must reconcile exactly to the question total.
+ */
+export function auditRubricJustifications(
+  points: MarkPointInput[],
+  options: { questionMax?: number; minimumJustificationChars?: number; minimumHowToEarnChars?: number } = {},
+): RubricJustificationAudit {
+  const minimumJustification = Math.max(1, options.minimumJustificationChars ?? 20);
+  const minimumHowToEarn = Math.max(1, options.minimumHowToEarnChars ?? 12);
+  const issues: MarkPointIssue[] = [];
+  const rows: RubricJustificationRow[] = [];
+  const seen = new Set<string>();
+  const validCodes: MarkPointCode[] = ['M', 'A', 'R', 'B', 'C', 'ECF'];
+
+  for (const point of points ?? []) {
+    const id = String(point.id ?? '').trim();
+    if (!id) {
+      issues.push({ severity: 'error', code: 'missing_id', message: 'A rubric point has no id.' });
+      continue;
+    }
+    if (seen.has(id)) {
+      issues.push({ severity: 'error', code: 'duplicate_id', pointId: id, message: `Duplicate rubric point "${id}".` });
+      continue;
+    }
+    seen.add(id);
+    const maxMarks = Math.max(0, Number(point.maxMarks) || 0);
+    const howToEarn = String(point.howToEarn ?? '').trim();
+    const justification = String(point.justification ?? point.reason ?? '').trim();
+    const missing: string[] = [];
+    if (maxMarks <= 0) missing.push('max marks');
+    if (!validCodes.includes(point.code)) missing.push('mark code');
+    if (howToEarn.length < minimumHowToEarn) missing.push('how to earn');
+    if (justification.length < minimumJustification) missing.push('justification');
+    if (missing.length > 0) {
+      issues.push({
+        severity: 'error',
+        code: 'incomplete_mark_point',
+        pointId: id,
+        message: `"${id}" is missing: ${missing.join(', ')}.`,
+      });
+    }
+    rows.push({
+      id,
+      criterion: String(point.criterion ?? 'General'),
+      code: point.code,
+      maxMarks,
+      howToEarn,
+      justification,
+      justified: missing.length === 0,
+      missing,
+    });
+  }
+
+  const totalMarks = rows.reduce((sum, row) => sum + row.maxMarks, 0);
+  const questionMax = Number(options.questionMax);
+  const declaredMaxMarks = Number.isFinite(questionMax) ? questionMax : null;
+  if (declaredMaxMarks != null && Math.abs(declaredMaxMarks - totalMarks) > 1e-9) {
+    issues.push({
+      severity: 'error',
+      code: 'rubric_total_mismatch',
+      message: `Rubric points total ${totalMarks} but the question is worth ${declaredMaxMarks}.`,
+    });
+  }
+
+  return {
+    ok: !issues.some((issue) => issue.severity === 'error'),
+    rows,
+    totalMarks,
+    declaredMaxMarks,
+    issues,
   };
 }

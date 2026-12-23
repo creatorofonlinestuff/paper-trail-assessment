@@ -94,6 +94,8 @@ import {
   safeLockdownUrl,
 } from '../lib/paperUtils';
 import { buildNuancedExamDirective } from '../lib/examBlueprint';
+import { boardOriginalityBrief } from '../lib/figures/boardFigureDirector';
+import { MARKS_JUSTIFIED_RUBRIC_DIRECTIVE } from '../lib/promptNuance';
 import { buildAssessmentBlueprint } from '../lib/blueprintEngine';
 import { normalizeReturnPolicy } from '../lib/reviewPolicy/reviewPolicy';
 import { normalizeExamAiAccess } from '../lib/examAiAccess';
@@ -1747,6 +1749,69 @@ export function Builder({
     );
   };
 
+  /**
+   * Fills missing question figures with board-aware, original visuals. Runs
+   * after the paper is on screen, never blocks it, and skips questions that
+   * already carry AI media.
+   */
+  const attachPaperFigures = async (paperQuestions: any[], subjectName: string) => {
+    const candidates = paperQuestions
+      .map((question, index) => ({
+        index,
+        label: String(question?.label ?? index + 1),
+        prompt: String(question?.prompt ?? ''),
+        source: String(question?.stimulus_text ?? question?.source ?? ''),
+        marks: Number(question?.marks) || 0,
+        questionType: String(question?.question_type ?? ''),
+        hasImage: Boolean(question?.image_data_url),
+      }))
+      .filter(
+        (question) =>
+          question.prompt.length >= 24 &&
+          question.questionType !== 'section' &&
+          question.questionType !== 'content',
+      );
+    if (!candidates.length) return;
+    try {
+      const response = await fetch('/api/ai/paper-figures', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questions: candidates,
+          context: {
+            board,
+            programme: form.ib_programme || 'MYP 4–5',
+            subject: subjectName,
+            grade: form.grade || '',
+            topic: form.topic || '',
+            paperSeed: `${form.title || 'paper'}:${form.topic || ''}:${candidates.length}`,
+          },
+          maxFigures: 6,
+        }),
+      });
+      if (!response.ok) return;
+      const payload = await response.json();
+      const figures: any[] = Array.isArray(payload?.figures) ? payload.figures : [];
+      if (!figures.length) return;
+      const byIndex = new Map<number, any>(figures.map((figure) => [Number(figure.questionIndex), figure]));
+      setQuestions((current) =>
+        current.map((question, index) => {
+          const figure = byIndex.get(index);
+          if (!figure || question.image_data_url) return question;
+          return {
+            ...question,
+            image_data_url: String(figure.imageDataUrl || ''),
+            media_caption: String(figure.caption || ''),
+            split_stimulus: true,
+          };
+        }),
+      );
+      showToast(`${figures.length} board-aware original figure(s) attached.`, 'success');
+    } catch {
+      /* figures are an enhancement; a failure must never block the paper */
+    }
+  };
+
   const generatePaper = async () => {
     const sourceText = importText.trim();
     const chosenSubject = subjects.find((item) => item.id === form.subject_id);
@@ -1806,8 +1871,10 @@ export function Builder({
         markAwareGenerationBrief(
           Math.max(1, Math.round(dynTotals.totalMarks / Math.max(1, dynTotals.totalQuestions))),
         ),
+        MARKS_JUSTIFIED_RUBRIC_DIRECTIVE,
         'Per-question marks are authoritative: respect every slot mark in sections_spec exactly, and never emit a rubric that does not total its question marks.',
       ].join('\n');
+      const boardBrief = boardOriginalityBrief(board, form.ib_programme || 'MYP 4–5', subjectName);
       const training = form.blueprint?.question_bank_training as QuestionBankTrainingSettings | undefined;
       const trainingBrief = training?.enabled
         ? (() => {
@@ -1851,7 +1918,7 @@ export function Builder({
           has_video: Boolean(aiStimulusVideo),
           caption: aiStimulusCaption || undefined,
         },
-        material: `${nuanceDirective}\n\n${markBrief}\n\n${trainingBrief}\n\n${synthesizedNotes}`,
+        material: `${nuanceDirective}\n\n${boardBrief}\n\n${markBrief}\n\n${trainingBrief}\n\n${synthesizedNotes}`,
         subject: subjectName,
         subject_id: form.subject_id || undefined,
         sub_subject_id: form.sub_subject_id || undefined,
@@ -1993,6 +2060,7 @@ export function Builder({
         ),
       );
       setOpenQuestion(0);
+      if (includeGeneratedMedia) void attachPaperFigures(generated, subjectName);
       showToast(
         difficulty === 'crusher'
           ? `Generated a Beyond-School Crusher ${board} paper with step markschemes and breakthrough tips.`

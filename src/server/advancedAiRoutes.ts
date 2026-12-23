@@ -2,6 +2,7 @@ import express from 'express';
 import { Type } from '@google/genai';
 import { completeJsonWithFallback, type AiProviderId } from './aiGateway.ts';
 import { generateAssessmentImage } from './imageGenerationService.ts';
+import { generatePaperFigures } from './paperFigureService.ts';
 import { MARKING_LEDGER_PROTOCOL } from '../lib/paperUtils.ts';
 
 type ProviderPref = AiProviderId | 'auto';
@@ -1053,6 +1054,52 @@ export function registerAdvancedAiRoutes(app: express.Express) {
       res.json({ ok: true, ...result });
     } catch (error: any) {
       const f = resolveError(error, 'Image generation failed.');
+      res.status(f.status).json({ ok: false, error: f.message });
+    }
+  });
+
+  /* 12. Embedded paper figures: board-aware, original, diagram/infographic batch */
+  app.post('/api/ai/paper-figures', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const questions = cleanList<any>(body.questions, 40)
+        .map((question, index) => ({
+          label: cleanText(question?.label, 24) || String(index + 1),
+          prompt: cleanText(question?.prompt, 2000),
+          source: cleanText(question?.source, 1200),
+          marks: Math.max(0, Number(question?.marks) || 0),
+          questionType: cleanText(question?.questionType || question?.question_type, 32),
+          answerKey: cleanText(question?.answerKey || question?.answer_key, 1200),
+          hasImage: Boolean(question?.hasImage || question?.image_data_url),
+        }))
+        .filter((question) => question.prompt.length >= 24);
+      if (!questions.length) {
+        res.status(400).json({ error: 'Provide at least one question prompt (24+ characters) to illustrate.' });
+        return;
+      }
+      const context = body.context || {};
+      const preferred = ['auto', 'openrouter', 'gemini', 'openai'].includes(cleanText(body.preferredProvider, 20))
+        ? (cleanText(body.preferredProvider, 20) as 'auto' | 'openrouter' | 'gemini' | 'openai')
+        : 'auto';
+      const result = await generatePaperFigures({
+        questions,
+        context: {
+          board: cleanText(context.board, 40) || 'Universal',
+          programme: cleanText(context.programme, 80),
+          subject: cleanText(context.subject, 120),
+          grade: cleanText(context.grade, 40),
+          topic: cleanText(context.topic, 160),
+          paperSeed: cleanText(context.paperSeed, 160) || 'paper',
+          includeInfographics: context.includeInfographics !== false,
+        },
+        maxFigures: Math.max(1, Math.min(12, Number(body.maxFigures) || 6)),
+        concurrency: Math.max(1, Math.min(4, Number(body.concurrency) || 3)),
+        preferredProvider: preferred,
+        timeoutMs: Math.max(6_000, Math.min(45_000, Number(body.timeoutMs) || 18_000)),
+      });
+      res.json({ ok: true, ...result });
+    } catch (error: any) {
+      const f = resolveError(error, 'Paper figure generation failed.');
       res.status(f.status).json({ ok: false, error: f.message });
     }
   });

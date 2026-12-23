@@ -90,3 +90,17 @@ export const REFERENCE_FIGURE_AUTHORING_DIRECTIVE =
   'axes (when present) labelled with quantities and units, no watermark, no logos, no decorative clutter, ' +
   'no hands or people unless explicitly requested, and no embedded paragraphs of text. ' +
   'The figure must accurately depict the stated science/maths structure and be reproducible from the description.';
+
+/**
+ * Rubric contract for generated papers: every mark must be independently
+ * awardable and justified, and the point maxima must reconcile to the question.
+ */
+export const MARKS_JUSTIFIED_RUBRIC_DIRECTIVE =
+  'RUBRIC CONTRACT (mark by mark, non-negotiable):\n' +
+  '- Emit one row per independently awardable mark with: id, code (M method / A accuracy / R reasoning / B band / C criterion / ECF), criterion, maxMarks, howToEarn and justification.\n' +
+  '- howToEarn states the exact observable evidence (a substitution, a named structure, a quoted idea) - never "good answer".\n' +
+  '- justification explains why the mark exists: tie it to the command term, the tariff and the skill it isolates. A mark without a justification is invalid.\n' +
+  '- No bundled points: if a question is worth 6, the rows total exactly 6, and each row is defensible alone.\n' +
+  '- Distribute marks across the demand of the question (recall, application, analysis, evaluation) instead of stacking them on one point.\n' +
+  '- Award ECF only by naming the earlier point it carries forward; never double-penalise the same slip.\n' +
+  '- The rubric total must equal the question marks exactly. If it does not, fix the rubric before returning it.';

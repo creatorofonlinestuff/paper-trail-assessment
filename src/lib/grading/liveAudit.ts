@@ -91,6 +91,10 @@ export function buildLiveAuditRows(input: LiveAuditInput): MarkPointAuditRow[] {
             ? `Partial credit (${awarded}/${maxMarks}); at least one criterion strand is incomplete.`
             : 'No criterion credit recorded.',
       howToEarn: `Address every strand of ${name} and support it with evidence from the stimulus.`,
+      justification:
+        awarded > 0
+          ? `${awarded}/${maxMarks} awarded for ${name}; the recorded evidence supports this criterion strand.`
+          : `${name} is worth ${maxMarks}; no credited evidence was recorded, so the mark stays at 0.`,
     };
   });
 }

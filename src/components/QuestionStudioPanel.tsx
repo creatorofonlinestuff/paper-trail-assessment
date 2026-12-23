@@ -13,6 +13,7 @@ import {
 } from '../lib/builder/studioState';
 import type { StimulusDraft } from '../lib/stimuli/stimulusStudio';
 import { detectCommandTerm, markAwareGenerationBrief } from '../lib/markBudgetValidator';
+import { MARKS_JUSTIFIED_RUBRIC_DIRECTIVE } from '../lib/promptNuance';
 
 type StudioTab = 'prompt' | 'stimulus' | 'diagram';
 
@@ -117,7 +118,7 @@ export function QuestionStudioPanel({
   }) => {
     const marks = Math.max(1, Math.round(Number(state.prompt.marks) || Number(question?.marks) || 1));
     const command = detectCommandTerm(state.prompt.stem || String(question?.prompt || ''), marks);
-    return onGenerate({ ...request, system: `${request.system}\n\n${markAwareGenerationBrief(marks, command)}` });
+    return onGenerate({ ...request, system: `${request.system}\n\n${markAwareGenerationBrief(marks, command)}\n\n${MARKS_JUSTIFIED_RUBRIC_DIRECTIVE}` });
   };
 
   return (

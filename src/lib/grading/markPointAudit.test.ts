@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditMarkPoints, type MarkPointInput } from './markPointAudit';
+import { auditMarkPoints, auditRubricJustifications, type MarkPointInput } from './markPointAudit';
 
 const point = (overrides: Partial<MarkPointInput>): MarkPointInput => ({
   id: 'p1',
@@ -122,4 +122,51 @@ test('auditing is deterministic across repeated runs', () => {
 test('audit rows keep the diagnostic how-to-earn text', () => {
   const result = auditMarkPoints([point({ howToEarn: 'State the gradient before substituting.' })]);
   assert.equal(result.rows[0].howToEarn, 'State the gradient before substituting.');
+});
+
+test('a mark-by-mark justified rubric reconciles exactly to the question total', () => {
+  const points: MarkPointInput[] = [
+    { id: 'M1', code: 'M', criterion: 'C', maxMarks: 2, awarded: 2, howToEarn: 'Substitute the gradient into the rate equation.', justification: 'The command term calculate rewards a correct substitution worth 2 marks.' },
+    { id: 'A1', code: 'A', criterion: 'C', maxMarks: 1, awarded: 1, howToEarn: 'State the final answer with the unit.', justification: 'Accuracy is the independent consequence of M1, worth its own mark.' },
+    { id: 'R1', code: 'R', criterion: 'D', maxMarks: 3, awarded: 0, howToEarn: 'Justify the assumption with one dataset reference.', justification: 'Evaluation carries 3 marks: claim, evidence and limitation.' },
+  ];
+  const audit = auditRubricJustifications(points, { questionMax: 6 });
+  assert.equal(audit.ok, true, JSON.stringify(audit.issues));
+  assert.equal(audit.totalMarks, 6);
+  assert.equal(audit.rows.length, 3);
+  assert.ok(audit.rows.every((row) => row.justified && row.missing.length === 0));
+});
+
+test('an unjustified or incomplete rubric point is an error, not a silent mark', () => {
+  const audit = auditRubricJustifications(
+    [
+      { id: 'M1', code: 'M', maxMarks: 2, awarded: 2, howToEarn: 'short', justification: '' },
+      { id: 'A1', code: 'A', maxMarks: 1, awarded: 1, howToEarn: 'State the final answer with the unit.', justification: 'Follows from M1.' },
+      { id: 'A1', code: 'A', maxMarks: 1, awarded: 1 },
+    ],
+    { questionMax: 5 },
+  );
+  assert.equal(audit.ok, false);
+  const codes = audit.issues.map((issue) => issue.code);
+  assert.ok(codes.includes('incomplete_mark_point'));
+  assert.ok(codes.includes('duplicate_id'));
+  assert.ok(codes.includes('rubric_total_mismatch'));
+  const first = audit.rows[0];
+  assert.deepEqual(first.missing.sort(), ['how to earn', 'justification']);
+});
+
+test('requiring a justification withholds an awarded mark that has none', () => {
+  const result = auditMarkPoints(
+    [point({ id: 'M1', awarded: 1, justification: '   ' })],
+    { requireJustification: true, minimumJustificationChars: 12 },
+  );
+  assert.equal(result.rows[0].awarded, 0);
+  assert.equal(result.rows[0].status, 'unsubstantiated');
+  assert.ok(result.issues.some((issue) => issue.code === 'missing_justification'));
+  const justified = auditMarkPoints(
+    [point({ id: 'M1', awarded: 1, justification: 'Correct substitution earns the method mark.' })],
+    { requireJustification: true },
+  );
+  assert.equal(justified.rows[0].awarded, 1);
+  assert.equal(justified.rows[0].justification, 'Correct substitution earns the method mark.');
 });

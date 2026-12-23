@@ -424,6 +424,22 @@ update the matching section above too.
 - Production smoke coverage: `e2e-prod/production-smoke.spec.ts` now opens the teacher Classes & Invites
   workspace and the student Join Class dialog in sandbox mode with zero console/page errors and no unauthenticated
   `/api/classes/` probes. Verify: `npm run test:prod`.
+- Board-aware figure director: `src/lib/figures/boardFigureDirector.ts` (IB MYP/DP, AP, IGCSE, A Level, CBSE
+  profiles, figure-worthiness heuristics, kind selection across diagram/infographic/chart/flow/matrix/map,
+  PCG64-seeded originality scenarios, per-paper dedupe, `boardOriginalityBrief` for paper generation).
+  Verify: `npx tsx --test src/lib/figures/boardFigureDirector.test.ts`.
+- Deterministic figure fallback: `src/lib/figures/fallbackFigure.ts` renders every figure kind as escaped,
+  printable SVG (data URL) with no hosted provider. Verify:
+  `npx tsx --test src/lib/figures/fallbackFigure.test.ts`.
+- Embedded paper figures: `src/server/paperFigureService.ts` plans a paper once, generates with bounded
+  concurrency and degrades per figure; route `POST /api/ai/paper-figures` in `advancedAiRoutes.ts`; Builder calls
+  it after paper generation when `includeGeneratedMedia` is on and merges `image_data_url`/`media_caption` into
+  questions that lack media. Verify: `npx tsx --test src/server/paperFigureService.test.ts`.
+- Mark-by-mark justified rubrics: `auditRubricJustifications` in `src/lib/grading/markPointAudit.ts`
+  (per-point tariff/code/how-to-earn/justification + exact rubric total), optional `requireJustification` in
+  `auditMarkPoints`, and `MARKS_JUSTIFIED_RUBRIC_DIRECTIVE` in `src/lib/promptNuance.ts` injected into Builder
+  paper generation and the question studio. Verify:
+  `npx tsx --test src/lib/grading/markPointAudit.test.ts src/lib/figures/*.test.ts`.
 
 ## Current open work
 

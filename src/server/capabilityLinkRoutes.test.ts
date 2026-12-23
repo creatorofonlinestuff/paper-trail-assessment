@@ -248,6 +248,19 @@ test('cross-student replay is rejected while the bound student succeeds', async 
   assert.equal(right.statusCode, 200);
 });
 
+test('an anonymous visitor gets the same neutral page, never a 401 that hints at the route', async () => {
+  const { routes } = setup();
+  const res = await call(routes, 'GET /c/*', {
+    headers: {},
+    body: {},
+    params: {},
+    query: {},
+    path: '/c/quiet/river/ptl_aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  });
+  assert.equal(res.statusCode, 404);
+  assert.match(String(res.body), /This link isn't available/);
+});
+
 test('the invalid-link page is neutral and reveals no target metadata', async () => {
   const { routes } = setup();
   const res = await call(routes, 'GET /c/*', authed(studentToken, {}, {}, { path: '/c/quiet/river/ptl_aaaaaaaaaaaaaaaaaaaaaaaaaaaa' }));

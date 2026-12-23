@@ -7,8 +7,9 @@
  * reveals whether a paper or student exists.
  */
 
-import type { Express, Response } from 'express';
-import { requireAuth, type AuthedRequest } from '../middleware/auth.ts';
+import type { Express, NextFunction, Response } from 'express';
+import { requireAuth, verifyPapertrailToken, type AuthedRequest } from '../middleware/auth.ts';
+import { adminAuth } from '../lib/firebase-admin.ts';
 import { getOrCreateUser } from '../db/users.ts';
 import {
   authorizeCapabilityPayload,
@@ -61,6 +62,26 @@ function isManager(profile: CapabilityActorProfile): boolean {
   return profile.isAdmin || ['teacher', 'admin', 'owner'].includes(profile.role);
 }
 
+/** Attaches a session when one is present, but never fails the request. */
+async function attachOptionalActor(req: AuthedRequest, _res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (header?.startsWith('Bearer ')) {
+    const token = header.slice(7).trim();
+    if (token.startsWith('pt_')) {
+      const parsed = verifyPapertrailToken(token);
+      if (parsed) req.uid = parsed.uid;
+    } else {
+      try {
+        const decoded = await adminAuth.verifyIdToken(token);
+        req.uid = decoded.uid;
+      } catch {
+        // An invalid session is treated exactly like no session.
+      }
+    }
+  }
+  next();
+}
+
 export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRouteOptions): void {
   const now = options.now ?? (() => Date.now());
   const secret = options.secret ?? resolveCapabilitySecret();
@@ -72,6 +93,7 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
     });
 
   async function resolveForActor(uid: string, pathOrUrl: string) {
+    if (!uid) return { ok: false as const };
     const resolved = resolvePolymorphicLink({ pathOrUrl, secret: secret.secret, nowMs: now() });
     if (!resolved.ok) return { ok: false as const };
     const record = await options.store.findByNonce(resolved.payload.nonce);
@@ -204,11 +226,10 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
       setCapabilityHeaders(res);
       next();
     },
-    requireAuth,
+    attachOptionalActor,
     async (req: AuthedRequest, res: Response) => {
       try {
-        const pathOrUrl = str(req.query.path ?? req.query.url ?? req.query.token, 2048);
-        const resolved = pathOrUrl
+        const pathOrUrl = str(req.query.path ?? req.query.url ?? req.query.token, 2048);        const resolved = pathOrUrl
           ? await resolveForActor(String(req.uid || ''), pathOrUrl)
           : ({ ok: false } as const);
         if (!resolved.ok) {
@@ -233,7 +254,7 @@ export function registerCapabilityLinkRoutes(app: Express, options: CapabilityRo
       setCapabilityHeaders(res);
       next();
     },
-    requireAuth,
+    attachOptionalActor,
     async (req: AuthedRequest, res: Response) => {
       try {
         const resolved = await resolveForActor(String(req.uid || ''), req.path);

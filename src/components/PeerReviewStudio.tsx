@@ -8,6 +8,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { Badge } from './ui/pt-ui';
+import { ModerationPanel, ratingsFromGradingData } from './ModerationPanel';
 import { Button, Empty, Field } from './UI';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { answerText } from '../lib/paperUtils';
@@ -211,6 +212,17 @@ export function PeerReviewStudio({
         </p>
       )}
       {error && <p className="inline-note is-warn">{error}</p>}
+
+      <ModerationPanel
+        assessmentId={String(assessment?.id || '')}
+        ratings={ratingsFromGradingData({
+          attempts: matrixData?.attempts,
+          responses: matrixData?.responses,
+          peerReviews: matrixData?.peerReviews,
+          questions: matrixData?.questions,
+        })}
+        onApplyMarks={() => onNotice('Moderated marks are ready to review in the grading matrix.', 'info')}
+      />
 
       {summary && summary.length === 0 && (
         <Empty title="No peer assignments yet" text="Publish the pool to create the first balanced blind assignments." />

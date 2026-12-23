@@ -1035,3 +1035,40 @@ export const marginComments = pgTable('margin_comments', {
   index('margin_comments_assessment_updated_idx').on(table.assessmentId, table.updatedAtMs),
   index('margin_comments_owner_updated_idx').on(table.ownerUid, table.updatedAtMs),
 ]);
+
+export const moderationRuns = pgTable('moderation_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: text('assessment_id').notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  runKey: text('run_key').notNull(),
+  componentGraphJson: jsonb('component_graph_json').$type<unknown[]>().notNull().default([]),
+  krippendorffAlpha: doublePrecision('krippendorff_alpha'),
+  raterParamsJson: jsonb('rater_params_json').$type<unknown[]>().notNull().default([]),
+  scriptAdjustmentsJson: jsonb('script_adjustments_json').$type<unknown[]>().notNull().default([]),
+  arbitrationQueueJson: jsonb('arbitration_queue_json').$type<unknown[]>().notNull().default([]),
+  appliedBy: text('applied_by').notNull().default(''),
+  appliedAt: timestamp('applied_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('moderation_runs_assessment_key_idx').on(table.assessmentId, table.runKey),
+  index('moderation_runs_assessment_created_idx').on(table.assessmentId, table.createdAt),
+  index('moderation_runs_owner_created_idx').on(table.ownerUid, table.createdAt),
+]);
+
+export const raterScores = pgTable('rater_scores', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  assessmentId: text('assessment_id').notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  scriptId: text('script_id').notNull(),
+  raterId: text('rater_id').notNull(),
+  score: doublePrecision('score').notNull().default(0),
+  maxMarks: doublePrecision('max_marks').notNull().default(0),
+  moderatedScore: doublePrecision('moderated_score'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('rater_scores_assessment_script_rater_idx').on(table.assessmentId, table.scriptId, table.raterId),
+  index('rater_scores_assessment_idx').on(table.assessmentId, table.scriptId),
+  index('rater_scores_owner_idx').on(table.ownerUid),
+]);

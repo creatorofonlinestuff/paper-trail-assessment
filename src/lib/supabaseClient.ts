@@ -10,6 +10,8 @@ export const configured = Boolean(supabaseUrl && supabaseKey && !supabaseUrl.inc
 const sandboxRequested =
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('sandbox') === '1';
+const sandboxRoleParam =
+  typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('as') : null;
 
 export const demoMode = !configured || sandboxRequested;
 
@@ -35,4 +37,11 @@ async function authFetchWithTimeout(input: RequestInfo | URL, init: RequestInit 
   }
 }
 
-export const sb: any = demoMode ? createDemoClient() : createClient(supabaseUrl!, supabaseKey!, { global: { fetch: authFetchWithTimeout } });
+export const sb: any = demoMode
+  ? createDemoClient({
+      initialRole:
+        sandboxRequested && (sandboxRoleParam === 'teacher' || sandboxRoleParam === 'student')
+          ? sandboxRoleParam
+          : undefined,
+    })
+  : createClient(supabaseUrl!, supabaseKey!, { global: { fetch: authFetchWithTimeout } });

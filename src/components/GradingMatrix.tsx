@@ -47,6 +47,7 @@ import { sumMarks } from '../lib/grading/exactMarks';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { initials, messageOf } from '../lib/storageUtils';
 import { AdvancedAnalyticsPanels } from './AdvancedAnalyticsPanels';
+import { ModerationPanel, ratingsFromGradingData } from './ModerationPanel';
 import { AssessmentPdfExportModal } from './AssessmentPdfExportModal';
 import { MathText } from './MathText';
 import { Button, Field, Notice } from './UI';
@@ -1241,6 +1242,28 @@ export function GradingMatrix({
             Dismiss
           </button>
         </div>
+      )}
+
+      {!readOnly && (
+        <ModerationPanel
+          assessmentId={String(assessment?.id || '')}
+          ratings={ratingsFromGradingData({ attempts, responses, peerReviews, questions })}
+          onApplyMarks={(adjustments) => {
+            setDraftMap((current) => {
+              const next = { ...current };
+              for (const adjustment of adjustments) {
+                const separator = adjustment.scriptId.indexOf(':');
+                if (separator <= 0) continue;
+                const attemptId = adjustment.scriptId.slice(0, separator);
+                const questionId = adjustment.scriptId.slice(separator + 1);
+                const key = `${attemptId}:${questionId}`;
+                const existing = next[key] ?? { marks_awarded: null, criterion_marks: {}, feedback: '' };
+                next[key] = { ...existing, marks_awarded: adjustment.mark };
+              }
+              return next;
+            });
+          }}
+        />
       )}
 
       {(() => {

@@ -785,4 +785,43 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
         `CREATE INDEX IF NOT EXISTS margin_comments_owner_updated_idx ON margin_comments(owner_uid, updated_at_ms DESC);`,
         `DROP TRIGGER IF EXISTS margin_comments_touch_updated_at ON margin_comments;`,
         `CREATE TRIGGER margin_comments_touch_updated_at BEFORE UPDATE ON margin_comments FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Moderation runs: one immutable report per compute, with apply/revert audit fields.
+        `CREATE TABLE IF NOT EXISTS moderation_runs (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id TEXT NOT NULL,
+          owner_uid TEXT NOT NULL,
+          run_key TEXT NOT NULL,
+          component_graph_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          krippendorff_alpha DOUBLE PRECISION,
+          rater_params_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          script_adjustments_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          arbitration_queue_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          applied_by TEXT NOT NULL DEFAULT '',
+          applied_at TIMESTAMP,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (assessment_id, run_key)
+        );`,
+        `CREATE INDEX IF NOT EXISTS moderation_runs_assessment_created_idx ON moderation_runs(assessment_id, created_at DESC);`,
+        `CREATE INDEX IF NOT EXISTS moderation_runs_owner_created_idx ON moderation_runs(owner_uid, created_at DESC);`,
+        `DROP TRIGGER IF EXISTS moderation_runs_touch_updated_at ON moderation_runs;`,
+        `CREATE TRIGGER moderation_runs_touch_updated_at BEFORE UPDATE ON moderation_runs FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
+        // Raw multi-marker scores behind a moderation run (teacher-only; never student-visible).
+        `CREATE TABLE IF NOT EXISTS rater_scores (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          assessment_id TEXT NOT NULL,
+          owner_uid TEXT NOT NULL,
+          script_id TEXT NOT NULL,
+          rater_id TEXT NOT NULL,
+          score DOUBLE PRECISION NOT NULL DEFAULT 0,
+          max_marks DOUBLE PRECISION NOT NULL DEFAULT 0,
+          moderated_score DOUBLE PRECISION,
+          created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          UNIQUE (assessment_id, script_id, rater_id)
+        );`,
+        `CREATE INDEX IF NOT EXISTS rater_scores_assessment_idx ON rater_scores(assessment_id, script_id);`,
+        `CREATE INDEX IF NOT EXISTS rater_scores_owner_idx ON rater_scores(owner_uid);`,
+        `DROP TRIGGER IF EXISTS rater_scores_touch_updated_at ON rater_scores;`,
+        `CREATE TRIGGER rater_scores_touch_updated_at BEFORE UPDATE ON rater_scores FOR EACH ROW EXECUTE FUNCTION papertrail_touch_updated_at();`,
       ];

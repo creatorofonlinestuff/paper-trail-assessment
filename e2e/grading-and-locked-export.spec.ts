@@ -81,6 +81,36 @@ test('a password-locked export is created without ever storing the password', as
   expect(leaked, 'the password must never be persisted').toBe('');
 });
 
+test('the moderation panel summarizes marker agreement and applies marks reversibly', async ({ page }) => {
+  await openGradingWorkspace(page);
+  const panel = page.getByTestId('moderation-panel');
+  await panel.scrollIntoViewIfNeeded();
+  await expect(panel).toBeVisible();
+  await expect(page.getByTestId('moderation-alpha-badge')).toContainText(/agreement/i);
+  await expect(page.getByTestId('moderation-calibration-strip')).toContainText(/Peer 2451/);
+  await expect(page.getByTestId('moderation-calibration-strip')).toContainText(/marks (stricter|more generous)/);
+  await expect(page.getByTestId('moderation-precision')).toContainText(/precision/i);
+
+  const queue = page.getByTestId('moderation-arbitration-queue');
+  const resolveButtons = queue.getByRole('button', { name: /Resolve with suggested mark/ });
+  const queued = await resolveButtons.count();
+  if (queued > 0) {
+    await resolveButtons.first().click();
+    await expect(queue.getByRole('button', { name: /Resolve with suggested mark/ })).toHaveCount(queued - 1);
+  }
+
+  const apply = page.getByTestId('moderation-apply');
+  await apply.click();
+  await expect(panel.getByRole('status')).toContainText(/applied/i);
+  await expect(apply).toBeDisabled();
+  await page.getByTestId('moderation-undo').click();
+  await expect(panel.getByRole('status')).toContainText(/Nothing applied yet/);
+  await expect(apply).toBeEnabled();
+
+  const panelText = (await panel.innerText()).replace(/\s+/g, ' ');
+  expect(panelText).not.toMatch(JARGON);
+});
+
 for (const viewport of [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'phone', width: 390, height: 844 },

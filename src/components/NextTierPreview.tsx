@@ -975,7 +975,14 @@ export function NextTierPreview() {
               { id: 'pr3', attempt_id: 'patt2', question_id: 'pg1', answer: 'Osmosis is the movement of water from high to low concentration across a membrane.', marks_awarded: null, criterion_marks: {}, feedback: '' },
               { id: 'pr4', attempt_id: 'patt2', question_id: 'pg2', answer: 'Using psi = -iCRT gives a negative value in kPa.', marks_awarded: null, criterion_marks: {}, feedback: '' },
             ]}
-            peerReviews={[]}
+            peerReviews={[
+              { id: 'prv1', attempt_id: 'patt1', question_id: 'pg1', reviewer_uid: 'ps2', reviewer_alias: '2451', marks_awarded: 3, max_marks: 4 },
+              { id: 'prv2', attempt_id: 'patt1', question_id: 'pg1', reviewer_uid: 'ps3', reviewer_alias: '7310', marks_awarded: 1, max_marks: 4 },
+              { id: 'prv3', attempt_id: 'patt1', question_id: 'pg2', reviewer_uid: 'ps2', reviewer_alias: '2451', marks_awarded: 3, max_marks: 3 },
+              { id: 'prv4', attempt_id: 'patt1', question_id: 'pg2', reviewer_uid: 'ps3', reviewer_alias: '7310', marks_awarded: 1, max_marks: 3 },
+              { id: 'prv5', attempt_id: 'patt2', question_id: 'pg1', reviewer_uid: 'ps1', reviewer_alias: '1882', marks_awarded: 2, max_marks: 4 },
+              { id: 'prv6', attempt_id: 'patt2', question_id: 'pg2', reviewer_uid: 'ps1', reviewer_alias: '1882', marks_awarded: 2, max_marks: 3 },
+            ]}
             onSaveAttemptGrades={async () => ({ ok: true })}
             onReload={async () => {}}
             onNotice={() => {}}

@@ -743,7 +743,24 @@ class LocalQuery {
   }
 }
 
-export function createDemoClient() {
+/**
+ * Sandbox role pinning.
+ *
+ * `?sandbox=1&as=teacher|student` is an isolated demo workspace, so the
+ * requested role is authoritative on every page load. This is what lets a
+ * Playwright run hand off from a student's submitted paper to the teacher's
+ * grading desk in the same browser context without touching production auth.
+ */
+export function pinSandboxRole(role: 'teacher' | 'student'): void {
+  const wantedEmail = role === 'teacher' ? 'teacher@papertrail.demo' : 'student@papertrail.demo';
+  const user = store.users.find((entry: any) => entry.email === wantedEmail);
+  if (!user || store.sessionUserId === user.id) return;
+  store.sessionUserId = user.id;
+  persist();
+}
+
+export function createDemoClient(options: { initialRole?: 'teacher' | 'student' } = {}) {
+  if (options.initialRole) pinSandboxRole(options.initialRole);
   const auth = {
     async getSession() {
       return { data: { session: currentSession() }, error: null };

@@ -584,6 +584,27 @@ update the matching section above too.
   (calibrated Grade all against a stubbed endpoint, password-locked export never persisted, Axe + overflow
   at both viewports). The GradingMatrix cell button now carries its visible status inside the accessible
   name. Verify: `npm run test:e2e`.
+- Hierarchical moderation: `src/lib/psychometrics/moderationEngine.ts` splits the script-marker graph into
+  connected islands, fits empirical-Bayes marker severity/scale with per-island zero-sum and unit-product
+  constraints, projects de-biased marks, rounds to half marks with minimum distortion and queues wide-spread
+  scripts. UI `ModerationPanel.tsx` is mounted in `GradingMatrix` (applies to the draft marks) and
+  `PeerReviewStudio`. Verify: `npx tsx --test src/lib/psychometrics/moderationEngine.test.ts`.
+- Adaptive measurement: `src/lib/psychometrics/adaptiveEngine.ts` (EAP/MAP with analytic likelihood
+  gradient/Hessian, normal or Jeffreys prior, 2D compensatory-MIRT information with D/A-optimality, expected
+  KL and MFI item selection, exposure control and topic quotas). Verify:
+  `npx tsx --test src/lib/psychometrics/adaptiveEngine.test.ts`.
+- Moderation persistence (schema v13): tables `moderation_runs` and `rater_scores`,
+  `src/db/moderationRepositories.ts`, routes in `src/server/markerModerationRoutes.ts`
+  (`POST /api/cloud/assessments/:id/moderation/{compute,apply,revert}`, `GET .../moderation`). Student views
+  receive `{ moderation: null }` with no severities or deltas. Verify:
+  `npx tsx --test src/server/markerModerationRoutes.test.ts src/db/pgliteHarness.test.ts`.
+- Sandbox role pinning: `?sandbox=1&as=student|teacher` now selects that demo identity on every page load
+  (`pinSandboxRole` in `demoSupabase.ts`), so a Playwright run can hand off from a student's submitted paper
+  to the teacher's grading desk in one browser context. Verify: `e2e/student-to-teacher-lifecycle.spec.ts`.
+- Lifecycle E2E: `e2e/student-to-teacher-lifecycle.spec.ts` sits the seeded paper as a student, submits it,
+  re-enters as the teacher, grades the batch against a stubbed endpoint, checks the moderation panel and
+  downloads both student and teacher PDFs; layout and serious accessibility faults are audited at
+  1440x900 and 390x844. Verify: `npm run test:e2e`.
 
 ## Current open work
 

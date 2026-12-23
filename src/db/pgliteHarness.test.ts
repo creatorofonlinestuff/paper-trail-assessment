@@ -90,7 +90,9 @@ test('the full production DDL applies twice without error', async () => {
     'diagram_assets_touch_updated_at',
     'grading_prompts_touch_updated_at',
     'margin_comments_touch_updated_at',
+    'moderation_runs_touch_updated_at',
     'questions_touch_updated_at',
+    'rater_scores_touch_updated_at',
     'stimulus_assets_touch_updated_at',
     'user_palettes_touch_updated_at',
   ]);

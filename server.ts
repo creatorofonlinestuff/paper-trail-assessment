@@ -57,11 +57,12 @@ import { registerLiveClassroomRoutes } from './src/server/liveClassroomRoutes.ts
 import { registerStudioAssetRoutes } from './src/server/studioAssetRoutes.ts';
 import { registerPaletteRoutes } from './src/server/paletteRoutes.ts';
 import { registerMarginCommentRoutes } from './src/server/marginCommentRoutes.ts';
+import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
 import { registerSyncRevisionRoutes } from './src/server/syncRevisionRoutes.ts';
 import { registerAdminRealtimeRoutes } from './src/server/adminRealtimeRoutes.ts';
 import { registerRealWorldRoutes } from './src/server/realWorldRoutes.ts';
 import { registerClassInviteRoutes } from './src/server/classInviteRoutes.ts';
-import { registerModerationRoutes } from './src/server/moderationRoutes.ts';
+import { registerModerationRoutes as registerMarkerModerationRoutes } from './src/server/markerModerationRoutes.ts';
 import { registerBoardSandboxRoutes } from './src/server/boardSandboxRoutes.ts';
 import { registerPeerReviewRoutes } from './src/server/peerReviewRoutes.ts';
 import { registerExportAccessRoutes } from './src/server/exportAccessRoutes.ts';
@@ -2055,11 +2056,12 @@ async function startServer() {
   registerStudioAssetRoutes(app);
   registerPaletteRoutes(app);
   registerMarginCommentRoutes(app);
+  registerModerationRoutes(app);
   registerSyncRevisionRoutes(app);
   registerAdminRealtimeRoutes(app);
   registerRealWorldRoutes(app);
   registerClassInviteRoutes(app, { moderationStore: drizzleModerationStore });
-  registerModerationRoutes(app);
+  registerMarkerModerationRoutes(app);
   registerBoardSandboxRoutes(app, {
     rewriteProse: async ({ sourceBoard, targetBoard, prompt, rubric, directives }) => {
       const response = await completeJsonWithFallback<{

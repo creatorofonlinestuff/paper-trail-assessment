@@ -676,7 +676,9 @@ update the matching section above too.
   (`ITOperationsPanel.tsx`); each mint shows the URL once and the list supports one-click revocation.
   Verify: `npm run lint` and `npx playwright test e2e/curriculum-dual-portal.spec.ts`.
 - The `/c/*` handoff redirects into the SPA with `portal`/`assessmentId`/`termId`/`topicId`; `App.tsx` honours the
-  `portal` override when resolving the initial workspace view.
+  `portal` override when resolving the initial workspace view. `vercel.json` rewrites `/c/*` to the serverless
+  Express function and stamps `no-store`/`no-referrer`/`noindex` at the edge; without that rewrite decoy paths
+  fall through to a static 404.
 
 ## Current open work
 

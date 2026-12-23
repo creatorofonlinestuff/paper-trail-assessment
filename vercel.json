@@ -9,6 +9,10 @@
     {
       "source": "/api/(.*)",
       "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/c/(.*)",
+      "destination": "/api/index.mjs"
     }
   ],
   "headers": [
@@ -19,6 +23,14 @@
     {
       "source": "/index.html",
       "headers": [{ "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }]
+    },
+    {
+      "source": "/c/(.*)",
+      "headers": [
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
+        { "key": "Cache-Control", "value": "no-store, max-age=0" }
+      ]
     },
     {
       "source": "/assets/(.*)",
